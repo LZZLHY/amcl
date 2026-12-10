@@ -8,7 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parseJson5 } from '../../MyApplication/scripts/product-contract.mjs';
-import { collectDependencyInputs } from '../dependency-inputs.mjs';
+import { collectDependencyInputs, parseSections } from '../dependency-inputs.mjs';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const manifestRelative = 'MyApplication/SOURCE_SNAPSHOT.json';
@@ -101,10 +101,50 @@ function readModules(source, commit, links) {
     const url = git(source, ['config', '--blob', `${commit}:.gitmodules`, '--get', name.replace(/\.path$/, '.url')]).trim();
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error(`A public HTTPS dependency URL is required: ${relative}`);
-    modules.push({ path: relative, url, baseCommit: links.get(relative) });
+    const branch = git(source, ['config', '--blob', `${commit}:.gitmodules`, '--default', '', '--get', name.replace(/\.path$/, '.branch')]).trim();
+    if (branch && branch !== '.') git(source, ['check-ref-format', `refs/heads/${branch}`]);
+    modules.push({ path: relative, url, branch, baseCommit: links.get(relative) });
   }
   if (modules.length !== links.size) throw new Error('Each exported gitlink needs a public .gitmodules URL');
   return modules.sort((left, right) => left.path.localeCompare(right.path, 'en'));
+}
+
+/** 两个层级共享同一组冻结子模块，仅调整路径前缀；Git 配置值保留引号及特殊字符。 */
+function renderModules(modules, prefix) {
+  return Buffer.from(modules.map(item => {
+    const relative = JSON.stringify(prefix + item.path);
+    return `[submodule ${relative}]\n\tpath = ${relative}\n\turl = ${JSON.stringify(item.url)}\n` +
+      (item.branch ? `\tbranch = ${JSON.stringify(item.branch)}\n` : '');
+  }).join(''));
+}
+
+const mobileReadme = 'prebuilt/mobilegl/README.md';
+const factStart = '<!-- mobilegl-source:begin -->', factEnd = '<!-- mobilegl-source:end -->';
+
+/** 只替换公开 README 的来源段，段外接受公开贡献；旧快照也可使用没有发行标签的锁。 */
+function mobileDocumentation(source, publicRoot, modules, lockBytes) {
+  const filename = checkedPath(publicRoot, `MyApplication/${mobileReadme}`);
+  const before = fs.readFileSync(filename, 'utf8').replace(/\r\n/g, '\n');
+  const parts = before.split(factStart), tail = parts[1]?.split(factEnd);
+  if (parts.length !== 2 || tail?.length !== 2 || parts[0].includes(factEnd)) throw new Error('Invalid MobileGL README source markers');
+  const lock = parseSections(lockBytes.toString('utf8'), 'deps.lock').get('mobilegl');
+  const module = modules.find(item => item.path === 'prebuilt/mobilegl/src');
+  if (!lock || module?.baseCommit !== lock.commit || module.branch !== lock.branch || module.url !== lock.repo ||
+      ![lock.base_commit, lock.spirv_tools_commit, lock.spirv_headers_commit].every(v => /^[0-9a-f]{40}$/.test(v)) || !lock.tl_expected_tag) {
+    throw new Error('MobileGL gitlink, frozen .gitmodules and deps.lock must agree');
+  }
+  const sub = checkedPath(source, module.path);
+  git(sub, ['merge-base', '--is-ancestor', lock.base_commit, lock.commit]);
+  const log = git(sub, ['log', '--reverse', '--format=%H%x09%s', `${lock.base_commit}..${lock.commit}`]).trimEnd();
+  const rows = log ? log.split('\n').map((line, index) => {
+    const tab = line.indexOf('\t');
+    return `| ${index + 1} | \`${line.slice(0, 8)}\` | ${line.slice(tab + 1).replaceAll('|', '\\|')} |`;
+  }) : [];
+  const facts = ['','', `上游${lock.release_tag ? `标签 \`${lock.release_tag}\`，` : ''}基线 \`${lock.base_commit.slice(0, 8)}\`。消费分支 \`${lock.branch}\`，提交 \`${lock.commit.slice(0, 8)}\`。`, '',
+    `SPIRV-Tools \`${lock.spirv_tools_commit.slice(0, 8)}\`，SPIRV-Headers \`${lock.spirv_headers_commit.slice(0, 8)}\`，tl::expected \`${lock.tl_expected_tag}\`。`, '',
+    '| 序号 | 提交 | 职责 |', '| --- | --- | --- |', ...rows, '', ''].join('\n');
+  return { before: Buffer.from(before), previousFacts: digest(Buffer.from(tail[0])), factsSha256: digest(Buffer.from(facts)),
+    bytes: Buffer.from(parts[0] + factStart + facts + factEnd + tail[1]) };
 }
 
 /** 脱敏只转换固定证据，保留原批准和风险接受语义，不新增设备结论。 */
@@ -192,17 +232,20 @@ export function prepareExport({ source, publicRoot, expectedCommit }) {
   for (const relative of policy.requiredPublicInputs) if (!fs.existsSync(checkedPath(publicRoot, `MyApplication/${relative}`))) throw new Error(`Missing public-owned build input: ${relative}`);
   const dependencies = collectDependencyInputs({ files: frozen, dependencyWorktrees, sourceCommit: expectedCommit });
   outputs.set('DEPENDENCY_INPUTS.json', Buffer.from(JSON.stringify(dependencies, null, 2) + '\n'));
+  const doc = mobileDocumentation(source, publicRoot, modules, frozen.get('deps.lock'));
+  outputs.set('.gitmodules', renderModules(modules, ''));
   const entries = [...outputs].sort(([left], [right]) => left.localeCompare(right, 'en')).map(([relative, bytes]) => ({ path: relative,
-    ...contentIdentity(bytes), mode: modes.get(relative) ?? '100644', owner: relative === 'DEPENDENCY_INPUTS.json' ? 'derived' : 'source' }));
+    ...contentIdentity(bytes), mode: modes.get(relative) ?? '100644', owner: ['DEPENDENCY_INPUTS.json', '.gitmodules'].includes(relative) ? 'derived' : 'source' }));
   for (const [relative, bytes] of derived.files) outputs.set(relative, bytes);
-  const gitmodules = Buffer.from(modules.map(module => `[submodule "MyApplication/${module.path}"]\n\tpath = MyApplication/${module.path}\n\turl = ${module.url}\n`).join(''));
+  outputs.set(mobileReadme, doc.bytes);
+  const gitmodules = renderModules(modules, 'MyApplication/');
   const manifest = {
     schema: 1, sourceCommit: expectedCommit, sourceBranch: git(source, ['branch', '--show-current']).trim(), sourceDirty: false,
     note: 'Manually exported release source from immutable Git objects. Public-owned documentation and tooling are maintained separately. No continuous source synchronization.',
     release: { versionName: app.versionName, versionCode: app.versionCode }, exporter: { schemaVersion: 2, policySha256: digest(policyBytes) },
     dependencyWorktrees, lockedBinaryInputs: policy.lockedBinaryInputs, publicEvidence: derived.evidence,
     publicEvidenceLockSha256: contentIdentity(derived.files.get('gate0-evidence.lock'), 'lf').sha256,
-    publicGitmodulesSha256: contentIdentity(gitmodules, 'lf').sha256, entries,
+    mobileglReadmeFactsSha256: doc.factsSha256, publicGitmodulesSha256: contentIdentity(gitmodules, 'lf').sha256, entries,
     selectionSummary: Object.fromEntries([...new Set(inventory.map(item => item.owner))].sort().map(owner => [owner, inventory.filter(item => item.owner === owner).length]))
   };
   const writes = new Map([...outputs].map(([relative, bytes]) => [`MyApplication/${relative}`, bytes]));
@@ -219,7 +262,11 @@ export function prepareExport({ source, publicRoot, expectedCommit }) {
   if (previous?.publicEvidenceLockSha256) baseline.set('MyApplication/gate0-evidence.lock', { sha256: previous.publicEvidenceLockSha256, normalization: 'lf' });
   if (previous?.publicGitmodulesSha256) baseline.set('.gitmodules', { sha256: previous.publicGitmodulesSha256, normalization: 'lf' });
   // 旧版清单没有根.gitmodules身份时，以本次已冻结的公开HEAD接管该固定生成文件。
-  for (const relative of [manifestRelative, '.gitmodules']) if (!baseline.has(relative) && fs.existsSync(checkedPath(publicRoot, relative))) baseline.set(relative, contentIdentity(fs.readFileSync(checkedPath(publicRoot, relative))));
+  for (const relative of [manifestRelative, '.gitmodules', 'MyApplication/.gitmodules']) if (!baseline.has(relative) && fs.existsSync(checkedPath(publicRoot, relative))) baseline.set(relative, contentIdentity(fs.readFileSync(checkedPath(publicRoot, relative))));
+  if (previous?.mobileglReadmeFactsSha256 && previous.mobileglReadmeFactsSha256 !== doc.previousFacts && doc.previousFacts !== doc.factsSha256) {
+    throw new Error('Public changes conflict with the generated MobileGL source block');
+  }
+  baseline.set(`MyApplication/${mobileReadme}`, contentIdentity(doc.before));
   const indexModes = new Map(git(publicRoot, ['ls-files', '--stage', '-z']).split('\0').filter(Boolean).map(row => {
     const match = row.match(/^(\d+) [a-f0-9]{40} 0\t([\s\S]+)$/);
     if (!match) throw new Error('Unmerged public index is not an export baseline');

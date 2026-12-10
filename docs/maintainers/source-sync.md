@@ -71,7 +71,7 @@ if ($LASTEXITCODE -ne 0) { throw '源码同步预检失败；保留材料并处�
 1. source commit、应用版本与实际构建来源一致；本次产品另与构建收据核对，导出计划不替代产品验收。
 2. 所有必要自有源码、配方和测试输入都在范围内，私有材料与公开专属文件处理正确。
 3. 删除和重命名涉及的精确路径符合源仓变化，没有待导入的公开贡献被覆盖。
-4. gitlink、源码 pin、补丁与制品身份能够对应，公开引用可取得。
+4. 两层 `.gitmodules` 的路径、分支和 URL 对应同一份冻结来源。MobileGL README 的来源段随锁和 fork 历史更新，段外保留公开构建说明。应用计划后，在公开候选的 `MyApplication/` 检出锁定的 MobileGL，再运行 `node scripts/check-mobilegl-pin.mjs --offline` 和 `node scripts/check-mobilegl-docs.mjs`。
 5. “已接纳、待发布”的贡献与本次导出结果一致，剩余事项仍有记录。
 
 ## 4. 应用同一份已审阅计划

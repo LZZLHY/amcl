@@ -18,7 +18,7 @@
   "privateRoots": [".github", ".idea", ".vscode", ".codex", ".cursor", ".claude", ".kiro", ".aoci", "docs", "qa"],
   "privateFiles": ["AGENTS.md", "aoci.txt", "aoci.code.txt", "aoci.meta.txt", "build-dependencies.local.json", "local.properties", "build-profile.json5"],
   "publicOwnedFiles": [
-    ".gitignore", ".gitmodules", ".clang-tidy", "LICENSE", "NOTICE", "README.md", "build-profile.json5.template",
+    ".gitignore", ".clang-tidy", "LICENSE", "NOTICE", "README.md", "build-profile.json5.template",
     "docker/patches/README.md", "docs/BUILD_SNAPSHOT.md", "docs/CREDITS.md", "docs/README.md", "docs/architecture.md", "docs/public-reproduction-audit.md",
     "entry/src/main/cpp/openal/README.md", "entry/src/main/cpp/tests/host/desktop_review/README.md",
     "prebuilt/README.md", "prebuilt/curl/README.md", "prebuilt/forge/README.md", "prebuilt/gl4es/README.md",
@@ -30,7 +30,7 @@
     "prebuilt/stubs/README.md", "prebuilt/stubs/src/README.md", "scripts/check-public-snapshot.mjs", "scripts/prepare-public-deps.mjs", "scripts/lib/public-openal-source.mjs",
     "scripts/run-host-tests-docker.sh", "scripts/fixtures/mod-install/README.md", "scripts/lwjgl-stack-backfill/README.md"
   ],
-  "generatedFiles": ["SOURCE_SNAPSHOT.json", "DEPENDENCY_INPUTS.json", "gate0-evidence.lock", "entry/src/main/resources/rawfile/graphics-manifest.json", "entry/src/main/resources/rawfile/product-profile.json"],
+  "generatedFiles": [".gitmodules", "SOURCE_SNAPSHOT.json", "DEPENDENCY_INPUTS.json", "gate0-evidence.lock", "entry/src/main/resources/rawfile/graphics-manifest.json", "entry/src/main/resources/rawfile/product-profile.json"],
   "derivedEvidence": ["docs/testing/gate0-raw-relative-evidence.md"],
   "excludedSegments": ["build", "out", "__pycache__", "node_modules", "oh_modules", ".secrets", ".git", "fork-archive", "integration-archive", "archive-plan-a"],
   "excludedExtensions": [".p12", ".p7b", ".jks", ".keystore", ".key", ".cer", ".csr", ".hap", ".app", ".log", ".obj", ".pyc"],

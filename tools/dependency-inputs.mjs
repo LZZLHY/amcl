@@ -64,7 +64,7 @@ function uncomment(line) {
 }
 
 /** deps.lock 和 .gitmodules 的受限 INI 读取器；重复 section/字段直接失败，避免覆盖后丢身份。 */
-function parseSections(text, label) {
+export function parseSections(text, label) {
   const sections = new Map();
   let current;
   for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {

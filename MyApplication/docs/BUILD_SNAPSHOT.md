@@ -114,7 +114,7 @@ python scripts/prepare-game-compat-inputs.py --download --output $env:AMCL_GAME_
 | LWJGL 3 | 初始化源码子模块；下载锁定的现代 Maven JAR，校验并完成 AMCL 后处理 |
 | OpenAL Soft | setup_deps.sh 按 deps.lock 的 upstream/tag/commit 拉取并校验 SHA，再通过 docker/apply_patches.sh 幂等应用 OHAudio 注册补丁 |
 | SDL3 源码 | 根据 deps.lock [sdl3-native] 准备到 prebuilt/sdl3/sdl3_src；普通 HAP 使用快照内已保留的 SDL3 库 |
-| MobileGL | 初始化 fork 和所需嵌套依赖（包括生产线程池使用的 asio），补全 glslang known_good 外部依赖；校验随仓 dist 并准备 HAP 输入 |
+| MobileGL | 检出 fork 并校验随仓 dist。带共享源码入口的快照仅在 `--mobilegl-source` 时准备 Asio 和 glslang External，旧快照仍按原方式准备 |
 | 手机 HDC | 初始化 muka-rust-hdc 固定子模块；AMCL 适配、Cargo.lock 和构建入口保留在源码内，非 store 产品正常构建时生成静态库 |
 | ArkTS HAR | 下一步通过 ohpm 安装，Git 子模块步骤不负责 HAR |
 | JDK 游戏运行时 | 应用运行时按配置下载；构建主机的 JAVA_HOME 和设备使用的 JDK 是两件事 |
@@ -197,7 +197,7 @@ Get-ChildItem entry/build/default/outputs -Recurse -Filter *.hap
 | Git 下载迟迟没有完成 | 查看正在拉取的依赖及网络；首次 LWJGL/MobileGL 源码准备可能较大 |
 | Windows 提示 Filename too long | 准备入口已为所有 Git 写入（包括 External）启用 longpaths；仍建议短路径克隆，SDK/Native 工具也可能有自己的路径限制。旧版入口留下的半成品目录不要当作完整依赖，先保存自己的修改再恢复锁定文件 |
 | 下载停在 Git LFS / trace_replay 大型数据 | 使用 prepare-public-deps.mjs 入口；它自动跳过普通 HAP 不需要的可选 LFS 回放夹具，不必额外执行 git lfs pull |
-| 缺少 glslang External/spirv-tools | 重新运行 prepare-public-deps.mjs；这些依赖不由常规递归子模块初始化取得 |
+| 缺少 glslang External/spirv-tools | 运行 `node scripts/prepare-public-deps.mjs --mobilegl-source`；这些依赖不由常规递归子模块初始化取得 |
 | `javac` 不支持 `release 21` 或提示 `Compatibility input requires JDK 25+` | 检查当前终端的 `javac -version`。兼容层优先使用 `AMCL_COMPAT_JAVA_HOME`，其次使用本机配置的 `compatJavaHome`，最后回退到 `JAVA_HOME` 或 PATH。确认实际选中的 `bin/javac` 为 25 或更高版本。 |
 | Python 找不到或兼容 JAR 生成失败 | 检查 python、AMCL_PYTHON、LWJGL JAR 是否已准备及来源清单校验输出 |
 | SDK 版本字符串无效或缺少 API | 检查 Hvigor/插件与 SDK 是否匹配，不要仅修改 compatibleSdkVersion 来掩盖编译 SDK 不匹配 |
@@ -224,6 +224,7 @@ Docker 镜像、可用的 OHOS sysroot、上游归档和各配方要求的工具
 完成依赖准备和 SDK 配置后，可独立研究或验证该 Native 库的编译：
 
 ```powershell
+node scripts/prepare-public-deps.mjs --mobilegl-source
 pwsh -File prebuilt/mobilegl/build-mobilegl.ps1
 ```
 

@@ -1,6 +1,10 @@
 # MobileGL：OHOS 独立图形 DSO
 
-本工程使用 LZZLHY/MobileGL 的锁定 fork。上游为 MobileGL-Dev/MobileGL，fork 分支为 amcl/ohos；精确 commit、source_tree、依赖提交与产物指纹见 [deps.lock](../../deps.lock) 的 [mobilegl] 节。源码位置 src/ 通过外层仓库 Git 子模块跟踪，OHOS 修改保存在 fork 提交中，本目录不另加本地 patches/ 栈。
+源码以 Git 子模块形式锁定在 `src/`。完整的 fork 身份、第三方依赖和制品指纹见 [deps.lock](../../deps.lock) 的 `[mobilegl]` 节。
+
+<!-- mobilegl-source:begin -->
+当前公开快照的源码提交和基线见上述依赖锁。
+<!-- mobilegl-source:end -->
 
 ## 普通 HAP 使用随仓的锁定输入
 
@@ -15,19 +19,20 @@ node scripts/prepare-public-deps.mjs --check
 
 默认准备入口会校验 MobileGL 来源与 dist 指纹，并准备 HAP 所需的 entry/libs/arm64-v8a/libmobilegl.so。现役 default/store/sideload/desktop 四产品都要求这份图形输入；不能把它仅当作 default 的可选验证库。
 
-准备脚本会初始化正常生产构建需要的嵌套依赖，包括着色器编译线程池使用的 3rdparty/asio，也会取得 glslang known_good.json 指定的 External/spirv-tools 和 external/spirv-headers。后两者不是常规 Git 子模块。准备入口自动设置 GIT_LFS_SKIP_SMUDGE=1，保留可选 trace_replay 工具的数据指针而不下载大型回放夹具；普通 HAP 不需要这些数据。
+带独立源码准备入口的快照只需检出 MobileGL 顶层 fork 来校验锁定制品。旧快照继续按原配方初始化嵌套源码。准备入口跳过可选 trace_replay 工具的 LFS 回放夹具。
 
 ## 可选：独立源码重编
 
 完成依赖准备和 SDK 配置后可执行：
 
 ```powershell
+node scripts/prepare-public-deps.mjs --mobilegl-source
 pwsh -File prebuilt/mobilegl/build-mobilegl.ps1
 ```
 
 [build-mobilegl.ps1](build-mobilegl.ps1) 使用 DEVECO_SDK_HOME 下的 Windows Native SDK、CMake、Ninja、LLVM 和 PATH 中的 Python。构建设置包括 OHOS arm64、c++_static、Release 和 LTO=OFF，具体参数以脚本为准。命令会覆盖随仓 dist 的两份库和 build-provenance.json，因此这一步用于独立重建研究，不是普通 HAP 的必需步骤。
 
-2026-09-24 的公开源码独立目录验证已完成编译，但新生成 stripped/unstripped 库的 SHA-256 与 deps.lock 中锁定产物不同，无法通过严格的包输入门禁。字节差异的全部因素尚未定位；不能把可编译描述成锁定二进制已复现，也不能直接修改 hash 绕过检查。
+2026-09-24 的公开源码独立目录验证已完成编译，但新生成 stripped/unstripped 库的 SHA-256 与 deps.lock 中锁定产物不同，无法通过严格的包输入门禁。每次重编均可用 `node scripts/check-mobilegl-build-contract.mjs --product default` 将两份 ELF 与当前版本锁独立比对。
 
 需要保留研究结果时，先另存新库、provenance 和日志。**仅在确认放弃本工作区的 dist 重编结果后**，可在 MyApplication/ 恢复当前公开提交的锁定输入：
 

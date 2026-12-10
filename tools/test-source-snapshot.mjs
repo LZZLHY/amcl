@@ -49,15 +49,19 @@ function publicStatus() { return git(target, 'status', '--porcelain', '--untrack
 
 initialize(source);
 write(source, '.gitignore', '/prebuilt/mobilegl/dist/\n');
+let mobileBase, mobileHead;
 for (const dependency of dependencies) {
   const directory = path.join(source, dependency); initialize(directory); write(directory, 'LICENSE', 'Fixture public license\n');
-  const pin = commit(directory, 'dependency baseline');
+  let pin = commit(directory, 'dependency baseline');
+  if (dependency === 'prebuilt/mobilegl/src') {
+    mobileBase = pin; write(directory, 'provider.cpp', '// fixture\n'); mobileHead = pin = commit(directory, 'OHOS provider | fixture');
+  }
   git(source, 'update-index', '--add', '--cacheinfo', `160000,${pin},${dependency}`);
 }
-write(source, '.gitmodules', dependencies.map((dependency, index) => `[submodule "fixture-${index}"]\n path = ${dependency}\n url = https://example.invalid/dependency-${index}.git\n`).join(''));
+write(source, '.gitmodules', dependencies.map((dependency, index) => `[submodule "fixture-${index}"]\n path = ${dependency}\n url = https://example.invalid/dependency-${index}.git\n${index === 2 ? " branch = amcl/fixture\n" : ""}`).join(''));
 write(source, 'scripts/check-mobilegl-build-contract.mjs', "import fs from 'node:fs'; export function verifyDist(){if(fs.readFileSync('prebuilt/mobilegl/dist/libmobilegl.so','utf8')!=='LOCKED\\n')throw new Error('bad fixture locked artifact');}\n");
 write(source, 'AppScope/app.json5', '{"app":{"versionName":"9.9.9","versionCode":999}}\n');
-write(source, 'config/products.json', '{"products":{}}\n'); write(source, 'deps.lock', '[fixture]\ncommit = PENDING\n'); write(source, 'toolchain.lock', '{}\n');
+write(source, 'config/products.json', '{"products":{}}\n'); write(source, 'deps.lock', `[mobilegl]\nrepo = https://example.invalid/dependency-2.git\nbranch = amcl/fixture\ncommit = ${mobileHead}\nbase_commit = ${mobileBase}\nspirv_tools_commit = ${'a'.repeat(40)}\nspirv_headers_commit = ${'b'.repeat(40)}\ntl_expected_tag = v1.3.1\n`); write(source, 'toolchain.lock', '{}\n');
 write(source, 'gate0-evidence.lock', '{"capabilities":{}}\n');
 write(source, 'docs/adaptation/MOBILEGL_ADAPTATION_PLAN.md', 'Reviewed public build/test input\n');
 write(source, 'docs/private-diagnostic.md', 'PRIVATE-NOT-EXPORTED\n');
@@ -79,6 +83,9 @@ commit(source, 'frozen version source');
 
 initialize(target);
 fs.cpSync(path.join(repository, 'tools'), path.join(target, 'tools'), { recursive: true });
+const mobileReadme = 'MyApplication/prebuilt/mobilegl/README.md';
+write(target, mobileReadme, 'Public build instructions\n<!-- mobilegl-source:begin -->old facts<!-- mobilegl-source:end -->\n');
+write(target, 'MyApplication/.gitmodules', '[submodule "old"]\n path = legacy\n');
 write(target, 'README.md', 'PUBLIC GUIDE\n'); write(target, 'MyApplication/README.md', 'PUBLIC APP GUIDE\n');
 for (const relative of ['build-profile.json5.template', 'scripts/prepare-public-deps.mjs', 'scripts/lib/public-openal-source.mjs', 'docs/BUILD_SNAPSHOT.md']) write(target, `MyApplication/${relative}`, 'Public-owned build input\n');
 for (const relative of ['scripts/check-public-snapshot.mjs', 'scripts/product-contract.mjs']) {
@@ -124,6 +131,20 @@ record('initial export includes complete first-party roots and protects private 
   commit(target, 'manual source release');
 });
 record('repeat preview is idempotent', () => { assert.equal(preview().value.actions.length, 0); assert.equal(publicStatus(), ''); });
+record('both module layouts and only the README source block follow the frozen pin', () => {
+  for (const [file, prefix] of [['.gitmodules', 'MyApplication/'], ['MyApplication/.gitmodules', '']]) {
+    const section = `submodule.${prefix}prebuilt/mobilegl/src`;
+    assert.equal(git(target, 'config', '-f', file, '--get', section + '.branch'), 'amcl/fixture');
+    assert.equal(git(target, 'config', '-f', file, '--get', section + '.path'), prefix + 'prebuilt/mobilegl/src');
+  }
+  const guide = fs.readFileSync(path.join(target, mobileReadme), 'utf8');
+  assert(guide.includes('`amcl/fixture`') && guide.includes(mobileBase.slice(0, 8)) && guide.includes(`| 1 | \`${mobileHead.slice(0, 8)}\``));
+  write(target, mobileReadme, guide.replace('Public build instructions', 'New public instructions'));
+  commit(target, 'public build instructions'); assert.equal(preview().value.actions.length, 0);
+  write(target, mobileReadme, guide.replace('amcl/fixture', 'stale-branch')); commit(target, 'alter generated facts');
+  rejected(run(), /generated MobileGL source block/);
+  write(target, mobileReadme, guide); commit(target, 'restore facts');
+});
 record('derived dependency report can be regenerated after public commit', () => {
   const result = spawnSync(process.execPath, [path.join(target, 'tools/dependency-inputs.mjs'), '--check', '--json'], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr); assert.equal(JSON.parse(result.stdout).check, 'match');

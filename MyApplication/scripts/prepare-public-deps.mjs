@@ -17,7 +17,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // 大型回放夹具。保留 LFS 指针，避免源码 checkout 隐式下载与构建无关的文件。
 const environment = { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' };
 const checkOnly = process.argv.includes('--check');
-if (process.argv.slice(2).some(arg => arg !== '--check')) throw new Error('Usage: node scripts/prepare-public-deps.mjs [--check]');
+const sourceRebuild = process.argv.includes('--mobilegl-source');
+if (process.argv.slice(2).some(arg => !['--check', '--mobilegl-source'].includes(arg))) throw new Error('Usage: node scripts/prepare-public-deps.mjs [--check] [--mobilegl-source]');
 const lock = {};
 let section;
 for (const line of fs.readFileSync(path.join(root, 'deps.lock'), 'utf8').split(/\r?\n/)) {
@@ -107,47 +108,12 @@ for (const relative of ['MobileGlues-cpp/3rdparty/glslang', 'MobileGlues-cpp/3rd
   assertPin(`prebuilt/mobileglues/mg_src/${relative}`, pin);
 }
 
-const mobile = path.join(root, 'prebuilt/mobilegl/src');
-// Diligent/tracy/apitrace 是可选开发工具；Asio 则由生产着色器编译线程池消费。
-// 只初始化当前 OHOS 配方实际消费的依赖，避开开发工具的额外大型源码。
-const nested = ['3rdparty/glslang', '3rdparty/SPIRV-Cross', '3rdparty/xxHash',
-  '3rdparty/VulkanMemoryAllocator', '3rdparty/Vulkan-Headers',
-  '3rdparty/Vulkan-Utility-Libraries', '3rdparty/SPIRV-Reflect', '3rdparty/asio', 'include/ska'];
-if (!checkOnly) run('git', ['-c', 'core.longpaths=true', 'submodule', 'update', '--init', '--depth', '1', '--', ...nested], mobile);
-for (const relative of nested) {
-  const pin = git(mobile, 'ls-files', '--stage', '--', relative).match(/^160000\s+([a-f0-9]{40})\s/)?.[1];
-  assertPin(`prebuilt/mobilegl/src/${relative}`, pin);
-}
-// known_good 描述的 External 不是 Git 子模块。只准备编译需要的两个项目，并且
-// 同时核对 deps.lock，拒绝“上游已漂移但本仓还没更新”的混合依赖组合。
-const glslang = path.join(mobile, '3rdparty/glslang');
-const known = JSON.parse(fs.readFileSync(path.join(glslang, 'known_good.json'), 'utf8'));
-for (const [name, lockKey] of [['spirv-tools', 'spirv_tools_commit'],
-  ['spirv-tools/external/spirv-headers', 'spirv_headers_commit']]) {
-  const dependency = known.commits.find(item => item.name === name);
-  if (!dependency || dependency.commit !== lock.mobilegl[lockKey] || dependency.site !== 'github') {
-    throw new Error(`MobileGL known_good/deps.lock mismatch: ${name}`);
-  }
-  const directory = path.resolve(glslang, dependency.subdir);
-  if (!directory.startsWith(glslang + path.sep)) throw new Error('External dependency path escapes glslang');
-  if (!checkOnly && !fs.existsSync(path.join(directory, '.git'))) {
-    if (fs.existsSync(directory) && fs.readdirSync(directory).length) throw new Error(`Nonempty dependency directory: ${dependency.subdir}`);
-    fs.mkdirSync(directory, { recursive: true });
-    run('git', ['init', '--quiet'], directory);
-    run('git', ['remote', 'add', 'origin', `https://github.com/${dependency.subrepo}.git`], directory);
-  }
-  if (!checkOnly) {
-    // 上次 git init/fetch 被网络中断后允许继续，但已有源码改动仍由 assertPin 拦截。
-    const head = spawnSync('git', ['-C', directory, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', env: environment });
-    if (head.status !== 0 || head.stdout.trim() !== dependency.commit) {
-      const untracked = git(directory, 'ls-files', '--others', '--exclude-standard');
-      const dirty = head.status === 0 ? git(directory, 'status', '--porcelain', '--untracked-files=no') : '';
-      if (untracked || dirty) throw new Error(`Uncommitted files in dependency: ${name}`);
-      run('git', ['fetch', '--depth', '1', '--no-tags', `https://github.com/${dependency.subrepo}.git`, dependency.commit], directory);
-      run('git', ['checkout', '--quiet', '--detach', dependency.commit], directory);
-    }
-  }
-  assertPin(path.relative(root, directory), dependency.commit);
+// 新快照的原生配方与维护者使用同一入口；旧发行源码没有该脚本，保留其原有准备行为。
+const shared = 'scripts/prepare-mobilegl-source.mjs';
+if (fs.existsSync(path.join(root, shared))) {
+  if (sourceRebuild) run(process.execPath, [shared, ...(checkOnly ? ['--check'] : [])]);
+} else {
+  prepareLegacyMobilegl();
 }
 run(process.execPath, ['scripts/check-mobilegl-pin.mjs', '--offline']);
 // 公开快照交付的固定产物仍须通过原工程的来源与字节校验，不能仅检查文件存在。
@@ -156,3 +122,49 @@ run(process.execPath, ['scripts/check-mobilegl-build-contract.mjs',
 run(process.execPath, ['scripts/check-mg-snapshot.mjs']);
 run(process.execPath, ['scripts/check-sdl3-artifact.mjs']);
 console.log('[public-deps] PASS: locked HAP source dependencies and MobileGL/SDL artifacts verified. Next run Hvigor; this is not a HAP build result.');
+
+/** 兼容首次提供共享源码配方以前的发行快照。 */
+function prepareLegacyMobilegl() {
+  const mobile = path.join(root, 'prebuilt/mobilegl/src');
+  // Diligent/tracy/apitrace 是可选开发工具；Asio 则由生产着色器编译线程池消费。
+  // 只初始化当前 OHOS 配方实际消费的依赖，避开开发工具的额外大型源码。
+  const nested = ['3rdparty/glslang', '3rdparty/SPIRV-Cross', '3rdparty/xxHash',
+    '3rdparty/VulkanMemoryAllocator', '3rdparty/Vulkan-Headers',
+    '3rdparty/Vulkan-Utility-Libraries', '3rdparty/SPIRV-Reflect', '3rdparty/asio', 'include/ska'];
+  if (!checkOnly) run('git', ['-c', 'core.longpaths=true', 'submodule', 'update', '--init', '--depth', '1', '--', ...nested], mobile);
+  for (const relative of nested) {
+    const pin = git(mobile, 'ls-files', '--stage', '--', relative).match(/^160000\s+([a-f0-9]{40})\s/)?.[1];
+    assertPin(`prebuilt/mobilegl/src/${relative}`, pin);
+  }
+  // known_good 描述的 External 不是 Git 子模块。只准备编译需要的两个项目，并且
+  // 同时核对 deps.lock，拒绝“上游已漂移但本仓还没更新”的混合依赖组合。
+  const glslang = path.join(mobile, '3rdparty/glslang');
+  const known = JSON.parse(fs.readFileSync(path.join(glslang, 'known_good.json'), 'utf8'));
+  for (const [name, lockKey] of [['spirv-tools', 'spirv_tools_commit'],
+    ['spirv-tools/external/spirv-headers', 'spirv_headers_commit']]) {
+    const dependency = known.commits.find(item => item.name === name);
+    if (!dependency || dependency.commit !== lock.mobilegl[lockKey] || dependency.site !== 'github') {
+      throw new Error(`MobileGL known_good/deps.lock mismatch: ${name}`);
+    }
+    const directory = path.resolve(glslang, dependency.subdir);
+    if (!directory.startsWith(glslang + path.sep)) throw new Error('External dependency path escapes glslang');
+    if (!checkOnly && !fs.existsSync(path.join(directory, '.git'))) {
+      if (fs.existsSync(directory) && fs.readdirSync(directory).length) throw new Error(`Nonempty dependency directory: ${dependency.subdir}`);
+      fs.mkdirSync(directory, { recursive: true });
+      run('git', ['init', '--quiet'], directory);
+      run('git', ['remote', 'add', 'origin', `https://github.com/${dependency.subrepo}.git`], directory);
+    }
+    if (!checkOnly) {
+      // 上次 git init/fetch 被网络中断后允许继续，但已有源码改动仍由 assertPin 拦截。
+      const head = spawnSync('git', ['-C', directory, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', env: environment });
+      if (head.status !== 0 || head.stdout.trim() !== dependency.commit) {
+        const untracked = git(directory, 'ls-files', '--others', '--exclude-standard');
+        const dirty = head.status === 0 ? git(directory, 'status', '--porcelain', '--untracked-files=no') : '';
+        if (untracked || dirty) throw new Error(`Uncommitted files in dependency: ${name}`);
+        run('git', ['fetch', '--depth', '1', '--no-tags', `https://github.com/${dependency.subrepo}.git`, dependency.commit], directory);
+        run('git', ['checkout', '--quiet', '--detach', dependency.commit], directory);
+      }
+    }
+    assertPin(path.relative(root, directory), dependency.commit);
+  }
+}
