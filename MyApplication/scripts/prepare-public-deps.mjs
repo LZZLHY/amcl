@@ -51,6 +51,15 @@ function assertPin(relative, pin, allowPatched = false) {
   }
 }
 
+// 专用入口只准备原生重编所需的依赖；历史快照按其原配方准备。
+const shared = 'scripts/prepare-mobilegl-source.mjs';
+const hasSharedSource = fs.existsSync(path.join(root, shared));
+if (sourceRebuild && hasSharedSource) {
+  run(process.execPath, [shared, ...(checkOnly ? ['--check'] : [])]);
+  run(process.execPath, ['scripts/check-mobilegl-pin.mjs', '--offline']);
+  process.exit(0);
+}
+
 const modules = [['mobileglues', 'prebuilt/mobileglues/mg_src'],
   ['lwjgl-natives', 'prebuilt/lwjgl3/lwjgl3_src'], ['mobilegl', 'prebuilt/mobilegl/src'],
   ['hdc', 'prebuilt/hdc/muka-rust-hdc']];
@@ -109,12 +118,7 @@ for (const relative of ['MobileGlues-cpp/3rdparty/glslang', 'MobileGlues-cpp/3rd
 }
 
 // 新快照的原生配方与维护者使用同一入口；旧发行源码没有该脚本，保留其原有准备行为。
-const shared = 'scripts/prepare-mobilegl-source.mjs';
-if (fs.existsSync(path.join(root, shared))) {
-  if (sourceRebuild) run(process.execPath, [shared, ...(checkOnly ? ['--check'] : [])]);
-} else {
-  prepareLegacyMobilegl();
-}
+if (!hasSharedSource) prepareLegacyMobilegl();
 run(process.execPath, ['scripts/check-mobilegl-pin.mjs', '--offline']);
 // 公开快照交付的固定产物仍须通过原工程的来源与字节校验，不能仅检查文件存在。
 run(process.execPath, ['scripts/check-mobilegl-build-contract.mjs',
