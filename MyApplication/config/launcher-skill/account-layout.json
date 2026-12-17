@@ -53,7 +53,7 @@
         "accounts": [
           {
             "accountRef": "605bb432-b416-401f-bec0-59879e326786",
-            "type": "mojang",
+            "type": "msa",
             "selected": true
           }
         ],
@@ -149,41 +149,8 @@
   },
   {
     "domain": "accounts",
-    "name": "addOfflinePlayer",
-    "description": "从真实账号表单添加并选择离线玩家",
-    "args": [
-      {
-        "name": "playerName",
-        "type": "string",
-        "description": "玩家名，最长16个字符；空值遵循表单默认规则",
-        "required": true
-      }
-    ],
-    "results": [
-      "ready"
-    ],
-    "output": {
-      "loginRef": {
-        "type": "string",
-        "description": "业务标识或保存的文字",
-        "minLength": 1
-      },
-      "accountRef": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      }
-    },
-    "requiredOutput": {
-      "ready": [
-        "accountRef",
-        "loginRef"
-      ]
-    }
-  },
-  {
-    "domain": "accounts",
     "name": "beginPlayerLogin",
-    "description": "打开指定的登录表单，由玩家授权或选择角色",
+    "description": "在应用中发起微软设备授权，只由玩家本人在微软官网输入登录码",
     "args": [
       {
         "name": "provider",
@@ -191,8 +158,7 @@
         "description": "认证提供方",
         "required": true,
         "enum": [
-          "microsoft",
-          "authlib"
+          "microsoft"
         ]
       }
     ],
@@ -218,9 +184,13 @@
     },
     "inputExamples": [
       {
-        "provider": "authlib"
+        "provider": "microsoft"
       }
-    ]
+    ],
+    "verification": {
+      "owner": "entry/src/main/ets/components/AccountListSheet.ets",
+      "test": "scripts/test-player-skill-accounts-layout.mjs"
+    }
   },
   {
     "domain": "accounts",
@@ -293,7 +263,7 @@
   {
     "domain": "accounts",
     "name": "refreshPlayerCredentials",
-    "description": "刷新并保存当前在线账号的登录凭据",
+    "description": "刷新当前微软账号凭据并确认保存",
     "args": [
       {
         "name": "accountRef",
@@ -305,7 +275,11 @@
     "results": [
       "ready"
     ],
-    "output": {}
+    "output": {},
+    "verification": {
+      "owner": "entry/src/main/ets/components/AccountListSheet.ets",
+      "test": "scripts/test-player-skill-accounts-layout.mjs"
+    }
   },
   {
     "domain": "accounts",
@@ -382,418 +356,6 @@
         "hasCape",
         "model"
       ]
-    }
-  },
-  {
-    "domain": "offlineAppearance",
-    "name": "readOfflineAppearance",
-    "description": "在已打开的离线外观面板读取库条目与当前草稿；不返回 PNG 路径",
-    "args": [],
-    "results": [
-      "ready"
-    ],
-    "output": {
-      "editorRef": {
-        "type": "string",
-        "description": "业务标识或保存的文字",
-        "minLength": 1
-      },
-      "revision": {
-        "type": "integer",
-        "description": "产品读取的计数、修订或位置"
-      },
-      "skin": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "cape": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "model": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "assets": {
-        "type": "array",
-        "description": "可选素材",
-        "items": {
-          "type": "object",
-          "description": "素材",
-          "properties": {
-            "id": {
-              "type": "string",
-              "description": "业务标识或保存的文字"
-            },
-            "kind": {
-              "type": "string",
-              "description": "业务标识或保存的文字"
-            },
-            "width": {
-              "type": "integer",
-              "description": "产品读取的计数、修订或位置"
-            },
-            "height": {
-              "type": "integer",
-              "description": "产品读取的计数、修订或位置"
-            },
-            "used": {
-              "type": "boolean",
-              "description": "真实状态标志"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "id",
-            "kind",
-            "width",
-            "height",
-            "used"
-          ]
-        }
-      },
-      "playerName": {
-        "type": "string"
-      },
-      "storedName": {
-        "type": "string"
-      }
-    },
-    "requiredOutput": {
-      "ready": [
-        "editorRef",
-        "revision",
-        "playerName"
-      ]
-    }
-  },
-  {
-    "domain": "offlineAppearance",
-    "name": "importAppearanceImage",
-    "description": "为共享素材库选择一张 PNG 并等待系统选择及真实导入结果",
-    "args": [
-      {
-        "name": "editorRef",
-        "type": "string",
-        "description": "刚读到的当前外观草稿引用",
-        "required": true
-      },
-      {
-        "name": "revision",
-        "type": "integer",
-        "description": "账号外观修订",
-        "required": true
-      },
-      {
-        "name": "kind",
-        "type": "string",
-        "description": "纹理类型",
-        "required": true,
-        "enum": [
-          "skin",
-          "cape"
-        ]
-      }
-    ],
-    "results": [
-      "ready",
-      "cancelled",
-      "needsUser"
-    ],
-    "output": {
-      "assetId": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "kind": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      }
-    },
-    "userHandoff": true,
-    "requiredOutput": {
-      "ready": [
-        "assetId",
-        "kind"
-      ]
-    },
-    "echoArgs": {
-      "kind": "kind"
-    }
-  },
-  {
-    "domain": "offlineAppearance",
-    "name": "requestRemoveAppearanceAsset",
-    "description": "由玩家确认从共享库删除未被任何离线账号使用的纹理",
-    "args": [
-      {
-        "name": "editorRef",
-        "type": "string",
-        "description": "刚读到的当前外观草稿引用",
-        "required": true
-      },
-      {
-        "name": "revision",
-        "type": "integer",
-        "description": "账号外观修订",
-        "required": true
-      },
-      {
-        "name": "assetId",
-        "type": "string",
-        "description": "当前共享库条目的引用",
-        "required": true
-      }
-    ],
-    "results": [
-      "needsUser"
-    ],
-    "output": {}
-  },
-  {
-    "domain": "offlineAppearance",
-    "name": "discardOfflineAppearance",
-    "description": "放弃当前离线外观草稿并关闭编辑层",
-    "args": [
-      {
-        "name": "editorRef",
-        "type": "string",
-        "description": "刚读到的当前外观草稿引用",
-        "required": true
-      },
-      {
-        "name": "revision",
-        "type": "integer",
-        "description": "账号外观修订",
-        "required": true
-      }
-    ],
-    "results": [
-      "cancelled",
-      "needsUser"
-    ],
-    "output": {}
-  },
-  {
-    "domain": "offlineAppearance",
-    "name": "saveOfflineAppearance",
-    "description": "保存并回读选中离线账号整份外观草稿",
-    "args": [
-      {
-        "name": "editorRef",
-        "type": "string",
-        "description": "刚读到的当前外观草稿引用",
-        "required": true
-      },
-      {
-        "name": "revision",
-        "type": "integer",
-        "description": "账号外观修订",
-        "required": true
-      },
-      {
-        "name": "playerName",
-        "type": "string",
-        "description": "玩家名",
-        "required": true
-      },
-      {
-        "name": "skin",
-        "type": "string",
-        "description": "库内皮肤引用；空串为默认",
-        "required": true
-      },
-      {
-        "name": "cape",
-        "type": "string",
-        "description": "库内披风引用；空串为无",
-        "required": true
-      },
-      {
-        "name": "model",
-        "type": "string",
-        "description": "手臂模型",
-        "required": true,
-        "enum": [
-          "CLASSIC",
-          "SLIM"
-        ]
-      }
-    ],
-    "results": [
-      "ready",
-      "needsUser"
-    ],
-    "output": {
-      "playerName": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "skin": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "cape": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "model": {
-        "type": "string",
-        "description": "业务标识或保存的文字"
-      },
-      "revision": {
-        "type": "integer",
-        "description": "产品读取的计数、修订或位置"
-      }
-    },
-    "requiredOutput": {
-      "ready": [
-        "playerName",
-        "skin",
-        "cape",
-        "model",
-        "revision"
-      ]
-    },
-    "echoArgs": {
-      "skin": "skin",
-      "cape": "cape"
-    },
-    "echoTrimArgs": {
-      "playerName": "playerName"
-    },
-    "inputExamples": [
-      {
-        "editorRef": "appearance-1",
-        "revision": 1,
-        "playerName": " Alex ",
-        "skin": "",
-        "cape": "",
-        "model": "CLASSIC"
-      }
-    ],
-    "examples": {
-      "ready": {
-        "playerName": "Alex",
-        "skin": "",
-        "cape": "",
-        "model": "CLASSIC",
-        "revision": 2
-      }
-    }
-  },
-  {
-    "domain": "accounts",
-    "name": "readPlayerRoles",
-    "description": "列出当前第三方已登录账号的可切换匿名角色引用并显示原角色面板",
-    "args": [
-      {
-        "name": "accountRef",
-        "type": "string",
-        "description": "正在选用的第三方账号的匿名引用",
-        "required": true
-      }
-    ],
-    "results": [
-      "ready"
-    ],
-    "output": {
-      "roles": {
-        "type": "array",
-        "description": "角色",
-        "items": {
-          "type": "object",
-          "description": "当前账号的匿名角色",
-          "properties": {
-            "roleRef": {
-              "type": "string",
-              "description": "业务标识或保存的文字",
-              "minLength": 1
-            },
-            "selected": {
-              "type": "boolean",
-              "description": "真实状态标志"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "roleRef",
-            "selected"
-          ]
-        }
-      }
-    },
-    "requiredOutput": {
-      "ready": [
-        "roles"
-      ]
-    },
-    "examples": {
-      "ready": {
-        "roles": [
-          {
-            "roleRef": "76f35f71-20cc-42ef-88a3-027ba245ba56",
-            "selected": false
-          },
-          {
-            "roleRef": "d7ee67c3-f122-4654-bfb0-64df3de5cdb7",
-            "selected": true
-          }
-        ]
-      }
-    },
-    "inputExamples": [
-      {
-        "accountRef": "605bb432-b416-401f-bec0-59879e326786"
-      }
-    ]
-  },
-  {
-    "domain": "accounts",
-    "name": "choosePlayerRole",
-    "description": "切换指定的已登录皮肤站角色并核对持久化后的当前角色",
-    "args": [
-      {
-        "name": "accountRef",
-        "type": "string",
-        "description": "正在选用的第三方账号的匿名引用",
-        "required": true
-      },
-      {
-        "name": "roleRef",
-        "type": "string",
-        "description": "readPlayerRoles 返回的角色引用",
-        "required": true
-      }
-    ],
-    "results": [
-      "ready"
-    ],
-    "output": {
-      "roleRef": {
-        "type": "string",
-        "description": "业务标识或保存的文字",
-        "minLength": 1
-      }
-    },
-    "requiredOutput": {
-      "ready": [
-        "roleRef"
-      ]
-    },
-    "echoArgs": {
-      "roleRef": "roleRef"
-    },
-    "inputExamples": [
-      {
-        "accountRef": "605bb432-b416-401f-bec0-59879e326786",
-        "roleRef": "76f35f71-20cc-42ef-88a3-027ba245ba56"
-      }
-    ],
-    "examples": {
-      "ready": {
-        "roleRef": "76f35f71-20cc-42ef-88a3-027ba245ba56"
-      }
     }
   },
   {

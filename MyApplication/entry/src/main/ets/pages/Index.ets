@@ -163,8 +163,7 @@ import { VersionFileVerifier, VerifyReport } from 'feature_core';
 import { RepairTask } from 'feature_core';
 import { ForgeRepairTask } from 'feature_core';
 import { UpdateChecker, UpdateCheckResult, UpdateManifest } from 'update';
-import { getAccountManager } from 'account';
-import { AccountType } from 'account';
+import { getAccountManager, MicrosoftAccount } from 'account';
 import { McDiagnosis, SessionMarker, classifyMcError } from 'launch';
 import { LaunchCoordinator } from 'launch';
 // JDK 可用区间（下限来自游戏纪元、上限实读该版本自带的 ASM）。与路由同源。
@@ -366,8 +365,8 @@ struct Index {
   private versionExportDismiss_: ((back?: boolean) => void) | undefined = undefined
   // M2 Phase B：账户管理 Sheet
   @State showAccountListSheet: boolean = false
-  @State accountUsername: string = 'MCPlayer'
-  @State accountTypeLabel: string = '离线账户'
+  @State accountUsername: string = '未登录'
+  @State accountTypeLabel: string = '点击登录以验证游戏资格'
   /** 当前账户的 MC UUID（36 位 dash 格式）；HomeTab 拼 Crafatar 头像 URL 用。 */
   @State accountUuid: string = ''
   /** 当前账户皮肤 URL（textures.minecraft.net）；HomeTab 头像优先从皮肤本地裁头。 */
@@ -1397,25 +1396,16 @@ struct Index {
   private refreshCurrentAccount(): void {
     const acc = getAccountManager().getAvailableSelection()
     if (!acc) {
-      this.accountUsername = '账号暂不可用'
-      this.accountTypeLabel = '请选择账号或稍后重试'
+      this.accountUsername = getAccountManager().hasUnavailableAccounts ? '账号暂不可用' : '未登录'
+      this.accountTypeLabel = '点击登录以验证游戏资格'
       this.accountUuid = ''
       this.accountSkinUrl = ''
       return
     }
     this.accountUsername = acc.getDisplayName()
-    if (acc.type === AccountType.MICROSOFT) {
-      this.accountTypeLabel = '微软正版'
-    } else if (acc.type === AccountType.AUTHLIB_INJECTOR) {
-      this.accountTypeLabel = '第三方皮肤站'
-    } else {
-      this.accountTypeLabel = '离线账户'
-    }
-    // UUID 给 HomeTab AccountCard 拼 Crafatar 头像；离线账户 UUID 不一定 36 位，
-    // HomeTab.shouldFetchAvatar 内部会按 type + length 校验，这里直接透传即可。
+    this.accountTypeLabel = acc instanceof MicrosoftAccount && acc.requiresSignIn() ? '需重新授权' : '微软账户'
     this.accountUuid = acc.uuid
     this.accountSkinUrl = acc.getSkinUrl() ?? ''
-    AppLogger.info(TAG, `refreshCurrentAccount: name=${this.accountUsername} type=${this.accountTypeLabel} uuid=${this.accountUuid} len=${this.accountSkinUrl.length}`, LOG_DOMAIN_ACCOUNT)
   }
 
   aboutToDisappear() {
@@ -2736,6 +2726,12 @@ struct Index {
     }
     if (this.storeHasSession_) {
       this.returnExistingGame_(observer)
+      return
+    }
+    // 面向所有入口给出可操作的早期提示；真正的联网校验在游戏准备流程执行。
+    if (!getAccountManager().getAvailableSelection()) {
+      observer?.stop('needsUser', 'launch-admission')
+      this.safeToast_('请点击首页头像，登录拥有 Minecraft Java 版的微软账户')
       return
     }
     try { this.pendingRunAdmission_ = GameRunAdmission.capture(this.context) }

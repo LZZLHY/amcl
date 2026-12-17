@@ -11,8 +11,7 @@
  */
 
 import { HttpClient, HttpResponse } from './HttpClient';
-import { redactToken } from 'commons';
-import { MC_BEARER_URL, MC_PROFILE_URL, MC_ACTIVE_CAPE_URL, LOG_DOMAIN_ACCOUNT } from 'commons';
+import { MC_BEARER_URL, MC_ENTITLEMENTS_URL, MC_PROFILE_URL, MC_ACTIVE_CAPE_URL, LOG_DOMAIN_ACCOUNT } from 'commons';
 import { AppLogger } from 'commons';
 
 const TAG = 'MinecraftProfileApi';
@@ -101,6 +100,10 @@ export class MinecraftAuthError extends Error {
 //  Request / Response shapes
 // ============================================================
 
+// 只接受官方服务通过 HTTPS 返回的游戏资格，不能用展示型档案代替。
+interface EntitlementItem { name?: string; }
+interface EntitlementReply { items?: EntitlementItem[]; }
+
 interface BearerRequestBody {
   identityToken: string;
 }
@@ -176,6 +179,30 @@ export class MinecraftProfileApi {
     };
   }
 
+  /** 逐次检查 Java 版游戏许可。仅基岩版、只有订阅名称或响应异常均不放行。 */
+  async verifiedPlayer(accessToken: string): Promise<McProfile> {
+    if (!accessToken || !accessToken.trim()) throw new MinecraftAuthError('license', 'token_expired', 401, '请重新登录微软账户');
+    const reply = await this.http.get(MC_ENTITLEMENTS_URL, accessToken);
+    if (reply.statusCode !== 200) {
+      throw new MinecraftAuthError('license', 'http_error', reply.statusCode, '无法验证 Java 版游戏许可，请检查网络或重新登录');
+    }
+    let data: EntitlementReply;
+    try { data = JSON.parse(reply.body) as EntitlementReply; }
+    catch (_) { throw new MinecraftAuthError('license', 'invalid_response', 200, 'Minecraft 许可响应无效'); }
+    if (!data || !Array.isArray(data.items)) {
+      throw new MinecraftAuthError('license', 'invalid_response', 200, 'Minecraft 许可响应缺少游戏列表');
+    }
+    if (!data.items.some((item: EntitlementItem): boolean => !!item && item.name === 'game_minecraft')) {
+      throw new MinecraftAuthError('license', 'not_premium', 200, '此账户没有有效的 Minecraft Java 版游戏许可');
+    }
+    const player = await this.getProfile(accessToken);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(player.uuid) ||
+      !/^[a-zA-Z0-9_]{1,16}$/.test(player.username)) {
+      throw new MinecraftAuthError('profile', 'invalid_response', 200, 'Minecraft 玩家身份无效');
+    }
+    return player;
+  }
+
   /**
    * 步骤 6：用 MC bearer 拉玩家档案（uuid + username）。
    *   - 200 → McProfile（id 转 canonical UUID）
@@ -187,7 +214,7 @@ export class MinecraftProfileApi {
     let resp = await this.http.get(MC_PROFILE_URL, mcAccessToken);
     if (resp.statusCode === 404) {
       throw new MinecraftAuthError('profile', 'not_premium', 404,
-        '该 Microsoft 账户尚未购买 Minecraft Java 版');
+        '没有找到 Java 版档案，请到 Minecraft 官网确认游戏资格并创建档案');
     }
     if (resp.statusCode === 401) {
       throw new MinecraftAuthError('profile', 'token_expired', 401,
@@ -257,13 +284,9 @@ export class MinecraftProfileApi {
   // ============================================================
 
   private makeHttpError(stage: string, resp: HttpResponse): MinecraftAuthError {
-    let preview = resp.body.length > 200 ? resp.body.substring(0, 200) : resp.body;
-    // 2026-05-10 (LOG-P0-2)：MC bearer 接口的成功 body 含 access_token，万一上游
-    // 把它误返回到 4xx/5xx（代理中间人 / 协议变化），强制 redactToken 兜底。
-    let safePreview = redactToken(preview);
-    AppLogger.warn(TAG, `${stage} HTTP ${resp.statusCode}: ${safePreview}`, null, LOG_DOMAIN_ACCOUNT);
-    return new MinecraftAuthError(stage, 'http_error', resp.statusCode,
-      'HTTP ' + resp.statusCode + ': ' + preview);
+    // 不将任何远端错误正文转交给 UI、活动或日志。
+    AppLogger.warn(TAG, stage + ' HTTP ' + resp.statusCode, null, LOG_DOMAIN_ACCOUNT);
+    return new MinecraftAuthError(stage, 'http_error', resp.statusCode, 'Minecraft 服务返回 HTTP ' + resp.statusCode);
   }
 }
 

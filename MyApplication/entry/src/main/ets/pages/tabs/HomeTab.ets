@@ -87,8 +87,8 @@ export struct HomeTab {
   @Prop managerStatus: string = ''
   @Prop hasExistingGame: boolean = false
   // M2 Phase B：账户信息
-  @Prop accountUsername: string = 'MCPlayer'
-  @Prop accountTypeLabel: string = '离线账户'
+  @Prop accountUsername: string = '未登录'
+  @Prop accountTypeLabel: string = '点击登录以验证游戏资格'
   /**
    * 当前账户的 Minecraft UUID（含连字符的 36 位标准格式）。
    * - 微软正版：从 profile 拿到，36 位有效字符串
@@ -782,9 +782,9 @@ export struct HomeTab {
   /** P3 占位：Microsoft 账户的 token 过期倒计时。M2 之后由 AccountManager 提供 */
   private tokenExpiryHint(): string {
     if (this.accountTypeLabel.indexOf('微软') >= 0) {
-      return '令牌有效'  // TODO: 接 AccountManager.getTokenExpiresIn() 后改为 "2h 56m 后到期"
+      return '启动时联网验证'  // TODO: 接 AccountManager.getTokenExpiresIn() 后改为 "2h 56m 后到期"
     }
-    return '离线模式 · 无需登录'
+    return '请先登录'
   }
 
   private heroVersionText(): string {

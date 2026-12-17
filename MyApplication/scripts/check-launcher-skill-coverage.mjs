@@ -53,6 +53,8 @@ function playerSurface(file,base) {
   return (fs.existsSync(path.join(repo,file)) && widget.test(read(file))) ||
     (previous.status===0 && widget.test(previous.stdout));
 }
+// 撤销项目保留历史 ID，不用虚构的操作充数。只能撤销这四项，且不允许恢复已撤销的契约。
+const withdrawn = new Set(['L032','L034','L039','L040']);
 function rows(text, legacy=false) {
   const section=text.split('## 业务明细')[1]?.split('## 证据与后续维护')[0];
   assert.ok(section,'missing launcher inventory');
@@ -67,8 +69,9 @@ function rows(text, legacy=false) {
     const label=cells[0].slice(idMark?.[0].length ?? 0);
     assert.ok(!indexed.has(id) && !labels.has(label),'duplicate row ID or player operation: '+id);
     labels.add(label);
-    const status=/^(完整|部分|不可用)。/.exec(cells[4])?.[1];
+    const status=/^(完整|部分|不可用|已撤销)。/.exec(cells[4])?.[1];
     const methods=[...cells[4].matchAll(/`([A-Za-z][A-Za-z0-9]+)`/g)].map(m=>m[1]);
+    if (status==='已撤销') assert.ok(withdrawn.has(id) && !methods.length && cells[2]==='无',id+' invalid withdrawal');
     assert.ok(status && (status!=='完整' || methods.length),id+' lacks a named business method');
     const owners=[...cells[1].matchAll(/\]\(\.\.\/\.\.\/([^()#]+)(?:#[^)]*)?\)/g)].map(m=>m[1]);
     indexed.set(id,{label,methods,status,owners,summary:[label,...cells.slice(1)].join('|')});
@@ -92,7 +95,9 @@ for (const [id,row] of active) for (const method of row.methods) {
 }
 for (const method of methods.keys()) assert.ok(coverage.has(method),'method missing from inventory: '+method);
 const complete=[...active.values()].filter(row=>row.status==='完整').length;
-assert.ok(active.size>=105 && complete*100>active.size*95,'launcher business coverage below accepted floor');
+const availableSize = [...active.values()].filter(row=>row.status!=='已撤销').length;
+for(const name of ["addOfflinePlayer", "readPlayerRoles", "choosePlayerRole", "readOfflineAppearance", "importAppearanceImage", "requestRemoveAppearanceAsset", "discardOfflineAppearance", "saveOfflineAppearance"]) assert.ok(!methods.has(name),'retired login method '+name);
+assert.ok(active.size>=105 && complete*100>availableSize*95,'launcher business coverage below accepted floor');
 const requestedBase=changeBase();
 // 首次合入可能同时带来约 226 个已有方法。复用确切验收过的先祖作为迁移边界，
 // 普通增量和独立克隆仍以自身的 PR/push 源快照比较，无须原维护者设备或目录。
@@ -182,4 +187,4 @@ if (base) {
   // 新建完整行、升为完整或改换绑定方法，须有这个业务行自己的真实场景；不能借用别行的绿灯。
   for (const [id,names] of changedRelations) assert.ok(names.some(name=>rowEvidence.get(id)?.has(name)),id+' lacks a business case for its new mapping');
 }
-console.log('Launcher inventory: '+complete+'/'+active.size+' complete rows; '+methods.size+' named methods'+(base?' checked against '+base:'.'));
+console.log('Launcher inventory: '+complete+'/'+availableSize+' active rows complete, '+(active.size-availableSize)+' retired; '+methods.size+' named methods'+(base?' checked against '+base:'.'));

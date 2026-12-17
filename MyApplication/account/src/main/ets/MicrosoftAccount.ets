@@ -1,18 +1,7 @@
 /**
- * MicrosoftAccount.ets — 微软正版账户实现
- *
- * 实现 Account 接口，串起 5 步链路（OAuth refresh → XBL → XSTS → MC bearer → profile）。
- * 持有 refreshToken / mcAccessToken / mcExpiresAt。启动前 refresh() 是幂等无副作用
- * （token 未到刷新阈值时直接返回）。
- *
- * 持久化：
- *   - M2 Phase A：encrypted.ciphertext 存的是**明文 JSON**（M1 stub 风格，与
- *     AccountStorage.encrypt/decrypt 的占位实现一致）
- *   - M2 Phase B：替换为 HUKS AES-GCM-256 加密的 base64
- *
- * 创建日期：2026-05-09（M2 Phase A）
+ * 设备授权登录后，Microsoft、Xbox、Java 版游戏许可和官方档案必须指向同一玩家。
+ * 账户持久化由 AccountManager 加密提交。已有凭据只能辅助换取令牌，不能代替本次游戏的在线核验。
  */
-
 import {
   Account,
   AccountType,
@@ -40,7 +29,7 @@ import {
 } from './microsoft/MinecraftProfileApi';
 
 import { AppLogger } from 'commons';
-import { LOG_DOMAIN_ACCOUNT } from 'commons';
+import { LOG_DOMAIN_ACCOUNT, MSA_CLIENT_ID } from 'commons';
 
 const TAG = 'MicrosoftAccount';
 
@@ -77,6 +66,8 @@ export function defaultMicrosoftDeps(): MicrosoftAccountDeps {
  * Mojang CDN 上的公开 URL，加密仅浪费 CPU，以明文在 AccountRecord 上存。
  */
 interface MsaSensitivePayload {
+  // 凭据绑定签发应用，旧客户端的授权不能转交新客户端。
+  clientId?: string;
   refreshToken: string;
   mcAccessToken: string;
   mcExpiresAt: number;
@@ -97,9 +88,12 @@ export class MicrosoftAccount implements Account {
   private refreshToken: string;
   private mcAccessToken: string;
   private mcExpiresAt: number;
+  private launchEpoch: number = 0;
+  private verifiedEpoch: number = 0;
+  private verifiedUntil: number = 0;
 
   // M2.5 皮肤 / 披风快照。仅 UI 展示用，不影响 launchProfile 注入。
-  // refresh() 末尾会顺手拉 profile 同步这几个字段。
+  // 仅从官方档案同步，不接受导入的披风。
   private skinUrl: string | null = null;
   private skinVariant: string | null = null;
   private capeUrl: string | null = null;
@@ -175,7 +169,7 @@ export class MicrosoftAccount implements Account {
       AppLogger.warn(TAG, `fromRecord: type mismatch (got ${record.type})`, null, LOG_DOMAIN_ACCOUNT);
       return null;
     }
-    if (!record.encrypted || !record.encrypted.ciphertext) {
+    if (!record.id || !record.username || !record.uuid || !record.encrypted || !record.encrypted.ciphertext) {
       AppLogger.warn(TAG, `fromRecord: id=${record.id} missing encrypted payload`, null, LOG_DOMAIN_ACCOUNT);
       return null;
     }
@@ -190,22 +184,23 @@ export class MicrosoftAccount implements Account {
       AppLogger.warn(TAG, `fromRecord: id=${record.id} payload missing refreshToken`, null, LOG_DOMAIN_ACCOUNT);
       return null;
     }
+    const sameClient: boolean = payload.clientId === MSA_CLIENT_ID;
     let d: MicrosoftAccountDeps = deps !== undefined ? deps : defaultMicrosoftDeps();
     return new MicrosoftAccount(
       record.id,
       record.username,
       record.uuid,
       record.createdAt,
-      payload.refreshToken,
-      typeof payload.mcAccessToken === 'string' ? payload.mcAccessToken : '',
+      payload.clientId === MSA_CLIENT_ID ? payload.refreshToken : '',
+      payload.clientId === MSA_CLIENT_ID && typeof payload.mcAccessToken === 'string' ? payload.mcAccessToken : '',
       typeof payload.mcExpiresAt === 'number' ? payload.mcExpiresAt : 0,
       d,
-      typeof record.skinUrl === 'string' ? record.skinUrl : null,
-      typeof record.skinVariant === 'string' ? record.skinVariant : null,
-      typeof record.capeUrl === 'string' ? record.capeUrl : null,
-      typeof record.capeAlias === 'string' ? record.capeAlias : null,
+      sameClient && typeof record.skinUrl === 'string' ? record.skinUrl : null,
+      sameClient && typeof record.skinVariant === 'string' ? record.skinVariant : null,
+      sameClient && typeof record.capeUrl === 'string' ? record.capeUrl : null,
+      sameClient && typeof record.capeAlias === 'string' ? record.capeAlias : null,
       // 老记录（< M2.6）没 ownedCapes 字段 → 默认 []，下次 refresh() 会重新拉
-      Array.isArray(record.ownedCapes) ? record.ownedCapes.slice() : [],
+      sameClient && Array.isArray(record.ownedCapes) ? record.ownedCapes.slice() : [],
     );
   }
 
@@ -221,16 +216,17 @@ export class MicrosoftAccount implements Account {
 
   /**
    * 完整刷新链路：refresh MS → XBL → XSTS → MC bearer。
-   * 不重新拉 profile（uuid/username 在 fromInteractiveLogin 时就固定）。
+   * 使用新令牌核验许可和同一玩家的官方档案，再一次性发布新的会话。
    * 失败抛错（OAuthError / XboxAuthError / MinecraftAuthError），调用方按 code 翻译 UI。
    */
   async refresh(): Promise<void> {
     if (this.isMcTokenFresh()) {
-      // 还在有效期内，跳过；M3 阶段会加 forceRefresh 选项
+      // 每次启动由 verifyForLaunch 对仍然有效的令牌另做在线许可核验。
       return;
     }
-    if (this.refreshToken.length === 0) {
-      throw new Error('MicrosoftAccount.refresh: no refreshToken (account needs re-login)');
+    this.verifiedEpoch = 0;
+    if (!this.refreshToken.trim()) {
+      throw new AccountError(ACCOUNT_ERR_TOKEN_EXPIRED, '微软登录应用已更新，请重新添加微软账户');
     }
     AppLogger.info(TAG, `refresh start: id=${this.id}`, LOG_DOMAIN_ACCOUNT);
 
@@ -250,18 +246,49 @@ export class MicrosoftAccount implements Account {
     // 4. MC bearer
     let mc: McBearerToken = await this.deps.mc.loginWithXbox(xsts.uhs, xsts.token);
 
+    const profile = await this.deps.mc.verifiedPlayer(mc.accessToken);
+    this.requireSamePlayer(profile);
+    this.verifiedEpoch = 0;
     this.mcAccessToken = mc.accessToken;
     this.mcExpiresAt = mc.expiresAt;
-    AppLogger.info(TAG, `refresh done: id=${this.id}, expiresAt=${this.mcExpiresAt}`, LOG_DOMAIN_ACCOUNT);
+    this.applyProfile(profile);
+  }
 
-    // 5. 顺手拉 profile 同步皮肤 / 披风。这是轻量请求，但**失败不阻断登录**
-    //   —— token 已拿到，MC 启动不需要 skin/cape。
-    try {
-      let profile = await this.deps.mc.getProfile(this.mcAccessToken);
-      this.applyProfile(profile);
-    } catch (e) {
-      AppLogger.warn(TAG, 'refresh: profile sync failed (non-fatal)', e as Object, LOG_DOMAIN_ACCOUNT);
+  /** 禁止令牌、玩家和本地档案交叉使用。改名后须重新授权以更新本地身份。 */
+  private requireSamePlayer(profile: McProfile): void {
+    if (profile.uuid.toLowerCase() !== this.uuid.toLowerCase() || profile.username !== this.username) {
+      throw new AccountError('ACCOUNT_CHANGED', '玩家身份已变化，请重新添加微软账户');
     }
+  }
+
+  /** 缓存令牌仍要在线核对游戏资格；换取新令牌时由 refresh 完成同一检查。 */
+  async verifyForLaunch(): Promise<number> {
+    const epoch = ++this.launchEpoch;
+    this.verifiedEpoch = 0;
+    if (this.isMcTokenFresh()) {
+      const previous = this.mcAccessToken;
+      const current = await this.deps.mc.verifiedPlayer(previous);
+      if (previous !== this.mcAccessToken) throw new AccountError('ACCOUNT_CHANGED', '登录状态已变化，请重试');
+      this.requireSamePlayer(current);
+      this.applyProfile(current);
+    } else {
+      await this.refresh();
+    }
+    if (epoch !== this.launchEpoch || !this.isMcTokenFresh()) {
+      throw new AccountError(ACCOUNT_ERR_TOKEN_EXPIRED, '登录已过期，请重新验证');
+    }
+    this.verifiedEpoch = epoch;
+    this.verifiedUntil = Date.now() + 120000;
+    return epoch;
+  }
+
+  /** JVM 派发前一次性消费，不把临时准入结果写入本地。 */
+  consumeLaunch(epoch: number): void {
+    if (epoch <= 0 || epoch !== this.verifiedEpoch || epoch !== this.launchEpoch ||
+      Date.now() >= this.verifiedUntil || !this.isMcTokenFresh()) {
+      throw new AccountError('LICENSE_REQUIRED', '本次启动验证已失效，请重新启动游戏');
+    }
+    this.verifiedEpoch = 0;
   }
 
   /**
@@ -288,13 +315,13 @@ export class MicrosoftAccount implements Account {
 
   serialize(): AccountRecord {
     let payload: MsaSensitivePayload = {
+      clientId: MSA_CLIENT_ID,
       refreshToken: this.refreshToken,
       mcAccessToken: this.mcAccessToken,
       mcExpiresAt: this.mcExpiresAt,
     };
     let payloadJson = JSON.stringify(payload);
-    // Phase A：明文 JSON 塞进 ciphertext 字段（与 AccountStorage M1 stub 语义一致）。
-    // Phase B：会改成 await storage.encrypt(payloadJson) → 真 EncryptedBlob。
+    // 中间对象必须交由 AccountManager 加密后提交，不能直接写入偏好。
     let encrypted: EncryptedBlob = {
       iv: '',
       ciphertext: payloadJson,
@@ -321,9 +348,12 @@ export class MicrosoftAccount implements Account {
     return rec;
   }
 
+  /** 用于本地显示旧版需要重新登录的状态，仍不能代替实际许可验证。 */
+  requiresSignIn(): boolean { return this.refreshToken.trim().length === 0; }
+
   async isUsable(): Promise<boolean> {
     // refresh_token 非空就视为可用：即使 mcAccessToken 过期，refresh() 能恢复
-    return this.refreshToken.length > 0;
+    return this.refreshToken.trim().length > 0;
   }
 
   getDisplayName(): string {
@@ -359,9 +389,14 @@ export class MicrosoftAccount implements Account {
   async setActiveCape(capeId: string | null): Promise<void> {
     // 触发自动 refresh（getAccessToken 内部判断 expired），保证 PUT 用的是新鲜 token
     let token = await this.getAccessToken();
-    AppLogger.info(TAG,
-      `setActiveCape: id=${this.id} capeId=${capeId === null ? '<null>' : capeId}`,
-      LOG_DOMAIN_ACCOUNT);
+    // 只接受同一账户官方实时档案中已拥有的披风，禁止自行传入第三方 ID。
+    if (capeId !== null) {
+      const current = await this.deps.mc.verifiedPlayer(token);
+      this.requireSamePlayer(current);
+      if (!capeId || !current.ownedCapes.some((cape: OwnedCape): boolean => cape.id === capeId)) {
+        throw new AccountError(ACCOUNT_ERR_INVALID_CAPE, '此披风不属于当前微软账户');
+      }
+    }
     try {
       let newProfile: McProfile;
       if (capeId === null) {
@@ -369,6 +404,7 @@ export class MicrosoftAccount implements Account {
       } else {
         newProfile = await this.deps.mc.setActiveCape(token, capeId);
       }
+      this.requireSamePlayer(newProfile);
       this.applyProfile(newProfile);
       AppLogger.info(TAG,
         `setActiveCape ok: active=${this.capeAlias === null ? '<none>' : this.capeAlias}`,
@@ -395,7 +431,8 @@ export class MicrosoftAccount implements Account {
     let token = await this.getAccessToken();
     AppLogger.info(TAG, `syncProfile: id=${this.id}`, LOG_DOMAIN_ACCOUNT);
     try {
-      let profile = await this.deps.mc.getProfile(token);
+      const profile = await this.deps.mc.verifiedPlayer(token);
+      this.requireSamePlayer(profile);
       this.applyProfile(profile);
       AppLogger.info(TAG,
         `syncProfile ok: skin=${this.skinUrl !== null ? 'yes' : 'no'} `
@@ -444,7 +481,7 @@ export class MicrosoftAccount implements Account {
 
   /** mcAccessToken 是否仍在有效期（含 60s 安全边际）。 */
   private isMcTokenFresh(): boolean {
-    if (this.mcAccessToken.length === 0) return false;
+    if (!this.mcAccessToken || !this.refreshToken || !Number.isFinite(this.mcExpiresAt)) return false;
     return Date.now() < this.mcExpiresAt - REFRESH_MARGIN_MS;
   }
 }
@@ -487,11 +524,16 @@ export async function completeMicrosoftLogin(
   newAccountId: string,
   deps?: MicrosoftAccountDeps,
 ): Promise<InteractiveLoginArgs> {
+  if (!msTokens.accessToken.trim() || !msTokens.refreshToken.trim() || !Number.isFinite(msTokens.expiresAt) ||
+    msTokens.expiresAt <= Date.now()) throw new AccountError(ACCOUNT_ERR_TOKEN_EXPIRED, '请重新完成微软登录');
   let d: MicrosoftAccountDeps = deps !== undefined ? deps : defaultMicrosoftDeps();
   let xbl = await d.xbl.authenticateXbl(msTokens.accessToken);
   let xsts = await d.xbl.authorizeXsts(xbl.token);
   let mc = await d.mc.loginWithXbox(xsts.uhs, xsts.token);
-  let profile: McProfile = await d.mc.getProfile(mc.accessToken);
+  if (!Number.isFinite(mc.expiresAt) || mc.expiresAt <= Date.now()) {
+    throw new AccountError(ACCOUNT_ERR_TOKEN_EXPIRED, 'Minecraft 登录已过期，请重新授权');
+  }
+  let profile: McProfile = await d.mc.verifiedPlayer(mc.accessToken);
   let args: InteractiveLoginArgs = {
     id: newAccountId,
     username: profile.username,

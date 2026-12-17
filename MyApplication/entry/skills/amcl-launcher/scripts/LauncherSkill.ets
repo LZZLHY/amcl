@@ -23,10 +23,6 @@ export default class LauncherSkill {
     await invokeSkill(info, "showPlayerProfile", argv);
   }
 
-  public async addOfflinePlayer(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "addOfflinePlayer", argv);
-  }
-
   public async beginPlayerLogin(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
     await invokeSkill(info, "beginPlayerLogin", argv);
   }
@@ -45,34 +41,6 @@ export default class LauncherSkill {
 
   public async openPlayerAppearance(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
     await invokeSkill(info, "openPlayerAppearance", argv);
-  }
-
-  public async readOfflineAppearance(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "readOfflineAppearance", argv);
-  }
-
-  public async importAppearanceImage(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "importAppearanceImage", argv);
-  }
-
-  public async requestRemoveAppearanceAsset(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "requestRemoveAppearanceAsset", argv);
-  }
-
-  public async discardOfflineAppearance(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "discardOfflineAppearance", argv);
-  }
-
-  public async saveOfflineAppearance(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "saveOfflineAppearance", argv);
-  }
-
-  public async readPlayerRoles(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "readPlayerRoles", argv);
-  }
-
-  public async choosePlayerRole(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
-    await invokeSkill(info, "choosePlayerRole", argv);
   }
 
   public async readPlayerAppearance(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {

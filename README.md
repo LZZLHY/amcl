@@ -1,6 +1,6 @@
 <div align="center">
   <img src="./assets/agc-icon-216.png" width="112" height="112" alt="AMCL 图标">
-  <h1>AMCL · Axe Minecraft Launcher</h1>
+  <h1>AMCL Launcher</h1>
   <p>在 HarmonyOS NEXT 设备上运行 Minecraft Java Edition</p>
   <p><strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a></p>
   <p><a href="https://amcl.lovedhy.cn/download">官网下载</a> · <a href="https://github.com/LZZLHY/amcl/releases/latest">GitHub 稳定版</a> · <a href="https://amcl.lovedhy.cn/docs/getting-started">快速开始</a> · <a href="docs/compatibility-and-feedback.md">兼容性与故障反馈</a></p>
@@ -8,10 +8,14 @@
 
 AMCL 是面向鸿蒙手机、平板和电脑的 Minecraft Java 版启动器。你可以在设备上下载游戏、安装模组、管理不同版本的存档和配置，再用触控布局或实体键鼠进入世界。游戏在设备本机的 OpenJDK 中运行。
 
-## 第一次进入游戏
+**这是登录整改源码，尚未发布安装包。** 新版仅接受微软授权的 Java 版玩家。开局前需联网核对游戏资格，已移除离线账户、第三方登录和自定义披风。新客户端尚未获准接入 Minecraft 服务。[查看审核说明与代码](docs/account-review.zh-CN.md) · [English review guide](docs/account-review.md)
+
+AMCL 是独立第三方启动器，未经 Mojang 或 Microsoft 批准，与其无关联。
+
+## 使用已发布的 1.0.8
 
 1. **安装通用侧载包。** 在官网下载页选稳定版，或在 GitHub 稳定版的附件里下载名称含 `sideload` 和 `unsigned.hap` 的文件。首次安装需要用自己的签名将 HAP 装到设备上，官网有带截图的操作步骤。想体验预览版时，可在发行列表中找标有 **Pre-release** 的版本。[侧载安装图文](https://amcl.lovedhy.cn/docs/install-hokit) · [全部发行版本](https://github.com/LZZLHY/amcl/releases)
-2. **选择游戏账号。** 点首页的头像或用户名打开账号列表，可以添加微软正版账户、第三方皮肤站账户，或创建用于本地游玩的离线账户。
+2. **选择游戏账号。** 在首页点击头像，登录拥有 Minecraft Java 版的微软账户。1.0.8 使用旧客户端，仍包含离线账号、第三方皮肤站和本地外观。上面的源码变更还没有进入下载包。
 3. **下载一个游戏版本。** 在「下载 → 版本」选一个 Minecraft 正式版。第一次可以保留「原版」，点「开始下载」。想玩模组时，再按模组要求为实例选择游戏版本和加载器。
 4. **启动并准备 Java。** 回首页选中刚装好的版本，点「启动游戏」。如果启动前检查提示缺少 Java，就点它推荐的下载按钮，例如「一同下载 JDK 21」。也可以提前在「下载 → JDK」安装。AMCL 提供适配鸿蒙的 OpenJDK 8、17、21、25，按实例需要下载，独立于启动器更新。[Java 运行时目录](https://amcl.lovedhy.cn/runtimes)
 

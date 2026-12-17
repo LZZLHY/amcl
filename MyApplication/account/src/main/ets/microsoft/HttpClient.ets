@@ -31,9 +31,7 @@ export interface HttpResponse {
   /**
    * 响应头（小写 key）。可选：老实现 / FakeHttpClient 不填时为 undefined。
    *
-   * Yggdrasil / authlib-injector 的 API Location Indication（ALI）重定向需要读取
-   * `x-authlib-injector-api-location` 头，故 RealHttpClient 会填充此字段。
-   * Microsoft 链路不读头，留空不影响。
+   * 身份接口由固定地址发起，响应头不控制后续授权目标。
    */
   headers?: Map<string, string>;
 }
@@ -190,6 +188,8 @@ export class RealHttpClient implements HttpClient {
     try {
       let options: http.HttpRequestOptions = {
         method: method,
+        // 当前资格、令牌和玩家档案不能从系统 HTTP 缓存取得。
+        usingCache: false,
         connectTimeout: CONNECT_TIMEOUT_MS,
         readTimeout: READ_TIMEOUT_MS,
         header: headers,

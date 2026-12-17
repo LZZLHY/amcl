@@ -83,12 +83,7 @@ import { GraphicsRecoveryTicket, GraphicsRecoveryFailure, GraphicsRuntimeState, 
 import { RuntimeDeployer } from 'launch';
 import { SUPPORTED_JDK_VERSION, isJdkSlotVersion } from 'commons';
 import { getAccountManager } from 'account';
-import { AccountType } from 'account';
-import { AuthlibInjectorAccount, YggdrasilApi, RealHttpClient } from 'account';
-import { OfflineAccount } from 'account';
-import { ensureAuthlibInjectorArtifact } from '../runtime/AuthlibInjectorArtifact';
-import { OfflineAppearanceServer } from '../runtime/OfflineAppearanceServer';
-import { encodeStandardBase64, stringToUtf8 } from 'commons';
+import { stringToUtf8 } from 'commons';
 import { formatError } from 'commons';
 import { SessionMarker } from 'launch';
 import { PreferenceManager } from 'feature_system';
@@ -2180,58 +2175,6 @@ struct McGamePage {
    * 留这条注释存档；如果未来还要在 startMC 阶段提前准备 raw 资源，挂在这里即可。
    */
 
-  /**
-   * 准备第三方皮肤站（authlib-injector）启动所需：
-   *   1) 按官方原件摘要提取到内容地址；不能因旧版JAR非空而跨HAP升级继续复用
-   *   2) GET apiRoot 预取元数据（同时借 YggdrasilApi 完成 ALI 解析），base64 编码
-   *   3) builder.setAuthlibInjector(jarPath, resolvedRoot, prefetchedBase64)
-   *
-   * 成功返回 ''；失败返回错误描述（调用方据此中断启动）。
-   */
-  private async prepareAuthlibInjector_(acc: AuthlibInjectorAccount, builder: LaunchProfileBuilder, filesDir: string): Promise<string> {
-    // 1) 与本地离线外观共用已核验原件，但第三方ALI/认证准备仍走原服务链。
-    let jarPath: string = ''
-    try {
-      jarPath = await ensureAuthlibInjectorArtifact(this.context, filesDir)
-    } catch (e) {
-      return '准备authlib-injector失败: ' + (e as Error).message
-    }
-
-    // 2) 预取元数据（含 ALI 解析）
-    this.statusText = '正在连接第三方登录服务器...'
-    let apiRoot = acc.getApiRoot()
-    try {
-      let ygg = new YggdrasilApi(new RealHttpClient())
-      let meta = await ygg.resolveMetadata(apiRoot)
-      let prefetched = encodeStandardBase64(stringToUtf8(meta.raw))
-      // 3) 注入
-      builder.setAuthlibInjector(jarPath, meta.resolvedRoot, prefetched)
-      this.launchLogger_().info(TAG, `authlib prefetch ok: root=${meta.resolvedRoot} raw=${meta.raw.length}B`, LOG_DOMAIN_LAUNCH)
-      return ''
-    } catch (e) {
-      return '无法连接皮肤站（' + apiRoot + '）：' + (e as Error).message
-    }
-  }
-
-  /**
-   * 离线外观只读取选定账号快照，不调用远端登录/ALI，也不改变用户名、UUID或凭据。
-   * 先让Host持有服务，再开始listen/签名，失败和会话stop都能取消并关闭同一个对象。
-   */
-  private async prepareOfflineAppearance_(account: OfflineAccount, builder: LaunchProfileBuilder, filesDir: string): Promise<void> {
-    const appearance = account.getOfflineAppearance()
-    if (appearance.skin === undefined && appearance.cape === undefined) return
-    this.statusText = '正在准备本地皮肤与披风...'
-    const service = new OfflineAppearanceServer((message: string): void => {
-      this.launchLogger_().info(TAG, message, LOG_DOMAIN_LAUNCH)
-    })
-    this.sessionHost.ownOfflineAppearance(service)
-    const prepared = await service.start(filesDir, account.uuid, account.username, appearance)
-    const jarPath: string = await ensureAuthlibInjectorArtifact(this.context, filesDir)
-    // Native同步前缀创建JVM/premain，期间ArkTS回调不可运行；完整prefetched元数据是
-    // 不向本机ArkTS服务回查配置的前提。Java main后续运行在Native游戏线程，才消费纹理。
-    builder.setAuthlibInjector(jarPath, prepared.apiRoot, prepared.prefetched, true)
-  }
-
   // ⚰️ 2026-09-04（启动架构世代化 §S02）：这里曾有 `isForgeLaunchProfile()` ——
   //   本仓**第五份**路线判定（versionId/mainClass/classpath/mcArgs 四路子串匹配），
   //   而它的唯一用途是启动失败日志里那个 `isForge=` 字段。判定已收敛到
@@ -2423,8 +2366,6 @@ struct McGamePage {
       // 所有早退（参数缺失、资源失败、profile 拒绝、native rc）统一经过这里；
       // 不再要求每个新增失败分支记得手工恢复窗口。
       if (!this.mcStarted) {
-        try { await this.sessionHost.releaseOfflineAppearance() }
-        catch (error) { this.launchLogger_().warn(TAG, '离线外观准备资源释放失败', error, LOG_DOMAIN_LAUNCH) }
         await this.restoreGameWindow(this.gameWindowCoordinator, 'launch-failed')
       }
     }
@@ -2558,38 +2499,18 @@ struct McGamePage {
     // 之前在这里调用的 ensureCacioJars 已删除；如果未来要在启动前准备 raw 资源，
     // 挂在 ensureRuntimeRawFiles 里即可。详见 docs/archive/jdk21-awt-headless-journey-202605.md §5。
 
-    // 账户体系：先确保 AccountManager 就绪，把账户四件套灌进 builder
-    // - OfflineAccount: refresh() 是 no-op
-    // - MicrosoftAccount (M2 Phase B): refresh() 走 refresh_token → XBL → XSTS → MC bearer，
-    //   成功后 mcAccessToken / mcExpiresAt / refreshToken（可能轮换）需写回加密存储
-    let accountManager = getAccountManager()
-    // 已选账号暂时无法解密时，中止这次启动，避免使用其他身份进入存档。
+    // 所有产品与自动化入口在构建启动身份之前都必须在线确认 Java 版资格。
+    this.statusText = '正在验证 Minecraft Java 版游戏许可…'
+    const accountManager = getAccountManager()
     await accountManager.init(this.context)
-    let account = accountManager.getSelectedForLaunch()
+    const account = accountManager.getSelectedForLaunch()
     if (ProcessPreferences.isGameProcess()) {
       const expected: string = ProcessPreferences.open(this.context, 'amcl_accounts').getSync('selected_account_id', '') as string
-      if (expected.length > 0 && account.id !== expected) throw new Error('无法恢复本次启动账户，请在启动器重新登录')
+      if (!expected || account.id !== expected) throw new Error('无法恢复本次启动账户，请在启动器重新登录')
     }
-    let refreshed = false
-    if (!ProcessPreferences.isGameProcess()) {
-      try {
-        await account.refresh()
-        refreshed = true
-      } catch (e) {
-        this.launchLogger_().warn(TAG, 'account.refresh() failed (continuing with cached token)', e, LOG_DOMAIN_LAUNCH)
-      }
-    }
-    // refresh 成功后写回：Microsoft（token 轮换）与第三方皮肤站（accessToken/clientToken
-    // 可能刷新、纹理快照可能更新）都需要持久化；OfflineAccount 无状态变化，跳过。
-    if (!ProcessPreferences.isGameProcess() && refreshed && (account.type === AccountType.MICROSOFT || account.type === AccountType.AUTHLIB_INJECTOR)) {
-      try {
-        await accountManager.persistOne(account)
-        this.launchLogger_().info(TAG, `account tokens persisted (id=${account.id} type=${account.type})`, LOG_DOMAIN_LAUNCH)
-      } catch (e) {
-        this.launchLogger_().warn(TAG, 'persist refreshed tokens failed', e, LOG_DOMAIN_LAUNCH)
-      }
-    }
-
+    const proof = await account.verifyForLaunch()
+    if (accountManager.getSelectedForLaunch() !== account) throw new Error('验证期间玩家已切换，请重新启动')
+    if (!ProcessPreferences.isGameProcess()) await accountManager.persistOne(account)
     // 使用 LaunchProfileBuilder 验证启动参数
     // mcDir = .minecraft 根目录（jar/libraries/assets 查找）
     // gameDir = 运行时目录（版本隔离时为 .minecraft/versions/<ver>/）
@@ -2684,23 +2605,6 @@ struct McGamePage {
       // 开发验证产品的设置页与 DevTools 共用覆盖偏好；解析器校验候选状态和 SDL3 路线。
       .setDevRendererOverride(devRendererOverride)
     account.fillProfile(builder)
-
-    // 第三方皮肤站（authlib-injector）：提取 jar + 预取元数据，注入 javaagent。
-    // 失败即中断启动（对齐 PCL2：连不上皮肤站就不该带着半截配置进游戏）。
-    if (account.type === AccountType.AUTHLIB_INJECTOR) {
-      let authlibErr = await this.prepareAuthlibInjector_(account as AuthlibInjectorAccount, builder, filesDir)
-      if (authlibErr.length > 0) {
-        this.launchLogger_().error(TAG, `authlib-injector prep failed: ${authlibErr}`, null, LOG_DOMAIN_LAUNCH)
-        this.statusText = '❌ 启动终止：第三方登录准备失败\n' + authlibErr
-        this.showLog = true
-        this.refreshLog()
-        await this.recordLaunchFailure_(mcVersion, '第三方登录准备失败: ' + authlibErr)
-        return
-      }
-    } else if (account.type === AccountType.OFFLINE) {
-      // 与第三方注入互斥。无自定义皮肤/披风时函数直接返回，保持原默认离线启动。
-      await this.prepareOfflineAppearance_(account as OfflineAccount, builder, filesDir)
-    }
 
     try { await builder.prepareLogging() }
     catch (e) {
@@ -2800,6 +2704,9 @@ struct McGamePage {
           !this.sessionHost.accepts(this.launchFrontendLease)) return
       // 构建profile及运行槽校验经过多段await；创建JVM前最后重读门控，关闭再打开不续旧请求。
       GameRunAdmission.assertToken(this.context, this.runAdmissionToken_)
+      // 认证后仍有布局、运行时和窗口准备；最后一次同步校验和派发之间不能再 await。
+      if (accountManager.getSelectedForLaunch() !== account) throw new Error('启动账户已更改，请重试')
+      account.consumeLaunch(proof)
       this.sessionHost.markNativeAttempted(this.launchFrontendLease)
       if (!ProductInputProfile.selection().isolatedGameProcess && processLaunch === undefined) {
         throw new Error('共享游戏进程缺少启动预约，请从启动器重新发起')

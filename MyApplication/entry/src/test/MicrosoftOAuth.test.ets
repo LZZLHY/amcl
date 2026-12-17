@@ -379,13 +379,13 @@ export default function microsoftOAuthTest() {
       expect(req.deviceCode).assertEqual('DEV');
       expect(req.userCode).assertEqual('ABCD-1234');
       expect(req.verificationUri).assertEqual('https://microsoft.com/link');
-      expect(req.verificationUriComplete).assertEqual('https://microsoft.com/link?otc=ABCD-1234');
+      expect(JSON.stringify(req).includes('?otc=')).assertFalse();
       expect(req.interval).assertEqual(5);
       expect(req.expiresAt >= before + 900 * 1000).assertTrue();
       expect(req.expiresAt <= after + 900 * 1000).assertTrue();
     });
 
-    it('verification_uri_complete 缺失 → 自动拼接', 0, async () => {
+    it('授权地址不拼接用户码', 0, async () => {
       let fake = new FakeHttpClient();
       fake.setResponse(MSA_DEVICE_CODE_URL, {
         statusCode: 200,
@@ -399,8 +399,8 @@ export default function microsoftOAuthTest() {
       });
       let oauth = new MicrosoftOAuth(fake);
       let req = await oauth.requestDeviceCode();
-      expect(req.verificationUriComplete.startsWith('https://microsoft.com/link')).assertTrue();
-      expect(req.verificationUriComplete.indexOf('XYZ-9') >= 0).assertTrue();
+      expect(req.verificationUri).assertEqual('https://microsoft.com/link');
+      expect(req.verificationUri.includes(req.userCode)).assertFalse();
     });
 
     it('200 但缺 device_code → 抛 invalid_response', 0, async () => {
@@ -488,7 +488,7 @@ export default function microsoftOAuthTest() {
       expect((r.token as MsaTokenSet).accessToken).assertEqual('DC_AT');
     });
 
-    it('未知 error → 抛 OAuthError', 0, async () => {
+    it('服务端未知错误仅使用 HTTP 分类，禁止透传任意内容', 0, async () => {
       let fake = new FakeHttpClient();
       fake.setResponse(MSA_TOKEN_URL, {
         statusCode: 400,
@@ -501,7 +501,8 @@ export default function microsoftOAuthTest() {
         caught = e as OAuthError;
       }
       expect(caught !== null).assertTrue();
-      expect((caught as OAuthError).code).assertEqual('something_weird');
+      expect((caught as OAuthError).code).assertEqual('http_400');
+      expect((caught as OAuthError).message.includes('something_weird')).assertFalse();
     });
   });
 }

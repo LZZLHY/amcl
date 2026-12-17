@@ -171,7 +171,6 @@
     "library.delete.cancel": {"args": {"ref": "string", "planId": "string"}, "read": false, "data": ["ref", "removed"]},
     "accounts.list": {"args": {}, "read": true, "data": ["accounts", "total"]},
     "accounts.select": {"args": {"accountRef": "string"}, "read": false, "data": ["accountRef", "selected"]},
-    "accounts.addOffline": {"args": {"name": "string"}, "read": false, "data": ["accountRef", "selected"]},
     "accounts.login": {"args": {"provider": "string"}, "read": false, "data": ["provider"]},
     "accounts.check": {"args": {"accountRef": "string"}, "read": true, "data": ["accountRef", "state"]},
     "accounts.prepareRemove": {"args": {"accountRef": "string"}, "read": false, "data": ["accountRef", "confirmation"]},

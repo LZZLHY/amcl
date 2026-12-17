@@ -9,7 +9,6 @@ export interface AccountRemovalChoice {
 }
 
 export interface AddAccountActions {
-  offline: (name: string) => Promise<string>;
   login: (provider: string) => Promise<boolean>;
 }
 

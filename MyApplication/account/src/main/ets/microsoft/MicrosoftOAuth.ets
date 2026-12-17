@@ -1,28 +1,8 @@
-/**
- * MicrosoftOAuth.ets — Microsoft Identity Platform v2.0 OAuth 流程
- *
- * 涵盖 §5（Auth Code + PKCE，主流程）和 §6（Device Code，备选）：
- *   - PKCE：generateCodeVerifier / sha256Base64Url / generateState
- *   - Auth Code：buildAuthorizeUrl + exchangeCodeForToken
- *   - Refresh：refreshAccessToken
- *   - Device Code：requestDeviceCode + pollDeviceCodeOnce
- *
- * 不在本模块范围：
- *   - WebView 弹窗（在 AddMicrosoftAccountSheet UI 层）
- *   - 轮询 sleep 循环（调用方按 interval 自己 setTimeout，便于 UI 可中断）
- *   - Xbox/Minecraft 后续 4 步（在 XboxLiveAuth.ets / MinecraftProfileApi.ets）
- *
- * 依赖：
- *   - HttpClient（注入），单测用 FakeHttpClient
- *   - cryptoFramework（PKCE 的 SHA256 + 随机数 — 真机才有；CLI 测试 skip）
- *   - 纯 JS base64 编码（@ohos util 在 hvigorw test 环境下不可用）
- *
- * 创建日期：2026-05-09（M2 Phase A）
+/** Microsoft OAuth 公共客户端。实际登录使用浏览器设备授权，刷新只使用本客户端签发的凭据。
+ * PKCE 基础函数保留给协议测试，不在应用中创建登录 WebView。
  */
-
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { HttpClient, HttpResponse, buildFormBody } from './HttpClient';
-import { redactToken } from 'commons';
 import { AppLogger } from 'commons';
 import {
   MSA_CLIENT_ID,
@@ -59,7 +39,6 @@ export interface DeviceCodeRequest {
   deviceCode: string;
   userCode: string;
   verificationUri: string;
-  verificationUriComplete: string; // 含 code，可直接跳浏览器
   interval: number;                // 秒，轮询间隔
   expiresAt: number;               // ms epoch
 }
@@ -171,8 +150,39 @@ export class MicrosoftOAuth {
   }
 
   // ============================================================
-  //  Device Code 流（备选）
+  //  Device Code 流（正式登录入口）
   // ============================================================
+
+  /** 设备授权仅在微软页面完成。迟到的授权、退出和过期都不得转成游戏登录。 */
+  async authorizeDevice(display: (address: string, code: string) => void, active: () => boolean,
+    delay: (ms: number) => Promise<void>): Promise<MsaTokenSet | null> {
+    const request = await this.requestDeviceCode();
+    if (!active()) return null;
+    const url = request.verificationUri;
+    if (!/^https:\/\/(www\.)?microsoft\.com\/(link|devicelogin)\/?$/i.test(url) ||
+      !/^[A-Za-z0-9-]{4,24}$/.test(request.userCode) || !Number.isFinite(request.expiresAt) ||
+      !Number.isFinite(request.interval) || request.interval < 1 || request.interval > 300) {
+      throw new OAuthError('invalid_response', '授权地址或有效期无效', 0);
+    }
+    const deadline = Math.min(request.expiresAt, Date.now() + 900000);
+    if (deadline <= Date.now()) throw new OAuthError('expired_token', '授权已过期', 0);
+    // 浏览器只收到官方地址。用户码仅显示在当前页面，不附加到 URL，也不交给 QA。
+    display(url, request.userCode);
+    let interval = request.interval * 1000;
+    while (active() && Date.now() < deadline) {
+      await delay(Math.min(interval, deadline - Date.now()));
+      if (!active()) return null;
+      if (Date.now() >= deadline) break;
+      const reply = await this.pollDeviceCodeOnce(request.deviceCode);
+      if (!active()) return null;
+      if (Date.now() >= deadline || reply.kind === DeviceCodePollKind.EXPIRED) break;
+      if (reply.kind === DeviceCodePollKind.TOKEN && reply.token) return reply.token;
+      if (reply.kind === DeviceCodePollKind.DECLINED) throw new OAuthError('access_denied', '用户已拒绝授权', 0);
+      if (reply.kind === DeviceCodePollKind.SLOW_DOWN) interval += 5000;
+    }
+    if (!active()) return null;
+    throw new OAuthError('expired_token', '授权已过期', 0);
+  }
 
   /** 申请 device_code + user_code。 */
   async requestDeviceCode(): Promise<DeviceCodeRequest> {
@@ -187,21 +197,15 @@ export class MicrosoftOAuth {
     let deviceCode = strOr(json.device_code, '');
     let userCode = strOr(json.user_code, '');
     let verificationUri = strOr(json.verification_uri, '');
-    let verificationUriComplete = strOr(json.verification_uri_complete, '');
     let interval = numOr(json.interval, 5);
-    let expiresIn = numOr(json.expires_in, 900);
-    if (deviceCode.length === 0 || userCode.length === 0) {
+    let expiresIn = numOr(json.expires_in, 0);
+    if (deviceCode.trim().length === 0 || userCode.trim().length === 0) {
       throw new OAuthError('invalid_response', 'Device code response missing fields', resp.statusCode);
-    }
-    if (verificationUriComplete.length === 0) {
-      // 服务端没下发 _complete，自己拼一个
-      verificationUriComplete = verificationUri + '?otc=' + encodeURIComponent(userCode);
     }
     return {
       deviceCode: deviceCode,
       userCode: userCode,
       verificationUri: verificationUri,
-      verificationUriComplete: verificationUriComplete,
       interval: interval,
       expiresAt: Date.now() + expiresIn * 1000,
     };
@@ -266,14 +270,13 @@ export class MicrosoftOAuth {
   private parseErrorResponse(resp: HttpResponse, op: string): OAuthError {
     let json = parseJsonSafe(resp.body);
     let code = strOr(json.error, '');
-    let desc = strOr(json.error_description, '');
-    if (code.length === 0) code = 'http_' + resp.statusCode;
-    if (desc.length === 0) desc = resp.body.length > 200 ? resp.body.substring(0, 200) : resp.body;
-    // 2026-05-10 (LOG-P0-2)：error_description / body fallback 可能未来含 token，
-    // 强制 redactToken 兜底。当前 OAuth 标准错误体不含 token，但属于深度防御。
-    let safeDesc = redactToken(desc);
-    AppLogger.warn(TAG, `${op} failed: ${code} - ${safeDesc}`, null, LOG_DOMAIN_ACCOUNT);
-    return new OAuthError(code, desc, resp.statusCode);
+    // 远端错误正文可能含授权码、令牌或账号信息，日志和用户提示只返回已知类别及状态。
+    if (!['invalid_grant', 'invalid_client', 'unauthorized_client', 'invalid_request', 'invalid_scope',
+      'access_denied', 'expired_token', 'authorization_declined', 'temporarily_unavailable'].includes(code)) {
+      code = 'http_' + resp.statusCode;
+    }
+    AppLogger.warn(TAG, op + ' failed: ' + code, null, LOG_DOMAIN_ACCOUNT);
+    return new OAuthError(code, 'Microsoft 授权失败，请重新登录', resp.statusCode);
   }
 }
 
@@ -389,7 +392,6 @@ interface JsonResponse {
   device_code?: string;
   user_code?: string;
   verification_uri?: string;
-  verification_uri_complete?: string;
   interval?: number;
   error?: string;
   error_description?: string;
