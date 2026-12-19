@@ -1,4 +1,4 @@
-# 账号、登录与离线外观
+# 微软登录、账号与官方外观
 
 ### listPlayerAccounts
 
@@ -16,7 +16,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 执行返回值
 
-- `{"state":"ready","accounts":[{"accountRef":"605bb432-b416-401f-bec0-59879e326786","type":"mojang","selected":true}],"removalState":"idle","removalRef":""}`
+- `{"state":"ready","accounts":[{"accountRef":"605bb432-b416-401f-bec0-59879e326786","type":"msa","selected":true}],"removalState":"idle","removalRef":""}`
 - `{"state":"busy","reason":"anotherRequest"}`
 - `{"state":"unavailable","reason":"launcherNotReady"}`
 - `{"state":"unknown","reason":"operationUnconfirmed"}`
@@ -130,44 +130,18 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 {"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"}},"additionalProperties":true}
 ```
 
-### addOfflinePlayer
-
-从真实账号表单添加并选择离线玩家
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'addOfflinePlayer' --args '{"arg1":"playerName"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"玩家名，最长16个字符；空值遵循表单默认规则","maxLength":16384}},"required":["arg1"],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","accountRef":"accountRef","loginRef":"loginRef"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"loginRef":{"type":"string","description":"业务标识或保存的文字","minLength":1},"accountRef":{"type":"string","description":"业务标识或保存的文字"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["accountRef","loginRef"]}}]}
-```
-
 ### beginPlayerLogin
 
-打开指定的登录表单，由玩家授权或选择角色
+在应用中发起微软设备授权，只由玩家本人在微软官网输入登录码
 
 执行参数
 
 ```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'beginPlayerLogin' --args '{"arg1":"authlib"}')
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'beginPlayerLogin' --args '{"arg1":"microsoft"}')
 ```
 
 ```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"认证提供方","maxLength":16384,"enum":["microsoft","authlib"]}},"required":["arg1"],"additionalProperties":false}
+{"type":"object","properties":{"arg1":{"type":"string","description":"认证提供方","maxLength":16384,"enum":["microsoft"]}},"required":["arg1"],"additionalProperties":false}
 ```
 
 执行返回值
@@ -217,7 +191,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ### refreshPlayerCredentials
 
-刷新并保存当前在线账号的登录凭据
+刷新当前微软账号凭据并确认保存
 
 执行参数
 
@@ -296,14 +270,14 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 {"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"hasSkin":{"type":"boolean","description":"真实状态标志"},"hasCape":{"type":"boolean","description":"真实状态标志"},"model":{"type":"string","description":"业务标识或保存的文字"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["hasSkin","hasCape","model"]}}]}
 ```
 
-### readOfflineAppearance
+### readPlayerAppearance
 
-在已打开的离线外观面板读取库条目与当前草稿；不返回 PNG 路径
+从已打开的账号外观页读取当前皮肤型号及拥有的披风，不返回令牌和网络地址
 
 执行参数
 
 ```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readOfflineAppearance' --args '{}')
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readPlayerAppearance' --args '{}')
 ```
 
 ```json
@@ -312,12 +286,38 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 执行返回值
 
-- `{"state":"ready","editorRef":"editorRef","revision":1,"playerName":"playerName"}`
+- `{"state":"ready","appearanceRef":"appearanceRef","type":"type","hasSkin":false,"hasCape":false,"capes":[]}`
 - `{"state":"busy","reason":"anotherRequest"}`
 - `{"state":"unavailable","reason":"launcherNotReady"}`
 - `{"state":"unknown","reason":"operationUnconfirmed"}`
 - `{"state":"failed","reason":"invalidArguments"}`
 
 ```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"editorRef":{"type":"string","description":"业务标识或保存的文字","minLength":1},"revision":{"type":"integer","description":"产品读取的计数、修订或位置"},"skin":{"type":"string","description":"业务标识或保存的文字"},"cape":{"type":"string","description":"业务标识或保存的文字"},"model":{"type":"string","description":"业务标识或保存的文字"},"assets":{"type":"array","description":"可选素材","items":{"type":"object","description":"素材","properties":{"id":{"type":"string","description":"业务标识或保存的文字"},"kind":{"type":"string","description":"业务标识或保存的文字"},"width":{"type":"integer","description":"产品读取的计数、修订或位置"},"height":{"type":"integer","description":"产品读取的计数、修订或位置"},"used":{"type":"boolean","description":"真实状态标志"}},"additionalProperties":false,"required":["id","kind","width","height","used"]}},"playerName":{"type":"string"},"storedName":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["editorRef","revision","playerName"]}}]}
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"appearanceRef":{"type":"string","description":"业务标识或保存的文字"},"type":{"type":"string","description":"业务标识或保存的文字"},"hasSkin":{"type":"boolean","description":"真实状态标志"},"model":{"type":"string","description":"业务标识或保存的文字"},"hasCape":{"type":"boolean","description":"真实状态标志"},"capes":{"type":"array","description":"已拥有的披风","items":{"type":"object","description":"披风","properties":{"capeId":{"type":"string","description":"业务标识或保存的文字"},"name":{"type":"string","description":"业务标识或保存的文字"},"active":{"type":"boolean","description":"真实状态标志"}},"additionalProperties":false,"required":["capeId","name","active"]}}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["appearanceRef","type","hasSkin","hasCape","capes"]}}]}
+```
+
+### syncPlayerAppearance
+
+同步当前正版账号的资料和披风到设备
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'syncPlayerAppearance' --args '{"arg1":"appearanceRef"}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"当前在线外观详情回读的引用","maxLength":16384}},"required":["arg1"],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"}},"additionalProperties":true}
 ```

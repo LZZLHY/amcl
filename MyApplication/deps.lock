@@ -741,19 +741,6 @@ lwjgl-natives_sha256  = PENDING
 manifest = prebuilt/jna/manifest.json
 manifest_sha256 = 25832ce2edc66fc9eda599896ef3f0a4fe409db55fa89bfa9feca56ed1b46cbf
 
-# authlib-injector保持官方未修改JAR；同一原件供第三方认证和本地离线纹理使用。
-# 官方release资产digest于2026-10-25核实，并对下载原件重新计算SHA-256。
-[authlib-injector]
-repo = https://github.com/yushijinhun/authlib-injector
-version = 1.2.8
-commit = 5437f5b465ee3f5be0a1e5e1ae3c50978114f6fb
-build = 56
-asset_url = https://github.com/yushijinhun/authlib-injector/releases/download/v1.2.8/authlib-injector-1.2.8.jar
-artifact = entry/src/main/resources/rawfile/authlib-injector.jar
-sha256 = 9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10
-bytes = 349681
-license = AGPL-3.0-or-later WITH authlib-injector-exception
-
 # 标准与DH重定位绑定的独立OHOS zstd-JNI；源码、完整Java类身份和实际制品分列。
 [zstd-jni]
 repo = https://github.com/luben/zstd-jni

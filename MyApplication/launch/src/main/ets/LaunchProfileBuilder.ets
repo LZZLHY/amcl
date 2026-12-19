@@ -172,6 +172,34 @@ export function applyIpv6PreferenceGuard(jvmArgs: string[]): Ipv6PreferenceGuard
 //  Builder
 // ============================================================
 
+// 在最终合并处阻止旧实例遗留的认证代理、转发和服务地址替换。
+export function isAlternativeAuthArgument(argument: string): boolean {
+  const value = argument.trim().toLowerCase().replace(/["']/g, '')
+  return (value.startsWith('-javaagent:') && /authlib[-_]?injector|nide8auth/.test(value)) ||
+    value.startsWith('-dauthlibinjector.') || value.startsWith('-dminecraft.api.') ||
+    value.startsWith('-dminecraft.auth.') || value.startsWith('-dminecraft.session.')
+}
+
+// 模组加载器可携带其他参数，但不能覆盖本次核验玩家身份，或注入另一份访问令牌。
+export function matchesPlayerArguments(args: string[], username: string, uuid: string, token: string): boolean {
+  const seen = new Set<string>()
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    const split = arg.indexOf('=')
+    const key = (split < 0 ? arg : arg.substring(0, split)).toLowerCase()
+    if (key !== '--username' && key !== '--uuid' && key !== '--accesstoken' && key !== '--usertype') continue
+    if (seen.has(key)) return false
+    seen.add(key)
+    const value = split < 0 ? args[++i] : arg.substring(split + 1)
+    if (!value) return false
+    if (key === '--username' && value !== username) return false
+    if (key === '--uuid' && value.replace(/-/g, '').toLowerCase() !== uuid.replace(/-/g, '').toLowerCase()) return false
+    if (key === '--accesstoken' && value !== token) return false
+    if (key === '--usertype' && value !== 'msa') return false
+  }
+  return true
+}
+
 export class LaunchProfileBuilder implements ProfileFieldSink {
   private filesDir: string = ''
   private mcDir: string = ''     // .minecraft 根目录（jar/libraries/assets 查找）
@@ -239,14 +267,6 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
   private windowWidth: number = 0
   private windowHeight: number = 0
 
-  // 第三方皮肤站或离线外观的单套authlib-injector参数。第三方联网、离线本机服务都由
-  // 上游异步准备完整，build不创建网络/文件服务；本局只允许一套API根和预取元数据。
-  private authlibJarPath: string = ''      // 已提取到 filesDir 的 authlib-injector.jar 绝对路径
-  private authlibApiRoot: string = ''      // API 根（-javaagent 参数值）
-  private authlibPrefetched: string = ''   // base64(GET apiRoot 响应体)
-  /** 本地模式关闭额外公网命名空间查询；不意味着agent仅会覆盖自己的profile。 */
-  private authlibLocalAppearance: boolean = false
-
   setFilesDir(dir: string): LaunchProfileBuilder { this.filesDir = dir; return this }
   setMcDir(dir: string): LaunchProfileBuilder { this.mcDir = dir; return this }
   setGameDir(dir: string): LaunchProfileBuilder { this.gameDir = dir; return this }
@@ -289,20 +309,6 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
   setGraphicsRequirementId(value: string): LaunchProfileBuilder { this.graphicsRequirementId = value || ''; return this }
   /** 设置 DevTools 后端覆盖（candidate/experimental 验证通道）。空串 = 无覆盖。 */
   setDevRendererOverride(v: string): LaunchProfileBuilder { this.devRendererOverride = v || ''; return this }
-  /**
-   * 设置唯一authlib-injector实例。第三方或本地纹理服务三项都必须准备完整：
-   *   - jarPath：已提取到本地的 authlib-injector.jar 绝对路径
-   *   - apiRoot：皮肤站 API 根（ALI 解析后的最终地址）
-   *   - prefetched：base64(GET apiRoot 响应体)，避免 agent 启动再联网
-   * localAppearance只改变本地外观的功能选项；不改变账号认证类型和游戏UUID。
-   */
-  setAuthlibInjector(jarPath: string, apiRoot: string, prefetched: string, localAppearance: boolean = false): LaunchProfileBuilder {
-    this.authlibJarPath = jarPath || ''
-    this.authlibApiRoot = apiRoot || ''
-    this.authlibPrefetched = prefetched || ''
-    this.authlibLocalAppearance = localAppearance
-    return this
-  }
   getLastBuildError(): string { return this.lastBuildError }
   /** 异步准备阶段验证官方配置；build 保持同步，加载器/用户指定配置优先。 */
   async prepareLogging(): Promise<void> {
@@ -654,10 +660,11 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
 
     // 用户自定义 JVM 参数：最高优先级，最后合入（同 -Dkey / -Xmx 覆盖 version.json 与 SSOT 默认）
     parsed.jvmArgs = this.mergeUserJvmArgs(parsed.jvmArgs)
-    // 认证配置在用户参数合并后校验，避免自定义第二套agent/预取根绕过前面的冲突检查。
-    // 其他用户参数优先级不变；认证三项必须共同来自当前选定账号的唯一准备结果。
-    try { this.injectAuthlibArgs(parsed.jvmArgs) }
-    catch (error) { this.lastBuildError = (error as Error).message; return null }
+    // 版本清单和自定义参数都不能把微软身份转交替代认证服务。
+    if (parsed.jvmArgs.some((arg: string): boolean => isAlternativeAuthArgument(arg))) {
+      this.lastBuildError = '不支持第三方登录代理或认证服务器覆盖，请移除相关启动参数'
+      return null
+    }
     // 旧 marker 与新设置收敛为唯一启动政策，初始 MC 尺寸和 Native 配置消费同一个值。
     this.effectiveResolutionPercent = resolveResolutionPercent(this.resolutionScalePreference, parsed.jvmArgs)
     parsed.jvmArgs = withResolutionPolicy(parsed.jvmArgs, this.effectiveResolutionPercent)
@@ -706,6 +713,11 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
     // any Vulkan WSI call was made (the remote black-screen log showed exactly
     // that shape).
     let mcArgs = this.buildMcArgs(parsed)
+    // 预检尚未带入真实账号。派发路径只会接受已联网核验的微软身份。
+    if (this.userType === 'msa' && !matchesPlayerArguments(mcArgs, this.username, this.uuid, this.accessToken)) {
+      this.lastBuildError = '实例启动参数试图替换已验证玩家的身份，请检查该实例'
+      return null
+    }
     const realGraphicsVersion: string = graphicsInput.realMcVersion
     // API 已由 canonical profile 生成到计划；新增平级后端不需要在 builder 再枚举名称。
     // 真实基础版本与页面 options 偏好使用相同来源，可重命名的实例 ID 不参与 API 判定。
@@ -1471,30 +1483,6 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
   }
 
   /**
-   * 注入 authlib-injector 的 javaagent 参数（若已设置）。
-   *
-   * 三条参数（对齐 PCL2 / authlib-injector 官方部署说明）：
-   *   -javaagent:<jar>=<apiRoot>              加载 agent 并指定验证服务器
-   *   -Dauthlibinjector.side=client           声明客户端侧
-   *   -Dauthlibinjector.yggdrasil.prefetched  base64 预取元数据（省一次联网 + 抗抖动）
-   *
-   * 三者需齐全；任一缺失则整体跳过（避免加载了 agent 却没元数据导致游戏内验证失败）。
-   *
-   * ┌── TODO（待做）：统一通行证 Nide8 支持 ──────────────────────────────────────┐
-   * │ PCL2 除 authlib-injector 外还支持「统一通行证」(Nide8)。Nide8 本质也是一个    │
-   * │ Yggdrasil 服务器（BaseUrl = https://auth.mc-user.com:233/<serverId>/authserver），│
-   * │ 故认证网络层可【直接复用现有 account/authlib/YggdrasilApi.ets】（validate/refresh/│
-   * │ authenticate/纹理 全部通用），账户模型可复用 AuthlibInjectorAccount（加一个       │
-   * │ flavor:'authlib'|'nide8' + serverId 字段，避免新开 AccountType）。               │
-   * │ 与本方法唯一的差异在【启动注入】：Nide8 用                                        │
-   * │     -javaagent:<nide8auth.jar>=<serverId>   （值是 serverId，不是完整 URL）       │
-   * │ 且【不带】-Dauthlibinjector.side / .prefetched（nide8auth.jar 内建 host 逻辑）。  │
-   * │ JVM 信任库沿用 injectJvmTrustStore()（同样需要 JVM 内 HTTPS 可信）。              │
-   * │ **硬阻塞**：需要统一通行证官方 nide8auth.jar 二进制放进 entry/.../rawfile/，       │
-   * │ 拿到 jar 后再实现（本项目无法自带该第三方 jar）。详见 CHANGELOG 1000349 备注。    │
-   * └────────────────────────────────────────────────────────────────────────────┘
-   */
-  /**
    * IPv6 偏好护栏（方案 §四·五 R2）：把 `java.net.preferIPv6Addresses` 钉成 `false`。
    *
    * ┌─ 为什么需要它 ────────────────────────────────────────────────────────────┐
@@ -1512,7 +1500,7 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
    * └──────────────────────────────────────────────────────────────────────────┘
    *
    * 落点与优先级（依赖本文件既有语义，不是新发明）：
-   *   - 在 filterJvmArgs 之后追加（同 `-Damcl.mc.dir` / authlib 那几条），不会被过滤误伤；
+   *   - 在 filterJvmArgs 之后追加，不会被过滤误伤；
    *   - 先剔除 manifest 里的同键项再 push，让最终命令行只有一条，
    *     R5.3 的验收（"实际最终值为 false"）因此可以直接从启动日志读出来，不必推理；
    *   - 排在 `mergeUserJvmArgs` **之前** ⇒ 用户在「自定义 JVM 参数」里显式写
@@ -1537,86 +1525,6 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
         `IPv6 preference guard: pinned ${IPV6_PREFER_ADDRESSES_KEY}false (no manifest arg to replace)`,
         LOG_DOMAIN_LAUNCH)
     }
-  }
-
-  private injectAuthlibArgs(jvmArgs: string[]): void {
-    if (this.authlibJarPath.length === 0 || this.authlibApiRoot.length === 0 || this.authlibPrefetched.length === 0) {
-      return
-    }
-    // 用户参数或加载器若已放入另一套认证agent/配置，不能再叠加两个API根。其他CPU、
-    // 音频agent不受影响；冲突明确拒绝，由已有build错误处理报告给用户。
-    for (const argument of jvmArgs) {
-      if ((argument.startsWith('-javaagent:') && argument.toLowerCase().includes('authlib-injector')) ||
-          argument.startsWith('-Dauthlibinjector.')) throw new Error('authlib-injector启动参数重复，请移除自定义认证agent或配置')
-    }
-    jvmArgs.push('-javaagent:' + this.authlibJarPath + '=' + this.authlibApiRoot)
-    jvmArgs.push('-Dauthlibinjector.side=client')
-    jvmArgs.push('-Dauthlibinjector.yggdrasil.prefetched=' + this.authlibPrefetched)
-    if (this.authlibLocalAppearance) {
-      // 本机服务没有公网账号、聊天签名或@mojang虚拟身份能力；这些选项不能被解释为正版资格。
-      jvmArgs.push('-Dauthlibinjector.mojangNamespace=disabled')
-      jvmArgs.push('-Dauthlibinjector.profileKey=disabled')
-      jvmArgs.push('-Dauthlibinjector.mojangAntiFeatures=disabled')
-      jvmArgs.push('-Dauthlibinjector.noShowServerName')
-    }
-    this.alog.info(TAG, `authlib-injector args injected (apiRoot=${this.authlibApiRoot}, prefetched=${this.authlibPrefetched.length}B)`, LOG_DOMAIN_LAUNCH)
-    // 第三方登录必须保证【JVM 内】HTTPS 可信：authlib-injector 在运行时要连皮肤站
-    // （单人渲染自己皮肤下 CDN 贴图、多人 /join 走 sessionserver）。PCL2 为此在 Auth 分支加
-    // -Djavax.net.ssl.trustStoreType=WINDOWS-ROOT 信任系统根证书；OHOS 无此机制，改为显式
-    // 指向 JDK 自带 cacerts（标准 OpenJDK 产物，含 Mozilla CA，密码 changeit）。见下方方法。
-    if (!this.authlibLocalAppearance) this.injectJvmTrustStore(jvmArgs)
-  }
-
-  /**
-   * 显式指定 JVM 的 TLS 信任库（JSSE 的 -Djavax.net.ssl.trustStore*）。
-   *
-   * 背景 / 为什么需要：
-   *   AMCL 给 libcurl（原生下载）配的 cacert.pem 只对 native 下载引擎生效，
-   *   **对 JVM 内部的 HttpsURLConnection 无效**。第三方皮肤站登录（authlib-injector）
-   *   是本项目首个真正依赖【JVM 自身 HTTPS 栈】的场景：agent 运行时要连皮肤站的
-   *   yggdrasil/sessionserver/纹理 CDN，用的是 JVM 默认 SSLContext → JVM 信任库。
-   *   若信任库缺失/未被发现，会报「PKIX path building failed」→ 皮肤不显示 / 无法进
-   *   使用该皮肤站验证的服务器。
-   *
-   * 策略（belt-and-suspenders，零新增打包产物）：
-   *   标准 OpenJDK 会把 cacerts 放在 <java.home>/lib/security/cacerts（JDK8 经典布局在
-   *   jre/lib/security/cacerts），并在 java.home 正确时自动发现。这里**在文件确实存在时**
-   *   显式再指一遍（+ 默认口令 changeit），消除 OHOS 上 java.home/发现路径可能的怪异；
-   *   文件不存在则不注入（避免指向空路径反而让 HTTPS 更差），并告警——真机日志即可暴露
-   *   「该 JDK 包没带 cacerts」这一需要在交叉编译侧补的问题。
-   *
-   * 仅在第三方登录（authlib / 后续 Nide8）路径调用，保持原版/微软 battle-tested 启动路径不变。
-   */
-  private injectJvmTrustStore(jvmArgs: string[]): void {
-    // 已由用户自定义参数显式指定 trustStore 时，尊重用户，不覆盖。
-    for (const a of jvmArgs) {
-      if (a.indexOf('-Djavax.net.ssl.trustStore=') === 0) {
-        this.alog.info(TAG, 'trustStore already specified, skip auto-inject', LOG_DOMAIN_LAUNCH)
-        return
-      }
-    }
-    const jdkRoot = this.filesDir + '/jdk/' + this.jdkVersion
-    // 模块化布局（17/21/25）优先；JDK8 经典布局兜底。
-    const candidates: string[] = [
-      jdkRoot + '/lib/security/cacerts',
-      jdkRoot + '/jre/lib/security/cacerts',
-    ]
-    let found = ''
-    for (const p of candidates) {
-      try {
-        if (fs.statSync(p).size > 0) { found = p; break }
-      } catch (e) { /* 不存在，试下一个 */ }
-    }
-    if (found.length === 0) {
-      this.alog.warn(TAG,
-        `JVM cacerts not found under ${jdkRoot}/lib/security — third-party skin-site HTTPS ` +
-        `may fail (PKIX). JDK data zip should ship lib/security/cacerts.`,
-        null, LOG_DOMAIN_LAUNCH)
-      return
-    }
-    jvmArgs.push('-Djavax.net.ssl.trustStore=' + found)
-    jvmArgs.push('-Djavax.net.ssl.trustStorePassword=changeit')
-    this.alog.info(TAG, `JVM trustStore pinned: ${found}`, LOG_DOMAIN_LAUNCH)
   }
 
   /**

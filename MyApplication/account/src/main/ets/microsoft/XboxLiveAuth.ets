@@ -14,7 +14,6 @@
  */
 
 import { HttpClient, HttpResponse } from './HttpClient';
-import { redactToken } from 'commons';
 import { XBL_AUTH_URL, XSTS_AUTH_URL, LOG_DOMAIN_ACCOUNT } from 'commons';
 import { AppLogger } from 'commons';
 
@@ -195,15 +194,9 @@ export class XboxLiveAuth {
       throw new XboxAuthError(stage, resp.statusCode, xerr, info.message);
     }
     // 没有 XErr 的失败：通用错误
-    let serverMsg = (typeof json.Message === 'string') ? json.Message : '';
-    let preview = serverMsg.length > 0 ? serverMsg
-      : (resp.body.length > 200 ? resp.body.substring(0, 200) : resp.body);
-    // 2026-05-10 (LOG-P0-2)：preview 可能来自 resp.body 截断，未来上游变更可能
-    // 在错误体里夹带 token，强制 redactToken 兜底。
-    let safePreview = redactToken(preview);
-    AppLogger.warn(TAG, `${stage} failed: HTTP ${resp.statusCode} body=${safePreview}`, null, LOG_DOMAIN_ACCOUNT);
-    throw new XboxAuthError(stage, resp.statusCode, 0,
-      'Xbox 服务返回 HTTP ' + resp.statusCode + (preview.length > 0 ? '：' + preview : ''));
+    // 未识别的服务端消息可能含认证信息，只保留 HTTP 状态。
+    AppLogger.warn(TAG, stage + ' HTTP ' + resp.statusCode, null, LOG_DOMAIN_ACCOUNT);
+    throw new XboxAuthError(stage, resp.statusCode, 0, 'Xbox 服务返回 HTTP ' + resp.statusCode);
   }
 }
 

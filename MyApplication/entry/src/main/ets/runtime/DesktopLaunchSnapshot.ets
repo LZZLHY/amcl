@@ -4,13 +4,13 @@ import { util } from '@kit.ArkTS'
 import { DesktopFileDrop } from './DesktopFileDrop'
 import { GameLayoutJournal } from './GameLayoutJournal'
 import { GameLayoutTransportV2 } from './GameLayoutTransportV2'
-import { AccountType, getAccountManager } from 'account'
+import { getAccountManager } from 'account'
 import { getLayoutStore, LayoutLaunchSource } from 'gamecontrol'
 import { PreferenceManager } from 'feature_system'
 import { INPUT_PLAN_SCHEMA } from 'launch'
 import { GameRunAdmission } from './GameRunAdmission'
 import { ProcessPreferences, LaunchPreferenceSnapshot, LaunchPreferenceValue,
-  AppLogger, LOG_DOMAIN_LAUNCH, THEME_SELECTION_KEY, encodeThemeSelection } from 'commons'
+  THEME_SELECTION_KEY, encodeThemeSelection } from 'commons'
 
 interface DesktopPreferenceTicket {
   schema: number
@@ -49,26 +49,21 @@ export class DesktopLaunchSnapshot {
     const manager = getAccountManager()
     await manager.init(context)
     const account = manager.getSelectedForLaunch()
-    const storedAccount: boolean = manager.findById(account.id) === account
-    let refreshed: boolean = false
-    try { await account.refresh(); refreshed = true }
-    catch (error) { AppLogger.warn('DesktopGame', 'Account refresh failed; using cached launch credentials', error, LOG_DOMAIN_LAUNCH) }
-    if (storedAccount && manager.findById(account.id) !== account) throw new Error('启动账户已被移除或替换，请重新启动')
-    if (refreshed && account.type !== AccountType.OFFLINE) await manager.persistOne(account)
+    // 进程间仅传这一个选定账号的密文。子进程在真正派发前仍独立核验许可。
+    const verified = await account.verifyForLaunch()
+    if (manager.getSelectedForLaunch() !== account) throw new Error('启动账户已变化，请重新启动')
+    await manager.persistOne(account)
     const settings = new PreferenceManager(context)
     settings.resolveLaunch(version)
     await getLayoutStore().init(context)
     const allAccounts: LaunchPreferenceSnapshot = await ProcessPreferences.captureOwner(context, 'amcl_accounts')
     const accountValues: Record<string, LaunchPreferenceValue> = {}
     const key: string = 'account_' + account.id
-    if (Object.keys(allAccounts.values).includes(key)) {
-      accountValues['accounts_list'] = JSON.stringify([account.id])
-      accountValues['selected_account_id'] = account.id
-      accountValues[key] = allAccounts.values[key]
-    } else {
-      accountValues['accounts_list'] = '[]'
-      accountValues['selected_account_id'] = ''
-    }
+    if (allAccounts.values['selected_account_id'] !== account.id ||
+      typeof allAccounts.values[key] !== 'string' || !allAccounts.values[key]) throw new Error('启动账户已变化或凭据暂不可用')
+    accountValues['accounts_list'] = JSON.stringify([account.id])
+    accountValues['selected_account_id'] = account.id
+    accountValues[key] = allAccounts.values[key]
     const selected: LaunchPreferenceSnapshot = { name: 'amcl_accounts', values: accountValues }
     const accountJson: string = JSON.stringify(selected)
     if (accountJson.length > 32768) throw new Error('Selected account launch snapshot is too large')
@@ -80,7 +75,9 @@ export class DesktopLaunchSnapshot {
     // captureOwner会flush整份Preferences缓存，可能读到尚未获专用owner确认的主题put。
     // 只覆盖这个显示键为同目录getter的确认快照，不改变其他设置、布局摘要或输入契约。
     snapshots[0].values[THEME_SELECTION_KEY] = encodeThemeSelection(new PreferenceManager(context).themeSelection)
-    if (storedAccount && manager.findById(account.id) !== account) throw new Error('启动账户已变化，请重新启动')
+    if (manager.getSelectedForLaunch() !== account) throw new Error('启动账户已变化，请重新启动')
+    // 主进程证明仅用于本次快照，不允许跨游戏请求使用。
+    account.consumeLaunch(verified)
     const id: string = util.generateRandomUUID().toLowerCase()
     const layoutDigest: string = GameLayoutTransportV2.prepare(context, id, activityId, parentPid, snapshots[1], layoutSource)
     const ticket: DesktopPreferenceTicket = { schema: 3, id: id, parentPid: parentPid, activityId: activityId,

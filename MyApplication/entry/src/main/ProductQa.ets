@@ -43,7 +43,7 @@ const ACTIONS: string[] = ['versions.list', 'versions.inspect', 'versions.remote
   'settings.version', 'settings.resolution', 'settings.jdk', 'tasks.control',
   'tasks.controlState', 'library.list', 'library.close', 'library.toggle',
   'library.delete.prepare', 'library.delete.confirm', 'library.delete.cancel', 'accounts.list',
-  'accounts.select', 'accounts.addOffline', 'accounts.login', 'accounts.check',
+  'accounts.select', 'accounts.login', 'accounts.check',
   'accounts.prepareRemove', 'accounts.remove', 'accounts.cancelRemove', 'accounts.close',
   'resources.status', 'resources.search', 'resources.next', 'resources.versions', 'resources.plan',
   'resources.option', 'resources.install', 'resources.task', 'resources.dismiss',

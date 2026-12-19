@@ -23,7 +23,7 @@ const manager = { isReady: () => true, list: () => accounts.slice(), getSelected
     accounts.splice(accounts.indexOf(target),1);
     if (id === selected) selected='';
   } };
-const accountKit = { getAccountManager:()=>manager, AccountType:types, OfflineAccount:{create:() => identity('new-id',types.OFFLINE)} };
+const accountKit = { getAccountManager:()=>manager, AccountType:types, RealHttpClient:class{},MicrosoftOAuth:class{authorizeDevice(){return new Promise(()=>{});}} };
 const qa = { sessionDirectory:()=>session, bindSurface:(name,owner,action)=>{assert.equal(name,'accounts');handler=action;},
   unbindSurface:()=>{} };
 const adapterEnv = environment({imports:{account:accountKit,'entry/ProductQa':{ProductQa:qa}},
@@ -78,35 +78,38 @@ async function mountNewForm() {
   return form;
 }
 assert.equal((await call('addOffline',{name:'private@example.org'})).status,'rejected');
-const adding=call('addOffline',{name:'AMCL_QA'});
-await mountNewForm();
-const added=await adding;
-assert.equal(added.status,'ok',JSON.stringify(added));assert.equal(selected,'new-id');
+// 历史名称和第三方 provider 都必须在打开表单之前被拒。
+assert.equal((await call('addOffline',{name:'AMCL_QA'})).status,'rejected');
+assert.equal((await call('login',{provider:'authlib'})).status,'rejected');
+assert.equal(page.showAddSheet,false);
+assert.equal(accounts.length,1);
+const second=identity('new-id',types.MICROSOFT);accounts.push(second);page.refresh();
+const newRef=(await call('list')).data.accounts[1].accountRef;
+assert.equal((await call('select',{accountRef:newRef})).data.selected,true);
 assert.equal((await call('select',{accountRef:next})).data.selected,true);
-const newRef=added.data.accountRef;
 const ticket=(await call('prepareRemove',{accountRef:newRef})).data.confirmation;
 assert.equal((await call('remove',{accountRef:newRef,confirmation:ticket})).data.removed,true);
 assert.equal(accounts.length,1);
 assert.equal(summaries.some(x=>x.includes('删除账户')),true);
-const login=call('login',{provider:'authlib'});
+const login=call('login',{provider:'microsoft'});
 const form=await mountNewForm();
-assert.equal((await login).status,'needsUser');assert.equal(form.mode,3);
+assert.equal((await login).status,'needsUser');assert.equal(form.busy,true);
 assert.equal((await call('close')).status,'needsUser','用户登录表单显示中，不能收起父页');
-page.showAddSheet=false;
+form.aboutToDisappear();page.showAddSheet=false;
 assert.equal((await call('close')).data.closed,true);
 page.aboutToAppear();
 assert.equal((await call('select',{accountRef:next})).status,'rejected');
 assert.equal((await call('list')).data.total,1);
 // 真实经理交错：替换账号的写盘尚未完成时排入旧引用选择，必须在选择写盘前拒绝。
 const {makePureEtsLoader} = await import('../../scripts/lib/load-pure-ets.mjs');
+class AuthorizedAccount {}
 const Manager = makePureEtsLoader({
-  './OfflineAccount':{OfflineAccount:{create:()=>identity('fallback',types.OFFLINE)}},
-  './AccountStorage':{}, './MicrosoftAccount':{}, './AuthlibInjectorAccount':{}, './HuksCryptoProvider':{},
-  './AppearanceTypes':{}, './AppearanceLibrary':{}, commons:{AppLogger:{info(){}}}
+  './AccountStorage':{}, './MicrosoftAccount':{MicrosoftAccount:AuthorizedAccount}, './HuksCryptoProvider':{},
+  commons:{AppLogger:{info(){}}}
 })('account/src/main/ets/AccountManager.ets').AccountManager;
 const queued = new Manager();
 const original=identity('replace-id',types.MICROSOFT);
-const replacement={...original,serialize:()=>({id:original.id})};
+const replacement=Object.assign(new AuthorizedAccount(),original,{serialize:()=>({id:original.id})});
 const writes=[];
 const persistedIds=[original.id,'unavailable-id',base.id];
 const savedIndexes=[];
@@ -139,4 +142,4 @@ const originalSelect=manager.select;
 manager.select=async (id,target)=>{assert.equal(target,base);selected=id;accounts[0]={...base};};
 assert.equal((await call('select',{accountRef:refBefore})).status,'unknown');
 manager.select=originalSelect;
-console.log('PASS account references/redaction, product selection and offline form, cancellation/stale plan, guarded login, confirmed close');
+console.log('PASS account references/redaction, product selection, forbidden providers, cancellation/stale plan, guarded login, confirmed close');

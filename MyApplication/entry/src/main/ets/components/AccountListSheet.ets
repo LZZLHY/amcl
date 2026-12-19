@@ -5,8 +5,7 @@
 /**
  * 账号管理半模态：当前身份、外观入口和切换列表分区显示。
  *
- * 当前账号的刷新、完整信息及移除集中在内部管理页；第三方多角色沿用原
- * switchProfile 持久化流程。内部页面复用现有标题和同一 Sheet，既不放大容器，
+ * 当前账号的刷新、完整信息及移除集中在管理页。登录只进入官方微软设备授权。
  * 登录样式保持原有结构，手机嵌套面板与外层共同遵循已保存的默认高度。
  * 账号选择、删除和外观更新只发布持久化确认结果，离开后的异步续体仍须退役。
  */
@@ -16,7 +15,6 @@ import { ThemeColors } from 'commons';
 import { getTaskActivityOwner } from 'feature_core';
 import { Account, AccountType } from 'account';
 import { getAccountManager } from 'account';
-import { AuthlibInjectorAccount, AccountProfile } from 'account';
 import { ProductQaAccounts } from 'entry/ProductQaAccounts';
 import { util } from '@kit.ArkTS';
 import { LauncherSkillBus, SkillFields } from '../launcherskill/LauncherSkillBus';
@@ -97,11 +95,6 @@ export struct AccountListSheet {
   @State currentType: AccountType = AccountType.OFFLINE;
   @State currentUuid: string = '';
   @State currentId: string = '';
-  // 第三方皮肤站：当前账户的服务器名 + 可切换角色列表（切角色的 UI 依赖它）。
-  @State currentServerName: string = '';
-  @State currentAuthProfiles: AccountProfile[] = [];
-  /** 切换角色进行中的账户 id（防重入 + 转圈提示）。 */
-  @State switchingProfileId: string = '';
 
   /** Refresh 进行中 —— 防止重入；按 id 区分以便未来支持多账户并发刷新。 */
   @State refreshingId: string = '';
@@ -115,7 +108,6 @@ export struct AccountListSheet {
 
   // 随当前面板分配匿名账号引用；对象被替换或重新打开后不得误操作同编号的另一份账号。
   private accountRefs_: WeakMap<Account, string> = new WeakMap<Account, string>();
-  private roleRefs_: Map<string,string> = new Map<string,string>();
   private loginRef_: string = '';
   private loginState_: string = '';
   private loginPhase_: string = '';
@@ -163,18 +155,14 @@ export struct AccountListSheet {
         this.onClose();
       });
     }
-    if (method === 'addOfflinePlayer' || method === 'beginPlayerLogin') {
-      const name = String(args['playerName'] ?? '');
-      if (method === 'addOfflinePlayer' && (name.length>16 || /[\u0000-\u001f\u007f]/.test(name))) return { 'state': 'failed', 'reason': 'invalidPlayerName' };
+    if (method === 'beginPlayerLogin') {
+      if (args['provider'] !== 'microsoft') return { 'state': 'failed', 'reason': 'unsupportedProvider' };
       const ref = util.generateRandomUUID();
       this.loginRef_ = ref; this.loginState_ = 'needsUser'; this.loginPhase_='opening'; this.loginAccount_ = undefined;
-      if (method === 'beginPlayerLogin') {
-        LauncherSkillBus.followUserCondition(method, (): boolean => this.alive && this.loginRef_ === ref && this.loginState_ === 'needsUser');
-      }
-      const command: SkillFields = { 'loginRef': ref, 'provider': String(args['provider'] ?? ''), 'playerName': name };
+      LauncherSkillBus.followUserCondition(method, (): boolean => this.alive && this.loginRef_ === ref && this.loginState_ === 'needsUser');
+      const command: SkillFields = { 'loginRef': ref, 'provider': 'microsoft' };
       const response = await LauncherSkillBus.forward(this,'playerForm',method,command);
       if (response['state'] !== 'needsUser' && this.loginState_ === 'needsUser') this.loginState_ = String(response['state']);
-      if (method === 'addOfflinePlayer' && this.loginAccount_) response['accountRef'] = this.accountRef_(this.loginAccount_);
       response['loginRef'] = ref;
       return response;
     }
@@ -185,9 +173,9 @@ export struct AccountListSheet {
       return { 'state': ok && manager.findById(account.id) === account && manager.getSelectedId() === account.id ? 'ready' : 'unknown' };
     }
     if (method === 'checkPlayerAccount') {
-      const usable = account.type === AccountType.OFFLINE ? true : await account.isUsable();
+      const usable = await account.isUsable();
       if (manager.findById(account.id) !== account) return { 'state': 'unknown' };
-      return { 'state': 'ready', 'type': account.type, 'credential': account.type === AccountType.OFFLINE ? 'offline' : (usable ? 'local' : 'loginRequired') };
+      return { 'state': 'ready', 'type': account.type, 'credential': usable ? 'local' : 'loginRequired' };
     }
     if (method === 'requestRemovePlayer') {
       this.armDelete(account.id);
@@ -196,26 +184,8 @@ export struct AccountListSheet {
     if (this.currentId !== account.id || manager.getAvailableSelection() !== account) return { 'state': 'failed', 'reason': 'selectAccountFirst' };
     if (method === 'showPlayerProfile') { this.showAccountInformation_(); return { 'state': 'needsUser' }; }
     if (method === 'refreshPlayerCredentials') {
-      if (account.type === AccountType.OFFLINE) return { 'state': 'unavailable' };
+      if (account.type !== AccountType.MICROSOFT) return { 'state': 'unavailable' };
       return { 'state': await this.refreshAccount(account) ? 'ready' : 'unknown' };
-    }
-    if (account.type === AccountType.AUTHLIB_INJECTOR && (method === 'readPlayerRoles' || method === 'choosePlayerRole')) {
-      const profiles = (account as AuthlibInjectorAccount).getAvailableProfiles();
-      const roles: SkillFields[] = [];
-      const prefix = this.accountRef_(account) + ':';
-      for (const profile of profiles) {
-        const key = prefix + profile.id;
-        let ref = this.roleRefs_.get(key);
-        if (!ref) { ref = util.generateRandomUUID(); this.roleRefs_.set(key,ref); }
-        if (method === 'choosePlayerRole' && ref === args['roleRef']) {
-          const ok = await this.switchToProfile(profile.id);
-          return { 'state': ok && manager.findById(account.id) === account && account.uuid === profile.id ? 'ready' : 'unknown', 'roleRef': ref };
-        }
-        roles.push({ 'roleRef': ref, 'selected': profile.id === account.uuid });
-      }
-      if (method === 'choosePlayerRole') return { 'state':'failed','reason':'roleChanged' };
-      this.showAccountSettings = true;
-      return { 'state':'ready', 'roles': roles };
     }
     if (method === 'openPlayerAppearance') {
       this.openAppearance_();
@@ -226,7 +196,7 @@ export struct AccountListSheet {
   }
 
   aboutToAppear() {
-    this.accountRefs_ = new WeakMap<Account,string>(); this.roleRefs_.clear();
+    this.accountRefs_ = new WeakMap<Account,string>();
     this.loginRef_ = ''; this.loginState_ = ''; this.loginAccount_ = undefined;
     LauncherSkillBus.bind('accounts',this,(method: string, args: SkillFields): Promise<SkillFields> => this.playerAccountAction_(method,args), (): boolean => this.alive);
     LauncherSkillBus.bindOpener('playerForm',this, (_method: string, args: SkillFields): boolean => {
@@ -236,7 +206,7 @@ export struct AccountListSheet {
     this.alive = true;
     this.accountMutationEpoch++;
     this.accountMutationId = ''; this.accountMutationAction = '';
-    this.refreshingId = ''; this.switchingProfileId = ''; this.refreshErrorMsg = '';
+    this.refreshingId = ''; this.refreshErrorMsg = '';
     this.refresh();
     this.recoverAccounts_(this.accountMutationEpoch);
     ProductQaAccounts.bind(this, (): AccountSheetActions => ({
@@ -285,12 +255,12 @@ export struct AccountListSheet {
       // 主列表标题与圆形新增入口共享真实标题宿主；新增仍只打开原 AddAccount 子 Sheet。
       // X 继续调用父层 onClose，选择账户、刷新令牌、皮肤预览与自动登录均不由标题接管。
       ImmersiveTitleScaffold({ title: this.showAccountSettings
-          ? (this.currentType === AccountType.AUTHLIB_INJECTOR ? '第三方账号' : '账号管理') : '账户管理',
+          ? '账号管理' : '账户管理',
         theme: this.theme, surfaceColor: this.theme.bgPrimary,
         modal: !this.showAccountSettings, showBack: this.showAccountSettings, showClose: true,
         backLabel: '返回账户管理', onBack: (): void => { this.showAccountSettings = false; },
         closeLabel: '关闭账户管理', onClose: (): void => { this.onClose(); },
-        menuActions: this.showAccountSettings ? [] : [{ id: 'add-account', label: '新增账户', icon: AppIconName.Plus, enabled: this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0 }],
+        menuActions: this.showAccountSettings ? [] : [{ id: 'add-account', label: '新增账户', icon: AppIconName.Plus, enabled: this.accountMutationId.length === 0 && this.refreshingId.length === 0 }],
         onMenuAction: (id: string): void => { if (id === 'add-account' && !this.busy_()) this.showAddSheet = true; },
         content: (): void => { this.ImmersiveTitleContent1_(); }
       })
@@ -362,7 +332,6 @@ export struct AccountListSheet {
         // 披风切换成功后：父 sheet 重读账户状态，让 Hero 卡 cape 行 + 大头像
         // 重渲染。同时 onAccountsChanged() 让外层 Index 页知道。
         onChanged: () => {
-          // 离线编辑采用不可变账号替换，详情入口也必须更新为列表里的新实例。
           const detailId = this.skinDetailAccount?.id ?? '';
           this.skinDetailAccount = getAccountManager().findById(detailId) ?? null;
           this.refresh();
@@ -386,7 +355,7 @@ export struct AccountListSheet {
         .backgroundColor(this.theme.primaryLight).borderRadius(24)
       Text('添加你的第一个账号').fontSize(22).fontWeight(FontWeight.Medium)
         .fontColor(this.theme.textPrimary).textAlign(TextAlign.Center)
-      Text('登录微软或皮肤站账号，也可以创建离线账号开始本地游戏。')
+      Text('请登录拥有 Minecraft Java 版的微软账户。旧存档和账号资料会保留，改用其他玩家身份前请先备份世界。')
         .fontSize(16).fontColor(this.theme.textSecondary).textAlign(TextAlign.Center)
       Button('添加账号').type(ButtonType.Capsule).height(48).width('100%')
         .fontSize(16).fontWeight(FontWeight.Medium)
@@ -462,7 +431,7 @@ export struct AccountListSheet {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.currentSource_()).fontSize(14).fontColor(this.theme.textSecondary)
           .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.currentType !== AccountType.OFFLINE) {
+        if (this.currentType === AccountType.MICROSOFT) {
           Text(this.loginStateText_()).fontSize(14)
             .fontColor(this.currentLoginState === 'usable' ? this.theme.successText : this.theme.textSecondary)
         }
@@ -472,34 +441,34 @@ export struct AccountListSheet {
         AppIcon({ name: AppIconName.More, iconSize: 20, color: this.theme.textPrimary })
       }.width(44).height(44).padding(0).backgroundColor(this.theme.bgCard)
         .accessibilityText('管理当前账号').id('account-current-more')
-        .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0)
+        .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0)
         .onClick((): void => { if (!this.busy_()) this.showAccountSettings = true; })
       }
     }.width('100%').padding(16).alignItems(VerticalAlign.Center)
   }
 
-  /** 外观入口独立提供完整角色和说明，点击继续使用原来的详情／离线编辑子层。 */
+  /** 展示当前官方档案，披风变更仍需同一玩家确认。 */
   @Builder
   private AppearanceEntry_() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 20 }) {
         Stack() {
           SkinCanvas3D({ skinUrl: this.currentSkinUrl, username: this.currentName,
-            isOffline: this.currentType === AccountType.OFFLINE, slim: this.currentSkinVariant === 'SLIM', theme: this.theme })
+            isOffline: false, slim: this.currentSkinVariant === 'SLIM', theme: this.theme })
         }.width(76).height(112).backgroundColor(this.theme.bgInput).borderRadius(12).clip(true)
         Column({ space: 6 }) {
-          Text(this.currentType === AccountType.OFFLINE ? '编辑账号与外观' : '皮肤与披风')
+          Text('皮肤与披风')
             .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary).width('100%')
           Text(this.appearanceSummary_()).fontSize(14).fontColor(this.theme.textSecondary)
             .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.currentType === AccountType.OFFLINE ? '更改名称、皮肤或披风' : '查看外观与披风')
+          Text('查看官方皮肤和已拥有的披风')
             .fontSize(14).fontColor(this.theme.actionText).width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         AppIcon({ name: AppIconName.ChevronRight, iconSize: 20, color: this.theme.textSecondary })
       }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
         .alignItems(VerticalAlign.Center)
     }.width('100%').padding(0).constraintSize({ minHeight: 136 }).backgroundColor(this.theme.bgCard)
-      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0)
+      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0)
       .id('account-appearance-entry').onClick((): void => { this.openAppearance_(); })
   }
 
@@ -534,50 +503,32 @@ export struct AccountListSheet {
         }
       }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).alignItems(VerticalAlign.Center)
     }.width('100%').padding(0).constraintSize({ minHeight: 76 }).backgroundColor(this.theme.bgCard)
-      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0)
+      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0)
       .onClick((): void => { this.selectAccount(acc.id); })
       .gesture(LongPressGesture({ repeat: false, duration: 600 })
         .onAction((): void => { this.armDelete(acc.id); }))
   }
 
   /**
-   * 同一半模态内部的管理页：刷新、完整身份及危险操作离开主操作区；第三方角色
-   * 使用明确的当前标记与原 switchProfile 流程，不创建第二套账号或角色持久化。
+   * 同一面板处理刷新、查看和移除。
    */
   @Builder
   private AccountSettings_() {
     Scroll() {
       Column({ space: 24 }) {
         this.CurrentIdentity_();
-        if (this.currentType !== AccountType.OFFLINE && this.currentLoginState === 'unavailable') {
+        if (this.currentType === AccountType.MICROSOFT && this.currentLoginState === 'unavailable') {
           Column({ space: 12 }) {
             Text('需要重新登录').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.warningText)
-            Text('此账号没有可恢复的登录凭据，请通过原登录页面重新添加。')
+            Text('授权已过期或来自旧版，请重新添加微软账户。原有存档不会被删除。')
               .fontSize(14).fontColor(this.theme.warningText)
             Button('添加登录账号').width('100%').height(44).fontSize(16)
               .backgroundColor(this.theme.bgCard).fontColor(this.theme.actionText)
               .onClick((): void => { this.showAddSheet = true; })
           }.width('100%').padding(16).backgroundColor(this.theme.warningBg).borderRadius(16)
         }
-        if (this.currentType === AccountType.AUTHLIB_INJECTOR && this.currentAuthProfiles.length > 1) {
-          Column({ space: 8 }) {
-            Text('选择角色').fontSize(14).fontColor(this.theme.textSecondary).width('100%')
-            Column() {
-              ForEach(this.currentAuthProfiles, (profile: AccountProfile, index: number) => {
-                if (index > 0) {
-                  this.GroupDivider_();
-                }
-                this.AuthProfileRow_(profile);
-              }, (profile: AccountProfile): string => profile.id)
-            }.width('100%').backgroundColor(this.theme.bgCard).borderRadius(20).clip(true)
-          }.width('100%')
-        }
         Column() {
-          if (this.currentType === AccountType.AUTHLIB_INJECTOR) {
-            this.ManagementAppearanceRow_();
-            this.GroupDivider_();
-          }
-          if (this.currentType !== AccountType.OFFLINE) {
+          if (this.currentType === AccountType.MICROSOFT) {
             this.RefreshManagementRow_();
             this.GroupDivider_();
           }
@@ -589,46 +540,7 @@ export struct AccountListSheet {
     }.layoutWeight(1).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
   }
 
-  /** 角色行直接绑定 currentUuid，选中变化不经过基本类型 Builder 值参缓存。 */
-  @Builder
-  private AuthProfileRow_(profile: AccountProfile) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 12 }) {
-        AppIcon({ name: AppIconName.Person, iconSize: 24, color: this.theme.textSecondary })
-        Column({ space: 4 }) {
-          Text(profile.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary).width('100%')
-          Text(profile.id === this.currentUuid ? '当前角色' : '来自同一皮肤站账号').fontSize(14)
-            .fontColor(profile.id === this.currentUuid ? this.theme.actionText : this.theme.textSecondary).width('100%')
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (this.switchingProfileId === this.currentId) {
-          LoadingProgress().width(20).height(20).color(this.theme.actionText)
-        } else if (profile.id === this.currentUuid) {
-          AppIcon({ name: AppIconName.CheckCircle, iconSize: 20, color: this.theme.actionText })
-        }
-      }.width('100%').padding(16).alignItems(VerticalAlign.Center)
-    }.width('100%').padding(0).constraintSize({ minHeight: 76 }).backgroundColor(this.theme.bgCard)
-      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0)
-      .onClick((): void => { if (profile.id !== this.currentUuid) this.switchToProfile(profile.id); })
-  }
-
-  /** 第三方角色的外观入口继续打开既有详情，不提供微软专属的披风同步操作。 */
-  @Builder
-  private ManagementAppearanceRow_() {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 12 }) {
-        AppIcon({ name: AppIconName.ResourcePack, iconSize: 20, color: this.theme.textPrimary })
-        Column({ space: 4 }) {
-          Text('皮肤与披风').fontSize(16).fontColor(this.theme.textPrimary).width('100%')
-          Text('查看此角色的在线外观').fontSize(14).fontColor(this.theme.textSecondary).width('100%')
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        AppIcon({ name: AppIconName.ChevronRight, iconSize: 20, color: this.theme.textHint })
-      }.width('100%').padding(16).alignItems(VerticalAlign.Center)
-    }.width('100%').padding(0).constraintSize({ minHeight: 76 }).backgroundColor(this.theme.bgCard)
-      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0)
-      .onClick((): void => { this.openAppearance_(); })
-  }
-
-  /** 在线账号才显示刷新，离线账号不再为一个禁用按钮占位。 */
+  /** 刷新凭据后仍须通过游戏启动时的在线许可校验。 */
   @Builder
   private RefreshManagementRow_() {
     Button({ type: ButtonType.Normal }) {
@@ -643,7 +555,7 @@ export struct AccountListSheet {
         }
       }.width('100%').padding(16).alignItems(VerticalAlign.Center)
     }.width('100%').padding(0).constraintSize({ minHeight: 60 }).backgroundColor(this.theme.bgCard)
-      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0)
+      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0)
       .onClick((): void => { const acc = this.currentAcc; if (acc !== null && !this.busy_()) this.refreshAccount(acc); })
   }
 
@@ -677,7 +589,7 @@ export struct AccountListSheet {
         AppIcon({ name: AppIconName.ChevronRight, iconSize: 20, color: this.theme.textHint })
       }.width('100%').padding(16).alignItems(VerticalAlign.Center)
     }.width('100%').padding(0).constraintSize({ minHeight: 76 }).backgroundColor(this.theme.bgCard)
-      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0 && this.switchingProfileId.length === 0)
+      .enabled(this.accountMutationId.length === 0 && this.refreshingId.length === 0)
       .onClick((): void => { this.armDelete(this.currentId); })
   }
 
@@ -741,15 +653,6 @@ export struct AccountListSheet {
       this.currentType = cur.type;
       this.currentUuid = cur.uuid;
       this.currentId = cur.id;
-      // 第三方皮肤站专属：服务器名 + 可切换角色列表（向下转型读取）
-      if (cur.type === AccountType.AUTHLIB_INJECTOR) {
-        let authAcc = cur as AuthlibInjectorAccount;
-        this.currentServerName = authAcc.getServerName();
-        this.currentAuthProfiles = authAcc.getAvailableProfiles();
-      } else {
-        this.currentServerName = '';
-        this.currentAuthProfiles = [];
-      }
     } else {
       this.currentSkinUrl = '';
       this.currentSkinVariant = '';
@@ -759,12 +662,10 @@ export struct AccountListSheet {
       this.currentType = AccountType.OFFLINE;
       this.currentUuid = '';
       this.currentId = '';
-      this.currentServerName = '';
-      this.currentAuthProfiles = [];
     }
 
     if (cur !== null) this.refreshLoginState_(cur);
-    else { this.loginStateEpoch++; this.currentLoginState = 'offline'; }
+    else { this.loginStateEpoch++; this.currentLoginState = 'unavailable'; }
 
     hilog.info(0x0000, TAG,
       'refresh: %{public}d accounts, selected=%{public}s, others=%{public}d, capeUrl=%{public}s',
@@ -875,13 +776,13 @@ export struct AccountListSheet {
 
   /**
    * 刷新账号的原登录凭据并确认持久化，再刷新当前页面和首页。
-   * 与选择、删除及角色切换共享 busy 屏障，不能只检查自己的 refreshingId；已经
-   * 排队的旧角色点击在刷新开始后也必须被拒绝。局部状态和错误计时器绑定本次
+   * 与选择、删除共享 busy 屏障，不能只检查自己的 refreshingId；已经
+   * 排队的点击在刷新开始后也必须被拒绝。局部状态和错误计时器绑定本次
    * 页／操作世代与目标账号，页面退休后只保留已确认提交的父层通知。
    */
   private async refreshAccount(acc: Account): Promise<boolean> {
     if (!this.alive || this.busy_()) return false;
-    if (acc.type !== AccountType.MICROSOFT && acc.type !== AccountType.AUTHLIB_INJECTOR) return false;
+    if (acc.type !== AccountType.MICROSOFT) return false;
     const epoch = ++this.accountMutationEpoch;
     const id = acc.id;
     const notify = this.onAccountsChanged;
@@ -914,43 +815,6 @@ export struct AccountListSheet {
     return committed;
   }
 
-  /**
-   * 第三方角色切换保持原服务调用和持久化顺序。与所有账号写操作互斥；await及
-   * 错误计时器只能更新发起页与目标账号，成功保存即使遇到关闭也仍通知父owner。
-   */
-  private async switchToProfile(profileId: string): Promise<boolean> {
-    if (!this.alive || this.busy_()) return false;
-    const acc = this.currentAcc;
-    if (acc === null || acc.type !== AccountType.AUTHLIB_INJECTOR) return false;
-    const epoch = ++this.accountMutationEpoch;
-    const id = acc.id;
-    const notify = this.onAccountsChanged;
-    let committed = false;
-    this.switchingProfileId = id;
-    this.refreshErrorMsg = '';
-    try {
-      const authAcc = acc as AuthlibInjectorAccount;
-      await authAcc.switchProfile(profileId);
-      await getAccountManager().persistOne(authAcc);
-      committed = true;
-      if (this.currentOperation_(epoch, id)) this.refresh();
-      hilog.info(0x0000, TAG, 'switchProfile committed for id=%{public}s', id);
-    } catch (error) {
-      const message = '切换角色失败：' + (error as Error).message;
-      if (this.currentOperation_(epoch, id)) {
-        this.refreshErrorMsg = message;
-        setTimeout((): void => {
-          if (this.currentOperation_(epoch, id) && this.refreshErrorMsg === message) this.refreshErrorMsg = '';
-        }, 3000);
-      }
-      hilog.error(0x0000, TAG, 'switchProfile failed for id=%{public}s: %{public}s', id, (error as Error).message);
-    } finally {
-      if (this.alive && epoch === this.accountMutationEpoch && this.switchingProfileId === id) this.switchingProfileId = '';
-    }
-    if (committed) this.notifyConfirmedChange_(notify);
-    return committed;
-  }
-
   /** 界面状态发布资格同时绑定页面世代及操作对象，不能只凭账号ID判断仍属于当前页。 */
   private currentOperation_(epoch: number, id: string): boolean {
     return this.alive && epoch === this.accountMutationEpoch && id === this.currentId;
@@ -974,20 +838,16 @@ export struct AccountListSheet {
 
   /** 同一入口内的任何持久化、登录刷新或角色切换都禁止重复提交。 */
   private busy_(): boolean {
-    return this.accountMutationId.length > 0 || this.refreshingId.length > 0 || this.switchingProfileId.length > 0;
+    return this.accountMutationId.length > 0 || this.refreshingId.length > 0;
   }
 
   /** 当前来源读取 @State，其他行读取其不可变账号快照；均不包含秘密凭据。 */
   private currentSource_(): string {
-    if (this.currentType === AccountType.MICROSOFT) return '微软正版';
-    if (this.currentType === AccountType.AUTHLIB_INJECTOR) return '第三方账号 · ' + (this.currentServerName || '皮肤站');
-    return '离线账号 · 本地游戏';
+    return this.currentType === AccountType.MICROSOFT ? '微软账户' : '未登录';
   }
 
   private accountSource_(acc: Account): string {
-    if (acc.type === AccountType.MICROSOFT) return '微软正版';
-    if (acc.type === AccountType.AUTHLIB_INJECTOR) return '第三方账号 · ' + (acc as AuthlibInjectorAccount).getServerName();
-    return '离线账号 · ' + ((acc.getSkinUrl() ?? '').length > 0 ? '本地皮肤' : '游戏默认皮肤');
+    return acc.type === AccountType.MICROSOFT ? '微软账户' : '不可用';
   }
 
   /** 无网络检查的本地凭据状态，明确区分“可恢复”和“已验证有效”。 */
@@ -999,7 +859,7 @@ export struct AccountListSheet {
 
   private appearanceSummary_(): string {
     const skin = this.currentSkinUrl.length > 0
-      ? (this.currentType === AccountType.OFFLINE ? '本地皮肤' : '在线皮肤') : '游戏默认皮肤';
+      ? '官方皮肤' : '游戏默认皮肤';
     const cape = this.currentCapeUrl.length > 0 ? (this.currentCapeAlias || '已佩戴披风') : '未佩戴披风';
     return skin + ' · ' + cape;
   }
@@ -1016,7 +876,6 @@ export struct AccountListSheet {
     const acc = this.currentAcc;
     if (!this.alive || acc === null) return;
     const lines: string[] = ['玩家：' + this.currentName, '类型：' + this.currentSource_(), 'UUID：' + this.currentUuid];
-    if (acc.type === AccountType.AUTHLIB_INJECTOR) lines.push('服务：' + (acc as AuthlibInjectorAccount).getApiRoot());
     this.getUIContext().showAlertDialog({ title: '账号信息', message: lines.join('\n'),
       confirm: { value: '知道了', action: (): void => {} } });
   }
@@ -1027,8 +886,8 @@ export struct AccountListSheet {
    */
   private async refreshLoginState_(acc: Account): Promise<void> {
     const epoch = ++this.loginStateEpoch;
-    this.currentLoginState = acc.type === AccountType.OFFLINE ? 'offline' : 'checking';
-    if (acc.type === AccountType.OFFLINE) return;
+    this.currentLoginState = 'checking';
+    if (acc.type !== AccountType.MICROSOFT) return;
     try {
       const usable = await acc.isUsable();
       if (this.alive && epoch === this.loginStateEpoch && acc.id === this.currentId) {
@@ -1042,7 +901,6 @@ export struct AccountListSheet {
   /**
    * 是否允许头像组件使用公开 UUID 作为纹理解码失败时的远程头像后备。
    *
-   * 离线账号优先使用其本地 skinUrl，失败后仅显示字母，不把离线 UUID 发到远端。
    * 微软账户的 uuid 可能是 32 位无连字符或 36 位 dash 格式（早期版本 vs
    * formatCanonicalUuid 之后存的）。既有头像服务接受这两种形式。
    */

@@ -15,8 +15,8 @@ busy 表示另一调用或业务操作正在进行；unavailable 表示产品、
 
 按用户目标读取对应的一层能力契约。每个方法给出调用话术、位置参数、返回状态和使用边界。
 
-- [账号、登录与离线外观](references/account-layout-1.md)
-- [皮肤披风、角色与布局清单](references/account-layout-2.md)
+- [微软登录、账号与官方外观](references/account-layout-1.md)
+- [官方披风与布局清单](references/account-layout-2.md)
 - [布局导入导出和工作台](references/account-layout-3.md)
 - [控件编辑、输入与保存结果](references/account-layout-4.md)
 - [导出范围、检查计划、保存与任务结果](references/exports-1.md)

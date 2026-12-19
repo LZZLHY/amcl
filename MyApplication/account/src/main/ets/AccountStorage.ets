@@ -32,6 +32,7 @@ const PREF_NAME = 'amcl_accounts';
 const KEY_LIST = 'accounts_list';
 const KEY_SELECTED = 'selected_account_id';
 const KEY_RECORD_PREFIX = 'account_';
+const RECORD_KEY_SCOPE = 'record-v1';
 
 /** 一次账号事务中的键更新；缺失value表示删除，所有键共用一次确认提交。 */
 interface ConfirmedAccountPreferenceChange { key: string; value?: string; }
@@ -172,19 +173,24 @@ export class AccountStorage {
    * 旧缓存，并尽力持久恢复；恢复失败单独记警告，原始失败始终上抛供界面保留草稿。
    * 游戏进程的只读快照会拒绝 put，调用方不得在 child 路径调用此方法。
    */
-  async saveRecordConfirmed(rec: AccountRecord, accountIds?: Object[]): Promise<void> {
+  async saveRecordConfirmed(rec: AccountRecord, accountIds?: Object[], selectRecord: boolean = false): Promise<void> {
     if (!rec || !rec.id || rec.id.length === 0) {
       throw new AccountError(ACCOUNT_ERR_INVALID_RECORD, 'AccountRecord 缺少 id');
     }
     const changes: ConfirmedAccountPreferenceChange[] = [{ key: KEY_RECORD_PREFIX + rec.id, value: JSON.stringify(rec) }];
     if (accountIds !== undefined) changes.push({ key: KEY_LIST, value: JSON.stringify(accountIds) });
+    // 正版登录只在新凭据及索引一并落盘时选中它；写入失败沿用同一事务的回滚。
+    if (selectRecord) changes.push({ key: KEY_SELECTED, value: rec.id });
     await this.commitConfirmed(changes);
   }
 
   /** 删除记录、列表及选中态一次确认，防止新增/删除交错使旧账号复活。 */
   async removeRecordConfirmed(id: string, accountIds: Object[], selectedId: string): Promise<void> {
+    const record = this.loadRecord(id);
+    const ownedKey = record?.encrypted?.keyScope === RECORD_KEY_SCOPE ? this.recordCipher(id) : undefined;
     await this.commitConfirmed([{ key: KEY_RECORD_PREFIX + id },
       { key: KEY_LIST, value: JSON.stringify(accountIds) }, { key: KEY_SELECTED, value: selectedId }]);
+    if (ownedKey !== undefined) await ownedKey.retireLoginRecordKey();
   }
 
   /** 切换账号同样进入Manager写队列，避免失败回滚或删除覆盖用户的新选中态。 */
@@ -231,9 +237,30 @@ export class AccountStorage {
 
   // ===== 加解密接口（委派 CryptoProvider） =====
 
-  /** 有历史密文或不可读记录时，只允许使用原密钥。首次保存和仅含旧明文时允许创建。 */
-  async encrypt(plaintext: string): Promise<EncryptedBlob> {
+  /** 新授权用的密钥与旧主密钥隔离；别名只由启动器生成的账号 UUID 推导，磁盘不能指定任意别名。 */
+  private recordCipher(id: string): HuksAesGcm256Provider {
+    if (!(this.crypto instanceof HuksAesGcm256Provider) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) {
+      throw new AccountError(ACCOUNT_ERR_INVALID_RECORD, '独立凭据记录的身份无效');
+    }
+    return new HuksAesGcm256Provider('amcl_account_login_' + id.replace(/-/g, ''));
+  }
+
+  /** 覆写或刷新既有记录只能用它已经绑定的密钥。创建独立密钥只发生在新的微软交互授权完成后。 */
+  private async sealForRecord(id: string, plaintext: string, allowCreate: boolean): Promise<EncryptedBlob> {
+    const sealed = await this.recordCipher(id).encrypt(plaintext, allowCreate);
+    sealed.keyScope = RECORD_KEY_SCOPE;
+    return sealed;
+  }
+
+  /** 有历史密文时禁止重新生成原主密钥；查询失败和明确缺失分开处理。 */
+  async encrypt(plaintext: string, recordId: string = '', newMicrosoftLogin: boolean = false): Promise<EncryptedBlob> {
     try {
+      const previous = recordId ? this.loadRecord(recordId) : null;
+      if (previous?.encrypted?.keyScope !== undefined) {
+        if (previous.encrypted.keyScope !== RECORD_KEY_SCOPE) throw new AccountError(ACCOUNT_ERR_INVALID_RECORD, '未知凭据密钥范围');
+        return await this.sealForRecord(recordId, plaintext, false);
+      }
       // 已有密钥时直接使用。仅在可能生成新密钥时核对旧记录，避免每次刷新都遍历所有账号。
       if (this.crypto instanceof HuksAesGcm256Provider && await this.crypto.hasExistingKey()) {
         return await this.crypto.encrypt(plaintext, false);
@@ -244,9 +271,19 @@ export class AccountStorage {
         if (record === null) return this.pref.getSync(KEY_RECORD_PREFIX + id, ABSENT_VALUE) === ABSENT_VALUE;
         return !record.encrypted || this.isLegacyPlaintext(record.encrypted);
       });
+      if (!canCreate && newMicrosoftLogin && this.crypto instanceof HuksAesGcm256Provider &&
+        this.pref.getSync(KEY_RECORD_PREFIX + recordId, ABSENT_VALUE) === ABSENT_VALUE &&
+        !this.getAccountIndexEntries().includes(recordId)) {
+        // 此时 hasExistingKey 已明确返回 false。旧主密钥及旧密文保持可独立恢复；
+        // 新的微软/Xbox/Minecraft 授权结果不应因另一个不可读记录而无法保存。
+        return await this.sealForRecord(recordId, plaintext, true);
+      }
       return await this.crypto.encrypt(plaintext, canCreate);
     }
-    catch (_) { throw new AccountError('KEY_UNAVAILABLE', '系统密钥暂不可用，账号凭据未保存，请重试'); }
+    catch (error) {
+      if (error instanceof AccountError) throw error;
+      throw new AccountError('KEY_UNAVAILABLE', '系统密钥暂不可用，账号凭据未保存，请重试');
+    }
   }
 
   /** 只识别原明文提供者明确写出的格式；坏密文不能降级为明文解析。 */
@@ -256,6 +293,10 @@ export class AccountStorage {
 
   /** 旧记录只在启动器确认迁移成功后交付给账号对象。失败由索引持有者保留并重试。 */
   async readCredentials(record: AccountRecord, blob: EncryptedBlob): Promise<string> {
+    if (blob.keyScope !== undefined) {
+      if (blob.keyScope !== RECORD_KEY_SCOPE) throw new AccountError(ACCOUNT_ERR_INVALID_RECORD, '未知凭据密钥范围');
+      return await this.recordCipher(record.id).decrypt(blob);
+    }
     if (!this.isLegacyPlaintext(blob)) return await this.decrypt(blob);
     if (ProcessPreferences.isGameProcess()) throw new AccountError('READ_ONLY', '请先回启动器恢复旧账号');
     record.encrypted = await this.encrypt(blob.ciphertext);

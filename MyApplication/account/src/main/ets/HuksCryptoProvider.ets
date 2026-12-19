@@ -15,6 +15,7 @@
  */
 
 import { huks } from '@kit.UniversalKeystoreKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { EncryptedBlob } from './Account';
 import { CryptoProvider } from './CryptoProvider';
@@ -71,9 +72,17 @@ export class HuksAesGcm256Provider implements CryptoProvider {
 
   /** 仅查询现有密钥，用于有历史密文的Vault；查询错误仍传播，不能触发生成。 */
   async hasExistingKey(): Promise<boolean> {
-    const exists = await this.hasKey();
-    this._availableCache = exists ? true : null;
-    return exists;
+    try {
+      const exists = await this.hasKey();
+      if (!exists && this._availableCache !== false) AppLogger.warn(TAG, 'HUKS hasKeyItem 返回 false', null, LOG_DOMAIN_ACCOUNT);
+      // false 只抑制重复日志，ensureKey 对缺失和暂态错误始终重新查询。
+      this._availableCache = exists;
+      return exists;
+    } catch (e) {
+      this._availableCache = null;
+      this.logSystemFailure('hasKeyItem', e as BusinessError);
+      throw e as Error;
+    }
   }
 
   /** 初始化只在明确许可时创建；调用方可通过allowCreate=false保护已经存在的历史密文。 */
@@ -105,6 +114,7 @@ export class HuksAesGcm256Provider implements CryptoProvider {
     catch (error) {
       // 其他进程可能先完成创建；只有新的真实存在性查询成功才允许使用，不能吞普通生成失败。
       if (await this.hasKey()) return true;
+      this.logSystemFailure('generateKeyItem', error as BusinessError);
       throw error as Error;
     }
     return await this.hasKey();
@@ -140,7 +150,7 @@ export class HuksAesGcm256Provider implements CryptoProvider {
     } catch (e) {
       this._availableCache = null;
       await this.abortFailedSession(session, opts);
-      AppLogger.warn(TAG, 'HUKS加密会话失败，原密钥保留', null, LOG_DOMAIN_ACCOUNT);
+      this.logSystemFailure(session === undefined ? 'encrypt.initSession' : 'encrypt.finishSession', e as BusinessError);
       throw e as Error;
     }
     let outData = (result.outData as Uint8Array | undefined);
@@ -193,7 +203,7 @@ export class HuksAesGcm256Provider implements CryptoProvider {
     } catch (e) {
       this._availableCache = null;
       await this.abortFailedSession(session, opts);
-      AppLogger.warn(TAG, 'HUKS解密会话失败，保留原密文和密钥', null, LOG_DOMAIN_ACCOUNT);
+      this.logSystemFailure(session === undefined ? 'decrypt.initSession' : 'decrypt.finishSession', e as BusinessError);
       throw e as Error;
     }
     let outData = (result.outData as Uint8Array | undefined);
@@ -214,6 +224,24 @@ export class HuksAesGcm256Provider implements CryptoProvider {
   private async hasKey(): Promise<boolean> {
     let opts: huks.HuksOptions = { properties: [] };
     return await huks.hasKeyItem(this.keyAlias_, opts);
+  }
+
+  /** 只回收用户已确认删除的独立账号密钥；旧主密钥及其他签名域永远不接受此操作。 */
+  async retireLoginRecordKey(): Promise<void> {
+    if (!/^amcl_account_login_[a-f0-9]{32}$/.test(this.keyAlias_)) throw new Error('不是独立账号密钥');
+    try {
+      if (await this.hasKey()) await huks.deleteKeyItem(this.keyAlias_, { properties: [] });
+      this._availableCache = null;
+    } catch (e) {
+      // 账户记录已经确认删除，服务短暂不可用只留下无对应凭据的密钥。
+      this.logSystemFailure('retireLoginRecordKey', e as BusinessError);
+    }
+  }
+
+  /** 仅记操作和公开系统错误码。密钥别名、会话参数和账号凭据均不进入日志。 */
+  private logSystemFailure(operation: string, error: BusinessError): void {
+    const code = typeof error?.code === 'number' ? error.code.toString() : 'unknown';
+    AppLogger.warn(TAG, 'HUKS ' + operation + ' failed, code=' + code, null, LOG_DOMAIN_ACCOUNT);
   }
 
   /** finish失败后尽力回收仍存活的handle；已由系统结束的会话拒绝abort时不覆盖原始错误。 */

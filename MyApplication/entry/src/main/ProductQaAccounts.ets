@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import { Account, AccountType, getAccountManager } from 'account';
+import { Account, getAccountManager } from 'account';
 import { ProductQa } from 'entry/ProductQa';
 import { AccountRemovalChoice, AccountSheetActions, AddAccountActions } from './ets/runtime/AccountSheetActions';
 
@@ -121,21 +121,11 @@ export class ProductQaAccounts {
       if (action === 'accounts.close' && keys(args, [])) return await this.closePanel();
       if (action === 'accounts.login' && keys(args, ['provider'])) {
         const provider = args['provider'] as string;
-        if (provider !== 'microsoft' && provider !== 'authlib') return status('INVALID_PROVIDER');
+        if (provider !== 'microsoft') return status('INVALID_PROVIDER');
         return await this.openAdd(async (form: AddAccountActions): Promise<string> => {
           const opened = await form.login(provider);
           if (!this.live(session) || !opened) return status('LOGIN_FORM_UNAVAILABLE','unknown');
           return reply('needsUser', {'provider':provider}, 'USER_AUTHORIZATION_REQUIRED');
-        });
-      }
-      if (action === 'accounts.addOffline' && keys(args, ['name'])) {
-        const name = args['name'] as string;
-        if (!/^[a-zA-Z0-9_]{1,16}$/.test(name)) return status('INVALID_OFFLINE_NAME');
-        return await this.openAdd(async (form: AddAccountActions): Promise<string> => {
-          const id = await form.offline(name);
-          const account = manager.findById(id);
-          if (!this.live(session) || !account || account.type !== AccountType.OFFLINE || manager.getSelectedId() !== id) return status('ADD_OUTCOME_UNCONFIRMED','unknown');
-          return reply('ok', {'accountRef':this.ref(account), 'selected':true});
         });
       }
       if (!keys(args, confirmationAction ? ['accountRef','confirmation'] : ['accountRef'])) return status('INVALID_ARGUMENTS');
@@ -143,7 +133,7 @@ export class ProductQaAccounts {
       const target = accounts.find((account: Account): boolean => this.refs.get(account) === ref);
       if (!target) return status('STALE_ACCOUNT_REFERENCE');
       if (action === 'accounts.check') {
-        const state = target.type === AccountType.OFFLINE ? 'offline' : (await target.isUsable() ? 'locally-usable' : 'needs-login');
+        const state = (await target.isUsable() ? 'locally-usable' : 'needs-login');
         if (!this.live(session) || manager.findById(target.id) !== target) return status('STALE_ACCOUNT_REFERENCE');
         return reply('ok', {'accountRef':ref,'state':state});
       }
