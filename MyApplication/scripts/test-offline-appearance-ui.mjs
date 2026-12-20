@@ -77,7 +77,7 @@ pass('撤回水平镜像的负对照会被生产像素断言识别');
   const env = environment({ commons: { DeviceForm: { PHONE: 'phone' }, Breakpoint: { SM: 'sm' } },
     imports: { feature_core: { getTaskActivityOwner: () => ({ recordSummary: async (...args) => { state.summaries.push(args); } }) },
       account: { getAccountManager: () => manager,
-    AccountType: { OFFLINE: 'legacy', MICROSOFT: 'msa', AUTHLIB_INJECTOR: 'mojang' } } } });
+    AccountType: { MICROSOFT: 'msa' } } } });
   const Subject = env.load('entry/src/main/ets/components/AccountListSheet.ets', true).AccountListSheet;
   const subject = new Subject(); let notifications = 0; subject.onAccountsChanged = () => { notifications++; };
   state.selected = 'unavailable';

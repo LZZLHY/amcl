@@ -51,7 +51,7 @@ function fixture(sourceOverrides, recovery) {
     commons: { DeviceForm: { PHONE: 'phone' }, Breakpoint: { SM: 'sm' } },
     imports: { feature_core: { getTaskActivityOwner: () => ({ recordSummary: async () => {} }) },
       account: { getAccountManager: () => manager,
-      AccountType: { OFFLINE: 'legacy', MICROSOFT: 'msa', AUTHLIB_INJECTOR: 'mojang' } } } });
+      AccountType: { MICROSOFT: 'msa' } } } });
   const Subject = env.load(SOURCE, true).AccountListSheet;
   const subject = new Subject();
   subject.getUIContext = () => ({ showAlertDialog: options => { state.dialogs.push(options); } });
@@ -184,7 +184,7 @@ function operationFixture() {
   const env = environment({ commons: { DeviceForm: { PHONE: 'phone' }, Breakpoint: { SM: 'sm' } },
     imports: { feature_core: { getTaskActivityOwner: () => ({ recordSummary: async () => {} }) },
       account: { getAccountManager: () => manager,
-      AccountType: { OFFLINE: 'legacy', MICROSOFT: 'msa', AUTHLIB_INJECTOR: 'mojang' } } } });
+      AccountType: { MICROSOFT: 'msa' } } } });
   const Subject = env.load(SOURCE, true).AccountListSheet;
   const subject = new Subject();
   subject.onAccountsChanged = () => { state.notifications++; };

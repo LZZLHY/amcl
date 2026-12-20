@@ -92,7 +92,7 @@ export struct AccountListSheet {
   // 直接 `acc.getDisplayName()` 这类方法调用不保证重新求值 → 名字/状态徽章切了账号也不刷新。
   // 把它们提成 @State（按值比对）后，HeroCard 内的 Text/Badge 绑定 @State 即可原地刷新。
   @State currentName: string = '';
-  @State currentType: AccountType = AccountType.OFFLINE;
+  @State hasMicrosoftAccount: boolean = false;
   @State currentUuid: string = '';
   @State currentId: string = '';
 
@@ -422,7 +422,7 @@ export struct AccountListSheet {
   @Builder
   private CurrentIdentity_() {
     Row({ space: 12 }) {
-      MinecraftHeadAvatar({ uuid: this.currentType === AccountType.MICROSOFT ? this.currentUuid : '',
+      MinecraftHeadAvatar({ uuid: this.hasMicrosoftAccount ? this.currentUuid : '',
         skinUrl: this.currentSkinUrl, diameter: 52, fallbackLetter: this.currentName.charAt(0).toUpperCase(),
         bgColor: this.theme.bgInput, letterColor: this.theme.textPrimary, cornerRadius: 8 })
       Column({ space: 4 }) {
@@ -431,7 +431,7 @@ export struct AccountListSheet {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.currentSource_()).fontSize(14).fontColor(this.theme.textSecondary)
           .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.currentType === AccountType.MICROSOFT) {
+        if (this.hasMicrosoftAccount) {
           Text(this.loginStateText_()).fontSize(14)
             .fontColor(this.currentLoginState === 'usable' ? this.theme.successText : this.theme.textSecondary)
         }
@@ -454,7 +454,7 @@ export struct AccountListSheet {
       Row({ space: 20 }) {
         Stack() {
           SkinCanvas3D({ skinUrl: this.currentSkinUrl, username: this.currentName,
-            isOffline: false, slim: this.currentSkinVariant === 'SLIM', theme: this.theme })
+            slim: this.currentSkinVariant === 'SLIM', theme: this.theme })
         }.width(76).height(112).backgroundColor(this.theme.bgInput).borderRadius(12).clip(true)
         Column({ space: 6 }) {
           Text('皮肤与披风')
@@ -517,7 +517,7 @@ export struct AccountListSheet {
     Scroll() {
       Column({ space: 24 }) {
         this.CurrentIdentity_();
-        if (this.currentType === AccountType.MICROSOFT && this.currentLoginState === 'unavailable') {
+        if (this.hasMicrosoftAccount && this.currentLoginState === 'unavailable') {
           Column({ space: 12 }) {
             Text('需要重新登录').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.warningText)
             Text('授权已过期或来自旧版，请重新添加微软账户。原有存档不会被删除。')
@@ -528,7 +528,7 @@ export struct AccountListSheet {
           }.width('100%').padding(16).backgroundColor(this.theme.warningBg).borderRadius(16)
         }
         Column() {
-          if (this.currentType === AccountType.MICROSOFT) {
+          if (this.hasMicrosoftAccount) {
             this.RefreshManagementRow_();
             this.GroupDivider_();
           }
@@ -650,7 +650,7 @@ export struct AccountListSheet {
       this.currentCapeUrl = cur.getCapeUrl() ?? '';
       this.currentCapeAlias = cur.getCapeAlias() ?? '';
       this.currentName = cur.getDisplayName();
-      this.currentType = cur.type;
+      this.hasMicrosoftAccount = cur.type === AccountType.MICROSOFT;
       this.currentUuid = cur.uuid;
       this.currentId = cur.id;
     } else {
@@ -659,7 +659,7 @@ export struct AccountListSheet {
       this.currentCapeUrl = '';
       this.currentCapeAlias = '';
       this.currentName = '';
-      this.currentType = AccountType.OFFLINE;
+      this.hasMicrosoftAccount = false;
       this.currentUuid = '';
       this.currentId = '';
     }
@@ -843,7 +843,7 @@ export struct AccountListSheet {
 
   /** 当前来源读取 @State，其他行读取其不可变账号快照；均不包含秘密凭据。 */
   private currentSource_(): string {
-    return this.currentType === AccountType.MICROSOFT ? '微软账户' : '未登录';
+    return this.hasMicrosoftAccount ? '微软账户' : '未登录';
   }
 
   private accountSource_(acc: Account): string {

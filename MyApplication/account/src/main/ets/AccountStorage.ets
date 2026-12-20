@@ -49,7 +49,7 @@ export class AccountStorage {
 
   constructor(context: Context, crypto?: CryptoProvider) {
     this.pref = ProcessPreferences.open(context, PREF_NAME);
-    // 服务暂时不可用时让敏感操作失败，离线账号不依赖密钥服务。
+    // 密钥服务暂时不可用时，保留记录并中止敏感操作。
     this.crypto = crypto !== undefined ? crypto : new HuksAesGcm256Provider();
   }
 

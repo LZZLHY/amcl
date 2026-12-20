@@ -6,7 +6,7 @@ import { environment } from './lib/ets-runtime-fixture.mjs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 import { loadActionComponent } from './lib/unified-actions-fixture.mjs';
 
-const types={OFFLINE:'legacy',MICROSOFT:'msa',AUTHLIB_INJECTOR:'authlib'};
+const types={ MICROSOFT: 'msa' };
 function player(id,type){
   return {id,type,uuid:'private-uuid',username:'private-name',secret:'token',getDisplayName:()=> 'private-name',
     getSkinUrl:()=>'',getSkinVariant:()=>'',getCapeUrl:()=>'',getCapeAlias:()=>'',isUsable:async()=>true,refresh:async()=>{}};

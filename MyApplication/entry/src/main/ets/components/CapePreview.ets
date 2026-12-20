@@ -114,7 +114,7 @@ export struct CapePreview {
     if (!this._alive) return;
     const epoch = ++this._fetchEpoch;
     if (this.capeUrl.length === 0) {
-      // 当前账号未选择披风时清除裁图；离线账号有本地披风时仍走统一加载入口。
+      // 当前账号未选择披风时清除裁图。
       this._capePM = null;
       this._failed = false;
       this._lastFetchedUrl = '';
@@ -171,7 +171,7 @@ export struct CapePreview {
       let srcW = info.size.width;
       let srcH = info.size.height;
       // 防御：纹理至少要够 11×17（cape 区域 + 起点 1,1），不然按 64×32 / 64×64 标准就是
-      // 坏图（比如某些第三方皮肤站给的非标准 PNG）。直接放弃裁剪。
+      // 坏图（比如非标准 PNG）。直接放弃裁剪。
       if (srcW < CAPE_SRC_X + CAPE_SRC_W || srcH < CAPE_SRC_Y + CAPE_SRC_H) {
         hilog.warn(0x0000, TAG, 'cape PM too small: %{public}dx%{public}d (need %{public}d+x%{public}d+)',
           srcW, srcH, CAPE_SRC_X + CAPE_SRC_W, CAPE_SRC_Y + CAPE_SRC_H);

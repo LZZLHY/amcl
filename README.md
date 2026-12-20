@@ -12,6 +12,8 @@ AMCL 是面向 HarmonyOS NEXT 手机、平板和电脑的独立第三方 Minecra
 
 ## 微软登录与 AppID 迁移
 
+**本页的账号说明只适用于公开源码。** 公开分支仅支持微软登录。官网和 GitHub 上的安装包有各自的来源和账号功能，请以对应版本的发布说明为准。使用此分支构建的应用无法复现包含其他登录方式的安装包。
+
 公开 main 当前包含微软登录整改候选。该候选使用微软设备授权，并在每次新游戏启动前在线核对 Java Edition 游戏资格和玩家档案。替代认证路径、认证代理和非官方披风路径已从候选源码移除。
 
 本次提交用于把已有的 Minecraft Services AppID 迁移到新的个人账号 AppID。原开发者租户正在退役，新 AppID 仍等待 Mojang 审核。源码、测试和验证范围见[微软登录审查说明](docs/account-review.zh-CN.md)和 [English review guide](docs/account-review.md)。

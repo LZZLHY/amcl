@@ -1,5 +1,7 @@
 # AMCL Launcher · Microsoft sign-in and Java Edition ownership
 
+> This review covers only this public source branch. It does not describe, approve or certify separately built installers. Their sign-in features and registration may differ.
+
 [简体中文](account-review.zh-CN.md) · **English** · [AMCL website](https://amcl.lovedhy.cn/) · [Privacy](https://amcl.lovedhy.cn/privacy)
 
 **Source under review, 17 December 2026.** AMCL is an independent, third-party launcher for HarmonyOS NEXT. It is not an official Minecraft product. Mojang and Microsoft have not approved it and are not affiliated with it.

@@ -106,6 +106,21 @@ record('untracked source is not silently exported', () => {
   write(source, 'entry/Untracked.ets', 'untracked\n'); rejected(run(), /clean source checkout/);
   fs.unlinkSync(path.join(source, 'entry/Untracked.ets')); assert.equal(publicStatus(), '');
 });
+record('non-public account sources are rejected before planning or writing', () => {
+  for (const [name,body] of [
+    ['entry/src/main/resources/rawfile/authlib-injector.jar','invalid test payload'],
+    ['account/src/main/ets/OfflineAccount.ets',''],
+    ['entry/src/main/ets/Shared.ets','const type = AccountType.AUTHLIB_INJECTOR;'],
+    ['config/launcher-skill/account-layout.json','[{"name":"beginPlayerLogin","args":[{"name":"provider","enum":["microsoft","authlib"]}]}]'],
+    ['entry/skills/test/references/test.md','addOfflinePlayer'],
+    ['entry/src/main/ets/fixtures/actions.json','{"accounts.addOffline":{}}']
+  ]) {
+    const file=path.join(source,name); assert(!fs.existsSync(file));
+    write(source,name,body);commit(source,'unpublishable fixture');
+    rejected(run(),/Microsoft-only public source required/);assert.equal(publicStatus(),'');
+    fs.unlinkSync(file);commit(source,'remove fixture only');
+  }
+});
 const initial = preview();
 record('preview leaves public checkout unchanged', () => {
   assert.equal(publicStatus(), ''); assert(initial.value.actions.some(action => action.type === 'gitlink'));
@@ -238,6 +253,7 @@ record('Git write failure restores replaced files and preserves the original ind
 
 record('source candidate checks do not require an unpublished feed, while final release still does',()=>{
   const candidate=path.join(fixture,'candidate-contract');
+  initialize(candidate);
   const current={versionName:'1.0.7',versionCode:107,tag:'v1.0.7'};
   const old={versionName:'1.0.6',versionCode:106,tag:'v1.0.6',url:'https://github.com/LZZLHY/amcl/releases/tag/v1.0.6'};
   write(candidate,'MyApplication/AppScope/app.json5',JSON.stringify({app:current}));
@@ -247,6 +263,9 @@ record('source candidate checks do not require an unpublished feed, while final 
   write(candidate,'LICENSE','fixture license');write(candidate,'MyApplication/LICENSE','fixture license');
   write(candidate,'MyApplication/third-party-notices/manifest.json',JSON.stringify({files:[]}));
   write(candidate,'update.json',JSON.stringify(old));write(candidate,'changelog.json',JSON.stringify({latest:old,releases:[old]}));
+  write(candidate,'MyApplication/entry/src/main/ets/Unexpected.ets','const account = AccountType.OFFLINE;');
+  assert.throws(()=>checkPublicRelease(candidate,{sourceOnly:true}),/Microsoft-only public source required/);
+  fs.unlinkSync(path.join(candidate,'MyApplication/entry/src/main/ets/Unexpected.ets'));
   const proof=checkPublicRelease(candidate,{sourceOnly:true});assert.equal(proof.mode,'source-candidate');assert.equal(proof.hapBuildVerified,false);
   assert.throws(()=>checkPublicRelease(candidate),/source version/);
   write(candidate,'MyApplication/entry/src/main/resources/rawfile/changelog.json',JSON.stringify({latest:old,releases:[old]}));

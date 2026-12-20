@@ -92,7 +92,7 @@ export struct HomeTab {
   /**
    * 当前账户的 Minecraft UUID（含连字符的 36 位标准格式）。
    * - 微软正版：从 profile 拿到，36 位有效字符串
-   * - 离线账户：本地派生，不一定是 36 位 / 没意义 → 走首字母 fallback
+   * - 未选择账户：无玩家档案 → 走首字母 fallback
    *
    * AccountCard 把它喂给 MinecraftHeadAvatar.uuid。Avatar 组件内部按 uuid 长度
    * 决定是否 fetch（< 36 位不发请求），同时 @Watch uuid 切换账户自动 reload。
@@ -285,7 +285,7 @@ export struct HomeTab {
     Row({ space: 10 }) {
       // 头像：MinecraftHeadAvatar 内部底层是主题色底 + 首字母（fallback），uuid 拉到
       // Crafatar 头像后会盖一层 Image(pixelMap) 上去。
-      // - 离线账户：传 uuid='' → 内部不发请求 → 只显示首字母
+      // - 未选择账户：传 uuid='' → 内部不发请求 → 只显示首字母
       // - 微软正版：传 uuid=acc.uuid → 内部走 RemoteImageCache 拉 + 解码 → 显示玩家头像
       //
       // 不再用 `Image(httpsUrl)` —— OpenHarmony 5 / API 14 那条路径有"静默不发请求"
@@ -753,10 +753,6 @@ export struct HomeTab {
 
   /**
    * 是否应该让 MinecraftHeadAvatar 真正去拉 Crafatar 头像。
-   *
-   * 离线账户的 UUID 是本地派生（hash 自 username），不一定是 32/36 位标准格式，
-   * 即使是也不会有对应的玩家头像 → 直接传 '' 让 Avatar 走纯字母 fallback，
-   * 省掉一次必然失败的 HTTP 请求。
    *
    * 微软账户的 uuid 早期版本存的是 32 位无连字符 hex，新版本走 formatCanonicalUuid
    * 之后是 36 位 dash 格式。Crafatar 两种都接受，所以这里两种长度都放行。

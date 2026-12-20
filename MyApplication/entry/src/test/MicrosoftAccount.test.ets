@@ -208,7 +208,7 @@ export default function microsoftAccountTest() {
         id: 'A', username: 'u', uuid: 'x', createdAt: 100,
         refreshToken: 'RT', mcAccessToken: '', mcExpiresAt: 0,
       });
-      rec.type = AccountType.OFFLINE;  // 故意改错
+      rec.type = JSON.parse('"unsupported"') as AccountType;  // 模拟未来版本或无法识别的记录
       let acc = MicrosoftAccount.fromRecord(rec);
       expect(acc === null).assertTrue();
     });

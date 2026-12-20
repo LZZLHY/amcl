@@ -97,7 +97,7 @@ await check('空列表或历史账户均不可作为启动身份，升级不写�
   assert.equal(manager.getSelected(),undefined);
   assert.throws(()=>manager.getSelectedForLaunch(), e=>e.code==='LICENSE_REQUIRED');
   const store = currentStore;
-  const old = {id:'local',type:'legacy',username:'old',uuid:'old-uuid',offlineAppearance:{cape:{id:'retained'}}};
+  const old = {id:'local',type:'legacy',username:'old',uuid:'old-uuid',retiredData:{cape:{id:'retained'}}};
   const third = {id:'third',type:'mojang',username:'third',encrypted:{iv:'unavailable',ciphertext:'retained',tag:'tag'}};
   for (const a of [old,third]) store.values.set('account_'+a.id,JSON.stringify(a));
   store.values.set('accounts_list',JSON.stringify([old.id,third.id]));

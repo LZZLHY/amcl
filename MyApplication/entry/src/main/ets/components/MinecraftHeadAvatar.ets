@@ -17,7 +17,7 @@
  *
  * 视觉结构（Stack 三层）：
  *   1. 圆底（bgColor）
- *   2. 大写首字母（letter）—— pixelMap 还没好 / 加载失败 / 离线账户都看到这层
+ *   2. 大写首字母（letter）—— pixelMap 还没好 / 加载失败都看到这层
  *   3. Image(pixelMap)（圆形，cover 模式）—— 解码成功后盖住前两层
  *
  * 切 uuid（账户切换）→ @Watch 重置 pixelMap，重新拉新账户的头像。
@@ -135,7 +135,7 @@ export struct MinecraftHeadAvatar {
             return;
           }
         }
-        // 本地纹理失败保留本地字母兜底，不为离线账号向第三方服务发送UUID。
+        // 本地纹理失败保留本地字母兜底，不向第三方服务发送旧记录的 UUID。
         if (!isLocalAccountTexture(skin)) this.loadFromUuid_(epoch);
       }).catch((e: Error) => {
         if (!this.alive || this.loadEpoch !== epoch) return;

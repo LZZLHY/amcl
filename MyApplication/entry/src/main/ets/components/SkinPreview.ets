@@ -9,8 +9,6 @@
  *
  * 失败 fallback：底部一个圆角矩形 + 用户名首字母（与 AccountListSheet 头像逻辑一致）
  *   失败原因可能是：
- *     - OfflineAccount 的 UUID 是本地派生（非 Mojang），Crafatar 返回默认 Steve
- *       → 这里我们用一个 isOffline 旗标完全跳过 Image，直接显示首字母色块
  *     - 网络问题 / Crafatar API 偶发 5xx / UUID 无 profile（小概率）
  *       → onError 翻 _failed=true，下次渲染走 fallback
  *
@@ -35,7 +33,6 @@ function bodyRenderUrl(uuid: string, scale: number): string {
  *   SkinPreview({
  *     uuid: account.uuid,
  *     username: account.username,
- *     isOffline: account.type === AccountType.OFFLINE,
  *     theme: this.theme,
  *     containerWidth: 96,
  *     containerHeight: 160,
@@ -52,7 +49,6 @@ function bodyRenderUrl(uuid: string, scale: number): string {
 export struct SkinPreview {
   @Prop uuid: string = '';
   @Prop username: string = '';
-  @Prop isOffline: boolean = false;
   @Prop theme: ThemeColors = {} as ThemeColors;
 
   /** 外层容器宽（vp） */
@@ -99,7 +95,7 @@ export struct SkinPreview {
             this._failed = true;
           })
       } else {
-        // Offline / 失败 fallback：用户名首字母大块字
+        // 预览失败时显示：用户名首字母大块字
         Text(this.fallbackLetter())
           .fontSize(Math.floor(this.containerWidth * 0.55))
           .fontWeight(FontWeight.Bold)
@@ -113,7 +109,6 @@ export struct SkinPreview {
   }
 
   private shouldShowImage(): boolean {
-    if (this.isOffline) return false;
     if (this._failed) return false;
     // UUID 必须是 36 字符（带连字符）才能给 Crafatar
     if (!this.uuid || this.uuid.length !== 36) return false;

@@ -47,7 +47,7 @@ function fixture(type = 'msa') {
   const env = environment({
     commons: { DiagnosticPolicy: { isDeveloperBuild: () => false } },
     imports: { feature_core: { getTaskActivityOwner: () => ({ recordSummary: async (...args) => { state.summaries.push(args); } }) },
-      account: { AccountType: { OFFLINE: 'legacy', MICROSOFT: 'msa', AUTHLIB_INJECTOR: 'authlib' },
+      account: { AccountType: { MICROSOFT: 'msa' },
       AccountError, getAccountManager: () => manager } },
     globals: { RenderingContextSettings: class {}, CanvasRenderingContext2D: class {} },
   });

@@ -31,7 +31,6 @@
   "$staleExemptWhy": "这些 tag 声明在门禁扫描面之外（tests/ 只在诊断构建里编译），但它们**确实会出现在真机日志里** —— 真机 amcl_launcher.log 里 MG_RENDER_PROBE 占 2.6%。不登记的话按域聚合时它会变成「未登记」噪声；登记了又会被死条目检查判成过期。所以单列一个豁免名单，而不是放宽任一侧的判据。",
   "staleExempt": ["MG_RENDER_PROBE", "MG_DEPTH_RANGE_PROBE"],
   "tags": {
-    "OfflineAppearanceEditor": "account",
     "McGameTheme": "ui",
     "ActivityOwner": "diagnostics",
     "GameExport": "storage",
@@ -130,17 +129,13 @@
 
     "AccountManager": "account",
     "AccountStorage": "account",
-    "AuthlibInjectorAccount": "account",
     "HuksCryptoProvider": "account",
     "MicrosoftAccount": "account",
     "MicrosoftOAuth": "account",
     "MinecraftProfileApi": "account",
-    "OfflineAccount": "account",
     "XboxLiveAuth": "account",
-    "YggdrasilApi": "account",
     "AccountListSheet": "account",
     "AddAccountSheet": "account",
-    "OfflineAppearanceEditor": "account",
 
     "CurseForgeFingerprint": "mods",
     "CurseForgeRepository": "mods",

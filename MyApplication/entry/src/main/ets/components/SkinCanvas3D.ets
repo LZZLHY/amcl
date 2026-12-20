@@ -586,7 +586,6 @@ function makeFace(uv: UV, name: string, outwardNormalZ: number,
 export struct SkinCanvas3D {
   @Prop @Watch('onInputsChange') skinUrl: string = '';
   @Prop @Watch('onInputsChange') username: string = '';
-  @Prop @Watch('onInputsChange') isOffline: boolean = false;
   @Prop @Watch('onInputsChange') slim: boolean = false;
   @Prop theme: ThemeColors = {} as ThemeColors;
 
@@ -685,7 +684,6 @@ export struct SkinCanvas3D {
     hilog.info(0x0000, TAG, 'aboutToAppear url=%{public}s slim=%{public}s offline=%{public}s w=%{public}d h=%{public}d',
       this.skinUrl.length > 0 ? this.skinUrl.substring(0, 80) : '(empty)',
       this.slim ? 'true' : 'false',
-      this.isOffline ? 'true' : 'false',
       this.containerWidth, this.containerHeight);
     this.kickOffFetch();
   }
@@ -780,7 +778,7 @@ export struct SkinCanvas3D {
   private kickOffFetch(): void {
     if (!this._alive) return;
     const epoch = ++this._fetchEpoch;
-    // 只有没有自定义纹理时才显示默认预览；离线账号也可能持有共享库皮肤。
+    // 只有没有自定义纹理时才显示默认预览；已指定的官方纹理加载失败时保留错误状态。
     if (this.skinUrl.length === 0) {
       this._pixelMap = null;
       this._lastFetchedUrl = '';

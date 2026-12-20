@@ -7,7 +7,7 @@ let foreground = true;
 let handler;
 const accounts = [];
 let selected = '';
-const types = { OFFLINE:'legacy', MICROSOFT:'msa', AUTHLIB_INJECTOR:'mojang' };
+const types = { MICROSOFT: 'msa' };
 const summaries = [];
 function identity(id, type) {
   return { id, type, username:'secret-user', email:'private@example.org', token:'SECRET-TOKEN',

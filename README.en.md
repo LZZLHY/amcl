@@ -12,6 +12,8 @@ AMCL is an independent third-party Minecraft: Java Edition launcher for HarmonyO
 
 ## Microsoft sign-in and AppID migration
 
+**The sign-in details here apply to the public source only.** This branch supports Microsoft accounts exclusively. For installers distributed on the website and GitHub, check the release notes for that version. A build from this branch cannot reproduce an installer with additional sign-in methods.
+
 The public main branch now contains the reviewed Microsoft sign-in migration candidate. It uses Microsoft device authorization and checks Java Edition entitlement and the matching player profile online before each new game. Alternative authentication paths, authentication injectors and unofficial cape paths have been removed from this candidate source.
 
 This change migrates an existing Minecraft Services AppID to a replacement AppID owned by a personal Microsoft account because the previous developer tenant is retiring. The replacement AppID is awaiting Mojang review. See the [Microsoft sign-in review](docs/account-review.md) and [Chinese review guide](docs/account-review.zh-CN.md) for source locations and validation scope.

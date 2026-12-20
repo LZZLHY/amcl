@@ -2,6 +2,7 @@
 /** 公开候选先核源码；最终发行另核真实feed，避免为了让CI通过而提前推送更新。 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { checkPublicAccounts } from './lib/public-accounts.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -11,6 +12,7 @@ import { validateUpdateFeeds, validatePublishedSourceVersion } from './validate-
 
 /** 两阶段共用实际源码、gitlink和许可检查；候选模式不授予HAP编译、装机或更新推送资格。 */
 export function checkPublicRelease(root,{sourceOnly=false}={}) {
+  checkPublicAccounts(root);
   const read=relative=>fs.readFileSync(path.join(root,relative),'utf8').replace(/\r\n/g,'\n');
   const json=relative=>JSON.parse(read(relative));
   const app=parseJson5(read('MyApplication/AppScope/app.json5')).app;

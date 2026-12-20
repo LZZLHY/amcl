@@ -431,7 +431,7 @@ export struct SkinCapeDetailSheet {
     Row({ space: 20 }) {
       Stack() {
         SkinCanvas3D({ skinUrl: this.activeSkinUrl, username: acc.getDisplayName(),
-          isOffline: false, slim: this.activeSkinVariant === 'SLIM', theme: this.theme })
+          slim: this.activeSkinVariant === 'SLIM', theme: this.theme })
       }.width(88).height(152).backgroundColor(this.theme.bgInput).borderRadius(12).clip(true)
       Column({ space: 8 }) {
         Text('当前皮肤').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)

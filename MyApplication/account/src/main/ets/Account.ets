@@ -1,7 +1,7 @@
 /**
  * Account.ets — 账户体系核心接口与类型定义
  *
- * 仅支持微软玩家，历史账户类别用于旧记录的辨识与保护。
+ * 仅支持微软玩家，其他类别的历史记录由账户管理器跳过，保留原始数据。
  * 不依赖任何具体实现，只定义契约 —— 便于单元测试 mock。
  *
  * 设计参考：
@@ -17,9 +17,7 @@
 // ============================================================
 
 export enum AccountType {
-  OFFLINE = 'legacy',           // 旧版记录，仅识别
   MICROSOFT = 'msa',            // 微软正版（M2 落地）
-  AUTHLIB_INJECTOR = 'mojang',  // 旧版外置账号标记，不恢复第三方凭据
 }
 
 // ============================================================
@@ -242,7 +240,7 @@ export const ACCOUNT_ERR_TOKEN_EXPIRED = 'TOKEN_EXPIRED';
 export const ACCOUNT_ERR_NOT_PREMIUM = 'NOT_PREMIUM';
 export const ACCOUNT_ERR_INVALID_RECORD = 'INVALID_RECORD';
 export const ACCOUNT_ERR_UNKNOWN = 'UNKNOWN';
-/** 操作不被该账户类型支持（如离线账户切换披风）。 */
+/** 操作不被该账户类型支持。 */
 export const ACCOUNT_ERR_UNAVAILABLE = 'UNAVAILABLE';
 /** 切换披风时 capeId 不属于该账户（400）。 */
 export const ACCOUNT_ERR_INVALID_CAPE = 'INVALID_CAPE';

@@ -71,19 +71,19 @@ interface InputPreparationWaiter {
 }
 
 export class GameSessionHost {
-  /** 本机纹理监听归真实游戏会话；前端detach不清它，停止及启动失败统一释放。 */
-  private offlineAppearanceResource: GameSessionOwnedResource | undefined = undefined
+  /** 异步资源归真实游戏会话；前端detach不清它，停止及启动失败统一释放。 */
+  private sessionResource: GameSessionOwnedResource | undefined = undefined
 
-  /** 认领原资源后才开始异步准备，stop可取消尚在listen/签名的原操作。 */
-  ownOfflineAppearance(resource: GameSessionOwnedResource): void {
-    if (this.ended() || this.offlineAppearanceResource !== undefined) throw new Error('离线外观会话不能重复认领')
-    this.offlineAppearanceResource = resource
+  /** 认领原资源后才开始异步准备，stop 可取消尚未完成的原操作。 */
+  ownSessionResource(resource: GameSessionOwnedResource): void {
+    if (this.ended() || this.sessionResource !== undefined) throw new Error('单局资源不能重复认领')
+    this.sessionResource = resource
   }
 
   /** 启动失败的所有早退路径共用；先解除所有权，close幂等围栏并清理原资源。 */
-  async releaseOfflineAppearance(): Promise<void> {
-    const resource: GameSessionOwnedResource | undefined = this.offlineAppearanceResource
-    this.offlineAppearanceResource = undefined
+  async releaseSessionResource(): Promise<void> {
+    const resource: GameSessionOwnedResource | undefined = this.sessionResource
+    this.sessionResource = undefined
     if (resource !== undefined) await resource.close()
   }
   readonly inputRuntime: GameInputRuntime
@@ -492,16 +492,16 @@ export class GameSessionHost {
   stop(reason: string): GameSessionCleanupStep[] {
     if (this.ended()) return this.cleanupSnapshot()
     this.state = 'Stopping'
-    // Socket监听与已接受连接都异步释放；Pending不得被同步stop返回伪写为完成。
-    if (this.offlineAppearanceResource !== undefined) {
-      const textureStep: GameSessionCleanupStep = { name: 'offline-appearance-stop', completed: false, reason: 'Pending' }
+    // 已认领的资源异步释放；Pending不得被同步stop返回伪写为完成。
+    if (this.sessionResource !== undefined) {
+      const textureStep: GameSessionCleanupStep = { name: 'session-resource-stop', completed: false, reason: 'Pending' }
       this.cleanup.push(textureStep)
-      this.releaseOfflineAppearance().then((): void => {
+      this.releaseSessionResource().then((): void => {
         if (this.exitReadinessFinalized) return
         textureStep.completed = true; textureStep.reason = ''; this.logOutcome(reason)
       }).catch((error: Error): void => {
         if (this.exitReadinessFinalized) return
-        textureStep.reason = error.message; this.noteFault('offline-appearance-stop', error); this.logOutcome(reason)
+        textureStep.reason = error.message; this.noteFault('session-resource-stop', error); this.logOutcome(reason)
       })
     }
     this.inputPrepared = false

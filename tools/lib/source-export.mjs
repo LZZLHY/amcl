@@ -4,6 +4,7 @@
  * 不推送、不发布应用，公开仓也不承担私有工程的日常开发。
  */
 import fs from 'node:fs';
+import { assertPublicAccountFile } from './public-accounts.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -204,6 +205,7 @@ export function prepareExport({ source, publicRoot, expectedCommit }) {
     if (row.owner !== 'source') continue;
     if (row.mode === '160000') { links.set(row.path, row.oid); continue; }
     if (!['100644', '100755'].includes(row.mode)) throw new Error(`Unsupported source file mode ${row.mode}: ${row.path}`);
+    assertPublicAccountFile(row.path, () => blobs.get(row.oid));
     outputs.set(row.path, blobs.get(row.oid)); modes.set(row.path, row.mode);
   }
   for (const relative of policy.requiredDependencies) if (!links.has(relative)) throw new Error(`Missing required source gitlink: ${relative}`);

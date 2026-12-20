@@ -56,7 +56,6 @@ export class LogTags {
   static readonly ACCOUNT_STORAGE:    string = 'AccountStorage';
   static readonly ACCOUNT_HUKS:       string = 'HuksCryptoProvider';
   static readonly ACCOUNT_MS:         string = 'MicrosoftAccount';
-  static readonly ACCOUNT_OFFLINE:    string = 'OfflineAccount';
   static readonly ACCOUNT_OAUTH:      string = 'MicrosoftOAuth';
   static readonly ACCOUNT_XBL:        string = 'XboxLiveAuth';
   static readonly ACCOUNT_PROFILE:    string = 'MinecraftProfileApi';

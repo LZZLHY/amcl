@@ -152,17 +152,6 @@
       "gap": "属于在飞的 MG 渲染链工作线，本方向只登记存在、不认领其策略。writers 为空是因为写入方在 tests/ 下（诊断构建才编进去），不在本门禁的扫描面内 —— 用 testOnly 标出来，避免被当成「第一方却没人写」的错误。"
     },
     {
-      "id": "authlib_injector",
-      "path": "<gameDir>/authlib-injector.log",
-      "producer": "authlib-injector agent 自己",
-      "writers": [],
-      "thirdParty": true,
-      "retention": null,
-      "export": { "diagnosticBundle": false, "ledgerExport": false, "logshare": false },
-      "readers": [],
-      "gap": "AMCL 从不读它。登记以免下次普查又漏。"
-    },
-    {
       "id": "platform_events",
       "path": "filesDir/logs/platform-events/event-*.json",
       "producer": "HarmonyOS HiAppEvent APP_CRASH/APP_KILLED 与 UIAbility lastExitReason",

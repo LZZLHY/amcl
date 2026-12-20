@@ -1,5 +1,7 @@
 # AMCL Launcher · 微软登录与 Java 版许可核验
 
+> 本说明仅供核对公开分支源码。另行构建的安装包可能采用不同的登录方式及客户端注册，不能依据本说明认定其通过审核或具备同样的功能。
+
 **简体中文** · [English](account-review.md) · [AMCL 官网](https://amcl.lovedhy.cn/) · [隐私政策](https://amcl.lovedhy.cn/privacy)
 
 **2026 年 12 月 17 日，源码审查版。** AMCL 是面向 HarmonyOS NEXT 的独立第三方启动器，未经 Mojang 或 Microsoft 批准，与其无关联。本分支尚未发布安装包，新的客户端 ID 尚未获得 Minecraft 游戏服务访问许可。

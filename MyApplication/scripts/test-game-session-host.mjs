@@ -979,21 +979,21 @@ console.log('PASS actual Host cleanup snapshots: mutation isolation, asynchronou
   const f = fixture(); const lease = f.attach(); f.prepare();
   const closed = deferred(); let closes = 0;
   const original = { close() { closes++; return closed.promise; } };
-  f.host.ownOfflineAppearance(original);
-  assert.throws(() => f.host.ownOfflineAppearance({ async close() {} }), /重复认领/);
+  f.host.ownSessionResource(original);
+  assert.throws(() => f.host.ownSessionResource({ async close() {} }), /重复认领/);
   f.host.detach(lease); assert.equal(closes, 0, '页面销毁不能结束运行纹理服务');
   const stopped = f.host.stop('texture-session-stop');
-  assert.equal(closes, 1); assert.equal(stopped.find(step => step.name === 'offline-appearance-stop').reason, 'Pending');
+  assert.equal(closes, 1); assert.equal(stopped.find(step => step.name === 'session-resource-stop').reason, 'Pending');
   f.host.stop('repeat'); assert.equal(closes, 1);
   closed.resolve(); await flush();
-  assert.equal(f.host.cleanupSnapshot().find(step => step.name === 'offline-appearance-stop').completed, true);
-  assert.equal(stopped.find(step => step.name === 'offline-appearance-stop').completed, false, '旧快照不能被后续异步清理改写');
-  assert.throws(() => f.host.ownOfflineAppearance(original), /重复认领/);
+  assert.equal(f.host.cleanupSnapshot().find(step => step.name === 'session-resource-stop').completed, true);
+  assert.equal(stopped.find(step => step.name === 'session-resource-stop').completed, false, '旧快照不能被后续异步清理改写');
+  assert.throws(() => f.host.ownSessionResource(original), /重复认领/);
 }
 {
   const f = fixture(); f.attach(); let closes = 0;
-  f.host.ownOfflineAppearance({ async close() { closes++; } });
-  await f.host.releaseOfflineAppearance(); await f.host.releaseOfflineAppearance();
+  f.host.ownSessionResource({ async close() { closes++; } });
+  await f.host.releaseSessionResource(); await f.host.releaseSessionResource();
   assert.equal(closes, 1, '前置启动失败的统一清理只关闭原资源一次');
   f.host.stop('failed-start'); assert.equal(closes, 1);
 }
@@ -1003,8 +1003,8 @@ console.log('PASS actual Host offline texture ownership: frontend detach, pendin
 for (const mode of ['late-close', 'close-reject', 'never-close', 'late-window', 'never-window', 'late-text', 'never-text', 'fast']) {
   const f = fixture({ isolated: true }); const lease = f.attach(); f.prepare(); f.host.markRunning();
   const pending = deferred(); let closes = 0;
-  if (mode.includes('close')) f.host.ownOfflineAppearance({ close() { closes++; return pending.promise; } });
-  else f.host.ownOfflineAppearance({ async close() { closes++; } });
+  if (mode.includes('close')) f.host.ownSessionResource({ close() { closes++; return pending.promise; } });
+  else f.host.ownSessionResource({ async close() { closes++; } });
   if (mode.includes('window')) f.state.deferredRestore = pending;
   if (mode.includes('text')) f.state.textStopOutcome = 'Pending';
   const exiting = f.host.requestExit();
@@ -1038,7 +1038,7 @@ for (const mode of ['late-close', 'close-reject', 'never-close', 'late-window', 
 {
   const f = fixture({ isolated: true }); f.attach(); f.prepare(); f.host.markRunning();
   const close = deferred(); f.state.handoff = deferred();
-  f.host.ownOfflineAppearance({ close() { f.state.now = 700; return close.promise; } });
+  f.host.ownSessionResource({ close() { f.state.now = 700; return close.promise; } });
   const exiting = f.host.requestExit(); await flush();
   assert.equal(f.env.timer.size, 1); assert.equal([...f.env.timer.values()][0].delay, 2300);
   f.state.now = 2000; f.state.handoff.resolve(); await flush();
@@ -1069,7 +1069,7 @@ function destroyingGameAbility(f, { noHost = false } = {}) {
 
 for (const mode of ['destroy-during-request', 'destroy-first', 'sync-handoff-destroy']) {
   const f = fixture({ isolated: true }); f.attach(); f.prepare(); f.host.markRunning();
-  const close = deferred(); f.host.ownOfflineAppearance({ close() { return close.promise; } });
+  const close = deferred(); f.host.ownSessionResource({ close() { return close.promise; } });
   const ability = destroyingGameAbility(f);
   if (mode === 'sync-handoff-destroy') f.state.handoffCallback = () => ability.onDestroy();
   let exiting;
@@ -1097,7 +1097,7 @@ console.log('PASS real Host/Ability exit barrier: late/rejected/never close, win
 /** 撤回真正生产屏障作负控；必须命中同一个ACK先后断言，语法/装载失败不能充数。 */
 async function assertDeferredCloseBarrier(hostSource) {
   const f = fixture({ isolated: true, hostSource }); f.attach(); f.prepare(); f.host.markRunning();
-  const close = deferred(); f.host.ownOfflineAppearance({ close() { return close.promise; } });
+  const close = deferred(); f.host.ownSessionResource({ close() { return close.promise; } });
   const exiting = f.host.requestExit();
   try { await flush(); assert.equal(f.count('force-exit'), 0, 'ACK不能早于原异步close终态'); }
   finally { close.resolve(); await exiting; await flush(); }
