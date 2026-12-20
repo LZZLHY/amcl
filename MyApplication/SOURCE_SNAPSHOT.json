@@ -819,7 +819,7 @@
     },
     {
       "path": "DEPENDENCY_INPUTS.json",
-      "sha256": "da930c011d946571152d03a8bcf8445f9fbb537612bae786aab500c471e9b8b6",
+      "sha256": "ae2689486fbd3952b1c0c7e6425da1fc766846ff62e0011baba710ed5aee5938",
       "normalization": "lf",
       "mode": "100644",
       "owner": "generated"
