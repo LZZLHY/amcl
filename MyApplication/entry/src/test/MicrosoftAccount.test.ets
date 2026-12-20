@@ -32,6 +32,8 @@ import {
   MSA_TOKEN_URL,
   XBL_AUTH_URL,
   XSTS_AUTH_URL,
+  MSA_CLIENT_ID,
+  MC_ENTITLEMENTS_URL,
   MC_BEARER_URL,
   MC_PROFILE_URL,
 } from 'commons';
@@ -86,6 +88,7 @@ class FakeHttpClient implements HttpClient {
 // ============================================================
 
 interface FakePayload {
+  clientId: string;
   refreshToken: string;
   mcAccessToken: string;
   mcExpiresAt: number;
@@ -93,6 +96,7 @@ interface FakePayload {
 
 function buildValidRecord(args: BuildRecordArgs): AccountRecord {
   let payload: FakePayload = {
+    clientId: MSA_CLIENT_ID,
     refreshToken: args.refreshToken,
     mcAccessToken: args.mcAccessToken,
     mcExpiresAt: args.mcExpiresAt,
@@ -142,6 +146,7 @@ function setupHappyPathHttp(http: FakeHttpClient): void {
     body: '{"access_token":"MC_AT_NEW","token_type":"Bearer","expires_in":86400}',
   });
   // refresh() 末尾会顺手调 profile 同步 skin/cape；此 mock 让该调用成功
+  http.setResponse(MC_ENTITLEMENTS_URL, { statusCode: 200, body: '{"items":[{"name":"game_minecraft"}]}' });
   http.setResponse(MC_PROFILE_URL, {
     statusCode: 200,
     body: '{"id":"069a79f444e94726a5befca90e38aaf5","name":"Steve",'
@@ -364,7 +369,7 @@ export default function microsoftAccountTest() {
 
     it('mcToken 已过期 → 触发 refresh，返回新 token', 0, async () => {
       let rec = buildValidRecord({
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'OLD_RT',
         mcAccessToken: 'STALE_TOKEN',
         // 已过期（1 小时前）
@@ -379,12 +384,12 @@ export default function microsoftAccountTest() {
   });
 
   // ----------------------------------------------------------
-  //  refresh：5 步链路（实际是 4 步，profile 不重拉）
+  //  刷新登录时同时核对游戏许可和档案
   // ----------------------------------------------------------
   describe('MicrosoftAccount.refresh', () => {
-    it('5 个端点按序调用 (MSA → XBL → XSTS → MC bearer → profile)', 0, async () => {
+    it('6 个端点按序调用 (MSA → XBL → XSTS → MC bearer → 游戏许可 → profile)', 0, async () => {
       let rec = buildValidRecord({
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'RT', mcAccessToken: '', mcExpiresAt: 0,
       });
       let http = new FakeHttpClient();
@@ -392,17 +397,18 @@ export default function microsoftAccountTest() {
       let acc = MicrosoftAccount.fromRecord(rec, makeDeps(http));
       await (acc as MicrosoftAccount).refresh();
       // M2.5 起 refresh 末尾会顺手调 profile 同步 skin/cape
-      expect(http.callOrder.length).assertEqual(5);
+      expect(http.callOrder.length).assertEqual(6);
       expect(http.callOrder[0]).assertEqual(MSA_TOKEN_URL);
       expect(http.callOrder[1]).assertEqual(XBL_AUTH_URL);
       expect(http.callOrder[2]).assertEqual(XSTS_AUTH_URL);
       expect(http.callOrder[3]).assertEqual(MC_BEARER_URL);
-      expect(http.callOrder[4]).assertEqual(MC_PROFILE_URL);
+      expect(http.callOrder[4]).assertEqual(MC_ENTITLEMENTS_URL);
+      expect(http.callOrder[5]).assertEqual(MC_PROFILE_URL);
     });
 
     it('refresh 完成后新 mcAccessToken/expiresAt 写入', 0, async () => {
       let rec = buildValidRecord({
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'RT', mcAccessToken: 'OLD', mcExpiresAt: 0,
       });
       let http = new FakeHttpClient();
@@ -421,7 +427,7 @@ export default function microsoftAccountTest() {
 
     it('MSA 下发新 refresh_token → 写回新值（旧值丢弃）', 0, async () => {
       let rec = buildValidRecord({
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'OLD_RT', mcAccessToken: '', mcExpiresAt: 0,
       });
       let http = new FakeHttpClient();
@@ -435,7 +441,7 @@ export default function microsoftAccountTest() {
 
     it('mcToken 仍 fresh → refresh 是 no-op（不发 HTTP）', 0, async () => {
       let rec = buildValidRecord({
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'RT',
         mcAccessToken: 'STILL_FRESH',
         mcExpiresAt: Date.now() + 3600 * 1000,
@@ -449,7 +455,7 @@ export default function microsoftAccountTest() {
     it('refreshToken 空 → 抛错（账户需要重新登录）', 0, async () => {
       // 直接用 fromInteractiveLogin 构造一个空 refreshToken 的账户
       let args: InteractiveLoginArgs = {
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: '', mcAccessToken: 'CACHED', mcExpiresAt: 0,
       };
       let acc = MicrosoftAccount.fromInteractiveLogin(args, makeDeps(new FakeHttpClient()));
@@ -460,7 +466,7 @@ export default function microsoftAccountTest() {
         caught = e as Error;
       }
       expect(caught !== null).assertTrue();
-      expect((caught as Error).message.indexOf('refreshToken') >= 0).assertTrue();
+      expect((caught as Error).message.includes('微软账户')).assertTrue();
     });
   });
 
@@ -483,6 +489,7 @@ export default function microsoftAccountTest() {
         statusCode: 200,
         body: '{"access_token":"MC_AT","token_type":"Bearer","expires_in":86400}',
       });
+      http.setResponse(MC_ENTITLEMENTS_URL, { statusCode: 200, body: '{"items":[{"name":"game_minecraft"}]}' });
       http.setResponse(MC_PROFILE_URL, {
         statusCode: 200,
         body: '{"id":"069a79f444e94726a5befca90e38aaf5","name":"Steve"}',
@@ -493,11 +500,12 @@ export default function microsoftAccountTest() {
         expiresAt: Date.now() + 3600 * 1000,
       };
       let args = await completeMicrosoftLogin(msTokens, 'NEW_ID', makeDeps(http));
-      expect(http.callOrder.length).assertEqual(4);
+      expect(http.callOrder.length).assertEqual(5);
       expect(http.callOrder[0]).assertEqual(XBL_AUTH_URL);
       expect(http.callOrder[1]).assertEqual(XSTS_AUTH_URL);
       expect(http.callOrder[2]).assertEqual(MC_BEARER_URL);
-      expect(http.callOrder[3]).assertEqual(MC_PROFILE_URL);
+      expect(http.callOrder[3]).assertEqual(MC_ENTITLEMENTS_URL);
+      expect(http.callOrder[4]).assertEqual(MC_PROFILE_URL);
       expect(args.id).assertEqual('NEW_ID');
       expect(args.username).assertEqual('Steve');
       expect(args.uuid).assertEqual('069a79f4-44e9-4726-a5be-fca90e38aaf5');
@@ -519,6 +527,7 @@ export default function microsoftAccountTest() {
         statusCode: 200,
         body: '{"access_token":"MC","token_type":"Bearer","expires_in":86400}',
       });
+      http.setResponse(MC_ENTITLEMENTS_URL, { statusCode: 200, body: '{"items":[{"name":"game_minecraft"}]}' });
       http.setResponse(MC_PROFILE_URL, {
         statusCode: 200,
         body: '{"id":"069a79f444e94726a5befca90e38aaf5","name":"Steve",'
@@ -547,6 +556,7 @@ export default function microsoftAccountTest() {
       http.setResponse(MC_BEARER_URL, {
         statusCode: 200, body: '{"access_token":"MC","token_type":"Bearer","expires_in":86400}',
       });
+      http.setResponse(MC_ENTITLEMENTS_URL, { statusCode: 200, body: '{"items":[{"name":"game_minecraft"}]}' });
       http.setResponse(MC_PROFILE_URL, {
         statusCode: 200,
         body: '{"id":"069a79f444e94726a5befca90e38aaf5","name":"Steve",'
@@ -569,7 +579,7 @@ export default function microsoftAccountTest() {
   describe('MicrosoftAccount · skin/cape', () => {
     it('fromInteractiveLogin 带 skin/cape → getter 返回正确值', 0, () => {
       let args: InteractiveLoginArgs = {
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'R', mcAccessToken: 'MC', mcExpiresAt: 0,
         skinUrl: 'http://x/skin', skinVariant: 'SLIM',
         capeUrl: 'http://x/cape', capeAlias: 'Migrator',
@@ -583,7 +593,7 @@ export default function microsoftAccountTest() {
 
     it('fromInteractiveLogin 不带 skin/cape → 4 个 getter 全 null', 0, () => {
       let args: InteractiveLoginArgs = {
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'R', mcAccessToken: 'MC', mcExpiresAt: 0,
       };
       let acc = MicrosoftAccount.fromInteractiveLogin(args, makeDeps(new FakeHttpClient()));
@@ -595,7 +605,7 @@ export default function microsoftAccountTest() {
 
     it('serialize → record 含 skinUrl/capeUrl 字段', 0, () => {
       let args: InteractiveLoginArgs = {
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'R', mcAccessToken: 'MC', mcExpiresAt: 0,
         skinUrl: 'http://x/skin', skinVariant: 'CLASSIC',
         capeUrl: 'http://x/cape', capeAlias: 'Vanilla',
@@ -610,7 +620,7 @@ export default function microsoftAccountTest() {
 
     it('fromRecord 还原 skin/cape', 0, () => {
       let rec = buildValidRecord({
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'R', mcAccessToken: 'MC', mcExpiresAt: 0,
       });
       rec.skinUrl = 'http://x/skin';
@@ -627,7 +637,7 @@ export default function microsoftAccountTest() {
     it('旧 record 无 skin/cape → fromRecord graceful，getter null', 0, () => {
       // 模拟 M2.5 之前持久化的账户记录（无 skin/cape 字段）
       let rec = buildValidRecord({
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'R', mcAccessToken: 'MC', mcExpiresAt: 0,
       });
       let acc = MicrosoftAccount.fromRecord(rec, makeDeps(new FakeHttpClient()));
@@ -639,7 +649,7 @@ export default function microsoftAccountTest() {
 
     it('refresh 后 skin/cape 同步更新', 0, async () => {
       let args: InteractiveLoginArgs = {
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'RT',
         mcAccessToken: 'STALE',
         mcExpiresAt: Date.now() - 1000,  // 已过期，触发 refresh
@@ -656,9 +666,9 @@ export default function microsoftAccountTest() {
       expect(acc.getCapeAlias()).assertEqual('Vanilla');
     });
 
-    it('refresh 中 profile 失败 → 不阻断；token 仍写入', 0, async () => {
+    it('refresh 中 profile 失败 → 拒绝启动，不采用未核实的令牌', 0, async () => {
       let args: InteractiveLoginArgs = {
-        id: 'X', username: 'u', uuid: 'u', createdAt: 1,
+        id: 'X', username: 'Steve', uuid: '069a79f4-44e9-4726-a5be-fca90e38aaf5', createdAt: 1,
         refreshToken: 'RT', mcAccessToken: '', mcExpiresAt: 0,
       };
       let http = new FakeHttpClient();
@@ -679,13 +689,15 @@ export default function microsoftAccountTest() {
         statusCode: 200,
         body: '{"access_token":"MC_NEW","token_type":"Bearer","expires_in":86400}',
       });
+      http.setResponse(MC_ENTITLEMENTS_URL, { statusCode: 200, body: '{"items":[{"name":"game_minecraft"}]}' });
       http.setResponse(MC_PROFILE_URL, { statusCode: 500, body: 'oops' });
       let acc = MicrosoftAccount.fromInteractiveLogin(args, makeDeps(http));
-      await acc.refresh();  // 不应抛
-      // token 已更新，skin/cape 仍 null
+      let failed: boolean = false;
+      try { await acc.refresh(); } catch (_) { failed = true; }
+      expect(failed).assertTrue();
       let sink = new FakeSink();
       acc.fillProfile(sink);
-      expect(sink.accessToken).assertEqual('MC_NEW');
+      expect(sink.accessToken).assertEqual('');
       expect(acc.getSkinUrl()).assertNull();
     });
   });

@@ -60,7 +60,12 @@ export function fixture() {
     const common = { AppLogger: { info() {}, warn() {}, error() {} }, LOG_DOMAIN_LAUNCH: 1,
       ensureDirSync: path => fs.mkdirSync(path, { recursive: true }), ...io };
     const gamecontrol = {};
-    const account = { id: 'offline', type: 'offline', refresh: async () => {} };
+    // 布局传输只替换远端许可边界，仍让快照走真实的加密记录存在性检查。
+    const account = { id: 'player', type: 'msa', verifyForLaunch: async () => 1, consumeLaunch: n => { if (n!==1) throw Error("验证序号不符"); } };
+    if (pid === 100) {
+      prefs('amcl_accounts').putSync('account_player', JSON.stringify({id:'player',type:'msa'}));
+      prefs('amcl_accounts').putSync('selected_account_id', 'player');
+    }
     const dependencies = { 'commons': common, 'gamecontrol': gamecontrol,
       // 私有快照的输入契约版本直接加载生产纯模块；不复制版本常量制造恒真判据。
       'launch': makePureEtsLoader()('launch/src/main/ets/ResolvedInputPlan.ets'),

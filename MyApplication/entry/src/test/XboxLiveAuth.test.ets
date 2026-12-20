@@ -335,7 +335,7 @@ export default function xboxLiveAuthTest() {
       expect((caught as XboxAuthError).userMessage.indexOf('家庭') >= 0).assertTrue();
     });
 
-    it('401 但无 XErr 字段 → 通用错误带 server message', 0, async () => {
+    it('401 未知错误保留状态码，不暴露服务器正文', 0, async () => {
       let fake = new FakeHttpClient();
       fake.setResponse(XSTS_AUTH_URL, {
         statusCode: 401,
@@ -353,7 +353,8 @@ export default function xboxLiveAuthTest() {
       expect(caught !== null).assertTrue();
       let err = caught as XboxAuthError;
       expect(err.xerr).assertEqual(0);  // 没 XErr
-      expect(err.userMessage.indexOf('token expired') >= 0).assertTrue();
+      expect(err.userMessage.includes('token expired')).assertFalse();
+      expect(err.userMessage.includes('401')).assertTrue();
     });
   });
 }

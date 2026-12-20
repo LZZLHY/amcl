@@ -6,20 +6,23 @@
   <p><a href="https://amcl.lovedhy.cn/download">Download AMCL</a> · <a href="https://github.com/LZZLHY/amcl/releases/latest">Stable release on GitHub</a> · <a href="https://amcl.lovedhy.cn/docs/getting-started-en">Quick start</a> · <a href="docs/en/compatibility-and-feedback.md">Compatibility and troubleshooting</a></p>
 </div>
 
-AMCL runs Minecraft: Java Edition locally on HarmonyOS NEXT phones, tablets and computers using a port of OpenJDK. You can download the game, install mods, manage saves and settings for different versions, and play with touch controls or a keyboard and mouse.
+AMCL is an independent third-party Minecraft: Java Edition launcher for HarmonyOS NEXT phones, tablets and computers. It prepares the game, mods, saves and input configuration on the device using OpenJDK.
 
-**AMCL is an independent third-party launcher. It is not an official Minecraft product. Mojang and Microsoft have not approved it and are not affiliated with it.**
+**AMCL Launcher is an independent third-party project. It is not an official Minecraft product and is not affiliated with Mojang, Microsoft, Xbox, NetEase or Huawei.**
 
-### Microsoft sign-in and releases
+## Microsoft sign-in and AppID migration
 
-The current download is **1.0.8**. It uses the previous sign-in client and retains offline profiles, third-party authentication and local capes. The [source under review](https://github.com/LZZLHY/amcl/blob/335e6a0c05a2003308b1fe3b27b1efa52bcdcaa9/docs/account-review.md) requires online verification of a Java Edition play entitlement for each new game and removes alternative sign-in and unofficial capes. **No installer has been released from that branch. The replacement AppID has not been approved for Minecraft Services.**
+The public main branch now contains the reviewed Microsoft sign-in migration candidate. It uses Microsoft device authorization and checks Java Edition entitlement and the matching player profile online before each new game. Alternative authentication paths, authentication injectors and unofficial cape paths have been removed from this candidate source.
 
-Back up your worlds before switching accounts. Your inventory, location and server progress can depend on your player UUID. Never share passwords, sign-in codes, tokens or authorization links. [Account and save guidance](https://amcl.lovedhy.cn/docs/microsoft-sign-in-en)
+This change migrates an existing Minecraft Services AppID to a replacement AppID owned by a personal Microsoft account because the previous developer tenant is retiring. The replacement AppID is awaiting Mojang review. See the [Microsoft sign-in review](docs/account-review.md) and [Chinese review guide](docs/account-review.zh-CN.md) for source locations and validation scope.
 
-## First launch on 1.0.8
+Existing published artifacts retain their original release identity. Merging this source does not rebuild or replace an already published installer.
+
+Back up worlds before changing game accounts. A different player UUID can affect inventory, location and server progress. Never share passwords, sign-in codes, tokens or complete authorization links.
+## First launch on the released 1.0.8 build
 
 1. **Install the launcher.** Choose the stable universal sideload package on the download page, or open the latest stable GitHub release and download the asset with `sideload` and `unsigned.hap` in its name. Sign the HAP for your device before installing it. To try a preview, look for the **Pre-release** label in the release list. [Illustrated sideloading guide](https://amcl.lovedhy.cn/docs/install-hokit-en) · [All releases](https://github.com/LZZLHY/amcl/releases)
-2. **Choose a game account.** Select your avatar or username, choose 微软正版账户 and sign in with a Microsoft account that owns Minecraft: Java Edition. The Huawei identity used to install AMCL is separate from your game account.
+2. **Choose a game account.** Sign in with a Microsoft account that owns Minecraft: Java Edition.
 3. **Download Minecraft.** Open Downloads → Versions (下载 → 版本), choose a Minecraft release and leave the loader set to Vanilla (原版) for your first run. Tap Start download (开始下载). When adding mods later, choose the game version and loader that the mods require.
 4. **Start the game.** Select the installed version on the home screen and tap Launch game (启动游戏). If the pre-launch check asks for Java, use the download button it offers, such as 一同下载 JDK 21. You can also install a runtime in advance under Downloads → JDK (下载 → JDK). AMCL offers HarmonyOS builds of OpenJDK 8, 17, 21 and 25. Download the one your instance needs. Runtimes update independently of the launcher. [Java runtime catalog](https://amcl.lovedhy.cn/runtimes)
 

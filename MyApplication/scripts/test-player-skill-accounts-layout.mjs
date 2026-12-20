@@ -9,14 +9,14 @@ import { loadActionComponent } from './lib/unified-actions-fixture.mjs';
 const types={OFFLINE:'legacy',MICROSOFT:'msa',AUTHLIB_INJECTOR:'authlib'};
 function player(id,type){
   return {id,type,uuid:'private-uuid',username:'private-name',secret:'token',getDisplayName:()=> 'private-name',
-    getSkinUrl:()=>'',getSkinVariant:()=>'',getCapeUrl:()=>'',getCapeAlias:()=>'',isUsable:async()=>true};
+    getSkinUrl:()=>'',getSkinVariant:()=>'',getCapeUrl:()=>'',getCapeAlias:()=>'',isUsable:async()=>true,refresh:async()=>{}};
 }
 const players = [player('first',types.MICROSOFT)];
 let selected='first',saves=0;
 const manager={isReady:()=>true,list:()=>players.slice(),getSelectedId:()=>selected,
   findById:id=>players.find(a=>a.id===id),getAvailableSelection:()=>players.find(a=>a.id===selected),
-  add:async a=>{players.push(a);saves++;},select:async (id,expected)=>{if(expected)assert.equal(manager.findById(id),expected);selected=id;}};
-const env=environment({imports:{account:{getAccountManager:()=>manager,AccountType:types,OfflineAccount:{create:()=>player('added',types.OFFLINE)}},
+  persistOne:async a=>{assert.equal(a,players[0]);saves++;},add:async a=>{players.push(a);saves++;},select:async (id,expected)=>{if(expected)assert.equal(manager.findById(id),expected);selected=id;}};
+const env=environment({imports:{account:{getAccountManager:()=>manager,AccountType:types,RealHttpClient:class{},MicrosoftOAuth:class{authorizeDevice(){return new Promise(()=>{});}}},
   feature_core:{reserveTaskActivityId:()=>1,ActivityCategory:{ACCOUNT:'account'},ActivityStatus:{SUCCESS:'success',FAILED:'failed',ABORTED:'abort'},
     getTaskActivityOwner:()=>({recordSummary(){}})},'@kit.ArkWeb':{webview:{WebviewController:class{}}}},
   commons:{DeviceForm:{PHONE:'phone'},Breakpoint:{SM:'sm'},SKIN_SERVER_PRESETS:[]},globals:{AppStorage:{get:()=>true},setTimeout,clearTimeout}});
@@ -40,17 +40,22 @@ const savedSelection = selected;
 selected = '';
 assert.equal((await call('listPlayerAccounts', {})).accounts.some(item => item.selected), false);
 selected = savedSelection;
-const adding=call('addOfflinePlayer',{playerName:'TestPlayer'});await mountForm();const added=await adding;
-assert.equal(added.state,'ready');assert(added.accountRef);assert.equal(selected,'added');assert.equal(saves,1);
-assert.equal((await call('readPlayerLogin',{loginRef:added.loginRef})).accountRef,added.accountRef);
-assert.equal((await call('addOfflinePlayer',{playerName:'超过输入长度的玩家名字'.repeat(2)})).state,'failed');assert.equal(saves,1);
-const login=call('beginPlayerLogin',{provider:'authlib'});await mountForm();const handoff=await login;
-assert.equal(handoff.state,'needsUser');assert.equal(pendingForm.mode,3);
+// 删去的通道既不得打开表单，也不得写入账号；有效请求仅交给用户。
+const offline=await call('addOfflinePlayer',{playerName:'TestPlayer'});
+assert.equal(offline.state,'failed');assert.equal(page.showAddSheet,false);assert.equal(saves,0);
+const third=await call('beginPlayerLogin',{provider:'authlib'});
+assert.equal(third.state,'failed');assert.equal(page.showAddSheet,false);
+const refreshed=await call('refreshPlayerCredentials',{accountRef:old});
+assert.equal(refreshed.state,'ready');assert.equal(saves,1);
+verifySkillCases('refreshPlayerCredentials',refreshed,await call('refreshPlayerCredentials',{accountRef:'missing'}),'L035');
+const login=call('beginPlayerLogin',{provider:'microsoft'});await mountForm();const handoff=await login;
+assert.equal(handoff.state,'needsUser');assert.equal(pendingForm.busy,true);
+verifySkillCases('beginPlayerLogin',handoff,third,'L033');
 pendingForm.requestAccountClose_();assert.equal((await call('readPlayerLogin',{loginRef:handoff.loginRef})).state,'cancelled');
 players[0]=player('first',types.MICROSOFT);
 assert.equal((await call('selectPlayerAccount',{accountRef:old})).reason,'staleAccount');
 bus.detach(host);
-console.log('PASS official account dispatch, real offline form and readback, login handoff/cancel, no credentials or stale same-ID selection');
+console.log('PASS official account dispatch, retired provider refusal and Microsoft refresh, login handoff/cancel, no credentials or stale same-ID selection');
 
 const pure=makePureEtsLoader({'@kit.ArkTS':{util:{generateRandomUUID:randomUUID}}});
 const draftModule=pure('entry/src/main/ets/launcherskill/LayoutDraftAccess.ets');

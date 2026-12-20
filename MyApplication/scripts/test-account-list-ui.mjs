@@ -2,7 +2,7 @@
  * 账号管理重设计的非布局行为回归。
  *
  * 直接装载生产组件的字段、生命周期和动作，仅替换账号管理器及 UIContext 弹窗边缘。
- * 本轮没有大型夹具或后台进程，成功只保存调用者指定的 E 盘小收据；不替代 SDK 编译、
+ * 本轮没有大型夹具或后台进程，成功只保存调用者指定的 外部小收据；不替代 SDK 编译、
  * ArkUI Builder 的实际渲染或真机视觉验证。
  */
 import assert from 'node:assert/strict';
@@ -165,22 +165,16 @@ pass('撤回凭据状态世代和身份屏障的负控会被真实组件断言�
  * 所有门都是内存Promise，fixture没有真实网络、计时器或需要回收的大文件。
  */
 function operationFixture() {
-  const state = { refreshCalls: 0, roleCalls: [], persistCalls: 0, notifications: 0,
-    name: 'Player-one', refreshError: null, roleError: null, persistError: null,
-    refreshGate: deferred(), roleGate: deferred(), persistGate: deferred() };
-  const account = { id: 'one', uuid: 'uuid-one', type: 'mojang',
+  const state = { refreshCalls: 0, persistCalls: 0, notifications: 0,
+    name: 'Player-one', refreshError: null, persistError: null,
+    refreshGate: deferred(), persistGate: deferred() };
+  const account = { id: 'one', uuid: 'uuid-one', type: 'msa',
     getDisplayName: () => state.name, getSkinUrl: () => null, getSkinVariant: () => null,
     getCapeUrl: () => null, getCapeAlias: () => null, isUsable: async () => true,
-    getServerName: () => 'Example', getAvailableProfiles: () => [],
     refresh: async () => {
       state.refreshCalls++; await state.refreshGate.promise;
       if (state.refreshError) throw state.refreshError;
       state.name = 'Refreshed';
-    },
-    switchProfile: async id => {
-      state.roleCalls.push(id); await state.roleGate.promise;
-      if (state.roleError) throw state.roleError;
-      state.name = 'Switched';
     } };
   const manager = { isReady: () => true, list: () => [account], getSelectedId: () => 'one', getAvailableSelection: () => account,
     persistOne: async () => {
@@ -201,49 +195,42 @@ function operationFixture() {
 {
   const { subject, state, account } = operationFixture();
   const refreshing = subject.refreshAccount(account);
-  const rejectedRole = subject.switchToProfile('profile-two'); await settle();
-  assert.deepEqual(state.roleCalls, [], '刷新期间排队的角色点击不能进入服务');
-  await rejectedRole;
+  assert.equal(await subject.refreshAccount(account), false, '忙态不重复刷新');
+  assert.equal(state.refreshCalls, 1);
   state.refreshGate.resolve(); state.persistGate.resolve(); await refreshing;
   assert.equal(state.notifications, 1);
   assert.equal(subject.refreshingId, '');
-  const switching = subject.switchToProfile('profile-two');
-  const rejectedRefresh = subject.refreshAccount(account); await settle();
-  assert.equal(state.refreshCalls, 1, '角色切换期间排队的刷新点击不能进入服务');
-  await rejectedRefresh;
-  state.roleGate.resolve(); await switching;
-  assert.equal(state.notifications, 2);
-  assert.equal(subject.switchingProfileId, '');
+  assert.equal(await subject.refreshAccount({...account,type:'mojang'}), false);
+  assert.equal(state.refreshCalls, 1, '历史第三方角色不能再调用刷新服务');
   subject.aboutToDisappear();
-  pass('登录刷新与角色切换共享busy屏障，互相排队的旧点击均被拒绝');
+  pass('阻止重复刷新，旧版第三方账号不能刷新');
 }
 
-for (const kind of ['refresh', 'role']) {
+{
   const { subject, state, account } = operationFixture();
   await settle();
-  const pending = kind === 'refresh' ? subject.refreshAccount(account) : subject.switchToProfile('profile-two');
-  const gate = kind === 'refresh' ? state.refreshGate : state.roleGate;
+  const pending = subject.refreshAccount(account);
+  const gate = state.refreshGate;
   gate.resolve(); await settle();
   assert.equal(state.persistCalls, 1);
   subject.aboutToDisappear();
   const snapshot = { name: subject.currentName, error: subject.refreshErrorMsg,
-    refreshing: subject.refreshingId, switching: subject.switchingProfileId };
+    refreshing: subject.refreshingId };
   state.persistGate.resolve(); await pending;
   assert.deepEqual({ name: subject.currentName, error: subject.refreshErrorMsg,
-    refreshing: subject.refreshingId, switching: subject.switchingProfileId }, snapshot);
+    refreshing: subject.refreshingId }, snapshot);
   assert.equal(state.notifications, 1, '持久化已确认，退休页面仍须通知原父owner');
-  await subject.refreshAccount(account); await subject.switchToProfile('profile-three');
-  assert.equal(state.refreshCalls, kind === 'refresh' ? 1 : 0);
-  assert.equal(state.roleCalls.length, kind === 'role' ? 1 : 0);
+  await subject.refreshAccount(account);
+  assert.equal(state.refreshCalls, 1);
 }
-pass('刷新和角色保存完成时退休页不发布本地状态，但各通知父owner一次');
+pass('刷新保存期间退出时不更新旧页面，只通知父页面一次');
 
-for (const kind of ['refresh', 'role']) {
+{
   const { subject, state, account } = operationFixture();
   await settle();
-  const pending = kind === 'refresh' ? subject.refreshAccount(account) : subject.switchToProfile('profile-two');
+  const pending = subject.refreshAccount(account);
   subject.currentId = 'two'; subject.currentName = 'Other player';
-  const gate = kind === 'refresh' ? state.refreshGate : state.roleGate;
+  const gate = state.refreshGate;
   gate.resolve(); state.persistGate.resolve(); await pending;
   assert.equal(subject.currentName, 'Other player');
   assert.equal(state.notifications, 1);

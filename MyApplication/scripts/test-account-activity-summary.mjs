@@ -1,44 +1,55 @@
-/** 执行生产账户页的尝试/取消/摘要方法；只隔离账户服务及历史端口，不复制取消资格判断。 */
+/** 通过真实的设备授权表单检验取消、失败、持久化等待和活动摘要的保密边界。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import compiler from './lib/ets-compiler.mjs';
-
-function fixture() {
-  const source = fs.readFileSync(new URL('../entry/src/main/ets/components/AddAccountSheet.ets', import.meta.url), 'utf8');
-  const ast = compiler.createSourceFile('AddAccountSheet.ets', source, compiler.ScriptTarget.Latest, true);
-  const component = ast.statements.find(node => node.members?.some(value => value.name?.getText(ast) === 'recordAccountActivity_'));
-  const names = ['beginAccountAttempt_', 'cancelPendingAccount_', 'requestAccountClose_', 'aboutToDisappear', 'recordAccountActivity_', 'handleAuthRedirect'];
-  const body = names.map(name => component.members.find(node => node.name?.getText(ast) === name).getText(ast)).join('\n');
-  const js = compiler.transpileModule('class Subject {\n' + body + '\n}\nreturn Subject;',
-    { compilerOptions: { target: compiler.ScriptTarget.ES2022 } }).outputText;
-  const records = []; let next = 1000;
-  const Subject = new Function('getTaskActivityOwner', 'reserveTaskActivityId', 'ActivityCategory', 'ActivityStatus',
-    'parseQueryParams', 'AppLogger', 'TAG', 'LOG_DOMAIN_ACCOUNT', js)(
-    () => ({ recordSummary(...args) { records.push(args); } }), () => ++next,
-    { ACCOUNT: 'account' }, { SUCCESS: 'success', FAILED: 'failed', ABORTED: 'aborted' },
-    url => new Map(new URL(url).searchParams), { info() {}, warn() {}, error() {} }, 'account', 0);
-  const page = new Subject();
-  Object.assign(page, { accountAttemptStarted_: 0, busy: false, statusMsg: '', errorMsg: '', onClose() {} });
-  return { page, records };
+import { environment } from './lib/ets-runtime-fixture.mjs';
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((ok, fail) => { resolve=ok;reject=fail; });
+  return {promise,resolve,reject};
 }
-
-test('关闭授权等待只记录一次取消，真实开始身份传给摘要；在途令牌交换不误记取消', () => {
-  const f = fixture();
-  f.page.beginAccountAttempt_(); const id = f.page.accountAttemptStarted_;
-  f.page.requestAccountClose_(); f.page.aboutToDisappear();
-  assert.equal(f.records.length, 1); assert.equal(f.records[0][2], 'aborted'); assert.equal(f.records[0][4], id);
-  f.page.beginAccountAttempt_(); const active = f.page.accountAttemptStarted_;
-  f.page.statusMsg = '正在交换令牌'; f.page.requestAccountClose_(); f.page.aboutToDisappear();
-  assert.equal(f.records.length, 1); assert.equal(f.page.accountAttemptStarted_, active);
-  f.page.recordAccountActivity_('用户', '微软账户', 'success', '');
-  assert.equal(f.records[1][2], 'success'); assert.equal(f.records[1][4], active);
-});
-
-test('OAuth拒绝/取消、缺code与state失配都保留对应摘要，不创建完整日志账本', async () => {
-  for (const [query, status] of [['error=access_denied', 'aborted'], ['error=server_error', 'failed'], ['', 'failed'], ['code=x&state=wrong', 'failed']]) {
-    const f = fixture(); f.page.beginAccountAttempt_(); f.page.pkceState = 'expected';
-    await f.page.handleAuthRedirect('https://login.invalid/callback?' + query);
-    assert.equal(f.records.length, 1); assert.equal(f.records[0][2], status); assert.equal(f.page.accountAttemptStarted_, 0);
+const settle=async()=>{for(let i=0;i<18;i++) await Promise.resolve();};
+function fixture() {
+  const records=[],notices=[],operations=[],pending=deferred(),save=deferred(),exchange=deferred();
+  class MicrosoftOAuth {
+    async authorizeDevice(display) {
+      display('https://microsoft.com/link','DEMO-CODE');
+      return pending.promise;
+    }
   }
+  const manager={async acceptMicrosoftLogin(){operations.push('persist');await save.promise;}};
+  const env=environment({imports:{
+    feature_core:{reserveTaskActivityId:()=>154,ActivityCategory:{ACCOUNT:'account'},
+      ActivityStatus:{SUCCESS:'success',FAILED:'failed',ABORTED:'aborted'},getTaskActivityOwner:()=>({recordSummary:(...args)=>records.push(args)})},
+    account:{MicrosoftOAuth, RealHttpClient:class{}, OAuthError:class extends Error{}, MinecraftAuthError:class extends Error{},
+      getAccountManager:()=>manager,completeMicrosoftLogin:async()=>{operations.push('exchange');return exchange.promise;},
+      MicrosoftAccount:{fromInteractiveLogin:a=>a}}}});
+  const Form=env.load('entry/src/main/ets/components/AddAccountSheet.ets',true).AddAccountSheet;
+  const page=new Form();page.onSuccess=()=>notices.push('success');page.onClose=()=>notices.push('close');
+  page.aboutToAppear();
+  assert.equal(page.startMicrosoftLogin(),true);
+  assert.equal(page.startMicrosoftLogin(),false);
+  assert.equal(page.userCode,'DEMO-CODE');
+  return {page,records,notices,operations,pending,save,exchange};
+}
+test('取消等待不接受迟到令牌，活动只记一次，登录码不传宿主',async()=>{
+  const f=fixture(); f.page.requestAccountClose_();f.page.aboutToDisappear();
+  f.pending.resolve({accessToken:'sensitive'});await settle();
+  assert.equal(f.records.length,1);assert.equal(f.records[0][2],'aborted');assert.equal(f.records[0][4],154);
+  assert.deepEqual(f.operations,[]);assert.equal(f.page.userCode,'');assert.equal(f.page.address,'');
+  assert.doesNotMatch(JSON.stringify(f.records),/DEMO-CODE|sensitive|microsoft\.com/);
+});
+test('档案查询中关闭后，迟到的成功结果不能落库',async()=>{
+  const f=fixture(); f.pending.resolve({});await settle();f.page.aboutToDisappear();f.exchange.resolve({id:'id'});await settle();
+  assert.deepEqual(f.operations,['exchange']);assert.equal(f.records[0][2],'aborted');
+});
+test('正在持久化时关闭不能误报取消或重复通知',async()=>{
+  const f=fixture(); f.pending.resolve({});await settle();f.exchange.resolve({id:'id'});await settle();
+  assert.deepEqual(f.operations,['exchange','persist']);f.page.requestAccountClose_();f.page.aboutToDisappear();
+  assert.equal(f.records.length,0);f.save.resolve();await settle();assert.equal(f.records.length,1);
+  assert.equal(f.records[0][2],'success');assert.deepEqual(f.notices,[]);
+});
+test('授权错误只写安全摘要，不公开原始服务器信息',async()=>{
+  const f=fixture(); f.pending.reject(new Error('sensitive'));await settle();
+  assert.equal(f.records.length,1);assert.equal(f.records[0][2],'failed');assert.equal(f.page.busy,false);
+  assert.doesNotMatch(JSON.stringify([f.records,f.page.errorMsg]),/sensitive|DEMO-CODE/);
 });

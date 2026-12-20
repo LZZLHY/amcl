@@ -28,7 +28,6 @@ AMCL 是面向 HarmonyOS NEXT 的第三方开源游戏启动器，由独立开�
 
 您通过 AMCL 接入的 Mojang / Xbox Live 鉴权服务；
 
-您通过 AMCL 接入的 第三方皮肤站（authlib-injector），其数据处理由该皮肤站运营方约束；
 
 您主动启用的 第三方下载镜像（如 BMCLAPI，由其各自维护方运营）；
 
@@ -70,11 +69,9 @@ AMCL 为完成启动器核心功能，会在您的设备本地处理以下信息
 
 | 信息类别 | 内容 | 存储位置 | 用途
 
-| 微软账户凭据 | OAuth 2.0 access token、refresh token、Mojang access token、Xbox UserHash、游戏玩家 UUID 与昵称 | 应用沙箱 filesDir，使用 HarmonyOS HUKS 加密保护（AES-GCM-256） | 实现微软正版登录与游戏内身份鉴权
+| 微软账户凭据 | OAuth 2.0 access token、refresh token、Mojang access token、Xbox UserHash、游戏玩家 UUID 与昵称 | 应用沙箱 filesDir，使用 HarmonyOS HUKS 加密保护（AES-GCM-256） | 实现微软正版登录、Java 版许可验证及游戏内身份鉴权
 
-| 第三方皮肤站凭据 | 您自行输入的皮肤站账号与密码、access/client token、apiRoot、角色列表（authlib-injector 外置登录） | 敏感字段经 HUKS 加密存于应用沙箱 filesDir | 实现第三方皮肤站登录与多角色切换
 
-| 离线账户信息 | 您自行输入的玩家昵称（仅本地） | 应用沙箱 filesDir | 仅用于开发调试场景的离线启动
 
 | 启动器配置 | 已安装的 MC 版本列表、JVM 参数、虚拟按键布局、镜像源选择、UI 偏好 | 应用沙箱 filesDir | 保留您的启动偏好，下次启动时自动恢复
 
@@ -92,7 +89,7 @@ AMCL 为完成启动器核心功能，会在您的设备本地处理以下信息
 
 | 第三方端点 | 域名 | 传输内容 | 触发场景
 
-| Microsoft 身份平台 | login.microsoftonline.com、login.live.com | 您发起的 OAuth 2.0 授权码、PKCE code_verifier、客户端 ID | 您在 AMCL 内点击「微软账户登录」时
+| Microsoft 身份平台 | login.microsoftonline.com、login.live.com | 您发起的 OAuth 2.0 设备授权请求、设备代码、客户端 ID | 您在 AMCL 内点击「微软账户登录」时
 
 | Xbox Live 鉴权 | user.auth.xboxlive.com、xsts.auth.xboxlive.com | Microsoft 颁发的 access token、Xbox UserHash | 您在 AMCL 内完成微软登录后的鉴权链路
 
@@ -102,7 +99,6 @@ AMCL 为完成启动器核心功能，会在您的设备本地处理以下信息
 
 | GitHub Release | github.com、objects.githubusercontent.com | 仅 HTTP 请求，包含资源 tag 与文件名 | 您首次启动选择某个 JDK 版本，或安装 LWJGL 资源时
 
-| 第三方皮肤站（可选） | 由您填写的皮肤站地址（如 littleskin.cn 等） | 您填写的皮肤站账号、密码及鉴权 token | 仅当您主动添加第三方皮肤站账号时
 
 | 模组资源站（可选） | Modrinth、CurseForge 及其镜像 | 仅 HTTP 请求，包含您搜索的模组名与要下载的文件路径 | 仅当您主动使用模组 / 整合包浏览下载功能时
 
@@ -180,7 +176,6 @@ AMCL 内嵌多个开源组件，它们运行在您的设备本地，不向任何
 
 | JNA | Java native 桥接 | Apache-2.0 / LGPL-2.1 | java-native-access/jna（https://github.com/java-native-access/jna）
 
-| authlib-injector | 第三方皮肤站外置登录 Java Agent | AGPL-3.0（例外条款允许原样打包） | yushijinhun/authlib-injector（https://github.com/yushijinhun/authlib-injector）
 
 以上组件均为成熟开源软件，源代码可公开审计。AMCL 未集成任何「统计 SDK」「广告 SDK」「推送 SDK」或类似具备数据采集能力的商业 SDK。
 
@@ -268,7 +263,7 @@ HAP：HarmonyOS Ability Package，HarmonyOS 应用安装包格式。
 
 HUKS：HarmonyOS Universal Keystore Kit，鸿蒙系统级密钥管理服务。
 
-OAuth 2.0 / PKCE：行业标准授权码流程，用于在不暴露用户密码的前提下获取 access token。
+OAuth 2.0 设备授权：用户仅在微软官方页面输入登录码和账户凭据。AMCL 不接收微软密码。
 
 OpenJDK：开源的 Java 标准实现，AMCL 使用其 HotSpot 虚拟机。
 

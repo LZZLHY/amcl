@@ -52,47 +52,47 @@ for (const method of methods) {
   assert.equal(matched,true,method.name); assert.equal(r.status,'ok'); assert.deepEqual(r.data,payload);
 }
 assert.equal(executions,methods.length);
-const action = 'skill.addOfflinePlayer';
+const action = 'skill.selectPlayerAccount';
 let state = 'ready';
 bus.bind('accounts',owner,async (_name, args) => {
   executions++;
-  return {state, reason:'fromOwner', readback:args.playerName.length};
+  return {state, reason:'fromOwner', readback:args.accountRef.length};
 });
 for (const [business,transport] of Object.entries({ready:'ok', draft:'ok', accepted:'accepted', needsUser:'needsUser',
     failed:'rejected', unavailable:'rejected', busy:'rejected', cancelled:'rejected',
     initializing:'unknown', partial:'unknown', unknown:'unknown', waiting:'unknown'})) {
   state = business;
-  const r = await call(action,{playerName:'demo'});
+  const r = await call(action,{accountRef:'demo'});
   assert.equal(r.status,transport); assert.deepEqual(r.data,{state,reason:'fromOwner',readback:4}); assert.equal(r.reason,'fromOwner');
 }
 state = 'ready';
 const longName = '🟦'.repeat(8192);
-const long = await call(action,{playerName:longName});
+const long = await call(action,{accountRef:longName});
 assert.equal(long.status,'ok'); assert.equal(long.data.readback,16384);
 const unit = executions;
-for (const args of [{playerName:longName+'x'}, {playerName:'\u0000'}, {playerName:true}, {extra:1}, {playerName:'demo',extra:1}]) {
+for (const args of [{accountRef:longName+'x'}, {accountRef:'\u0000'}, {accountRef:true}, {extra:1}, {accountRef:'demo',extra:1}]) {
   assert.equal((await call(action,args)).status,'rejected');
 }
-const duplicate = await call(action,{playerName:'changed'},long.id);
+const duplicate = await call(action,{accountRef:'changed'},long.id);
 assert.equal(duplicate.status,'rejected'); assert.equal(executions,unit);
 
 // 设备执行后、宿主尚未取得回执时重发同一字节，原序号与回执保持，业务对象只执行一次。
-const held = await call(action,{playerName:'owned'});
+const held = await call(action,{accountRef:'owned'});
 const count = executions;
 send(seq,held.id,action,held.args);
 await device.tick();
 assert.deepEqual(reply(seq),held); assert.equal(executions,count);
 // 进程死亡且只保留 claim 时，重启读取原授权，即使 grant 很大也不重派原业务。
 const orphanId = id(seq+1);
-disk.set(dir+'/claim-'+(seq+1)+'.json', JSON.stringify([orphanId,action,JSON.stringify({playerName:'interrupted'})]));
+disk.set(dir+'/claim-'+(seq+1)+'.json', JSON.stringify([orphanId,action,JSON.stringify({accountRef:'interrupted'})]));
 device = model(); device.bind(owner,unexpected,unexpected);
 assert.equal(device.activate(context,{},true),false); // 普通冷恢复不开启显式唤醒，但恢复原请求循环。
-const unknown = await call(action,{playerName:'interrupted'},orphanId);
+const unknown = await call(action,{accountRef:'interrupted'},orphanId);
 assert.equal(unknown.status,'unknown'); assert.equal(executions,count);
 
 disk.clear(); disk.set(root,null); seq=0; device=model(); device.bind(owner,unexpected,unexpected);
 assert.equal(open(['skill.listPlayerAccounts']),true);
-assert.equal((await call(action,{playerName:'unauthorized'})).status,'rejected');
+assert.equal((await call(action,{accountRef:'unauthorized'})).status,'rejected');
 assert.equal(executions,count);
 assert.equal((await call('skill.*',{})).status,'rejected');
 bus.detach(owner);

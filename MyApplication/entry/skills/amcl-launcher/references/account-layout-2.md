@@ -1,229 +1,4 @@
-# 皮肤披风、角色与布局清单
-
-### importAppearanceImage
-
-为共享素材库选择一张 PNG 并等待系统选择及真实导入结果
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'importAppearanceImage' --args '{"arg1":"editorRef","arg2":1,"arg3":"skin"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"刚读到的当前外观草稿引用","maxLength":16384},"arg2":{"type":"integer","description":"账号外观修订"},"arg3":{"type":"string","description":"纹理类型","maxLength":16384,"enum":["skin","cape"]}},"required":["arg1","arg2","arg3"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"]}}
-```
-
-执行返回值
-
-返回 `kind` 时，该值等于原请求的 `arg3`（kind）。
-
-当请求参数为 `{"editorRef":"editorRef","revision":1,"kind":"skin"}` 时：
-- `{"state":"ready","assetId":"assetId","kind":"skin"}`
-- `{"state":"cancelled"}`
-- `{"state":"needsUser","reason":"awaitingUser","method":"importAppearanceImage","operationRef":"current-operation"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","cancelled","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"assetId":{"type":"string","description":"业务标识或保存的文字"},"kind":{"type":"string","description":"业务标识或保存的文字"},"method":{"type":"string"},"operationRef":{"type":"string","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["assetId","kind"]}},{"if":{"required":["reason"],"properties":{"reason":{"const":"awaitingUser"}}},"then":{"properties":{"state":{"const":"needsUser"},"method":{"const":"importAppearanceImage"}},"required":["operationRef","method"]}}]}
-```
-
-### requestRemoveAppearanceAsset
-
-由玩家确认从共享库删除未被任何离线账号使用的纹理
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'requestRemoveAppearanceAsset' --args '{"arg1":"editorRef","arg2":1,"arg3":"assetId"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"刚读到的当前外观草稿引用","maxLength":16384},"arg2":{"type":"integer","description":"账号外观修订"},"arg3":{"type":"string","description":"当前共享库条目的引用","maxLength":16384}},"required":["arg1","arg2","arg3"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"]}}
-```
-
-执行返回值
-
-- `{"state":"needsUser"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"}},"additionalProperties":true}
-```
-
-### discardOfflineAppearance
-
-放弃当前离线外观草稿并关闭编辑层
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'discardOfflineAppearance' --args '{"arg1":"editorRef","arg2":1}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"刚读到的当前外观草稿引用","maxLength":16384},"arg2":{"type":"integer","description":"账号外观修订"}},"required":["arg1","arg2"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
-```
-
-执行返回值
-
-- `{"state":"cancelled"}`
-- `{"state":"needsUser"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["cancelled","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"}},"additionalProperties":true}
-```
-
-### saveOfflineAppearance
-
-保存并回读选中离线账号整份外观草稿
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'saveOfflineAppearance' --args '{"arg1":"appearance-1","arg2":1,"arg3":" Alex ","arg4":"","arg5":"","arg6":"CLASSIC"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"刚读到的当前外观草稿引用","maxLength":16384},"arg2":{"type":"integer","description":"账号外观修订"},"arg3":{"type":"string","description":"玩家名","maxLength":16384},"arg4":{"type":"string","description":"库内皮肤引用；空串为默认","maxLength":16384},"arg5":{"type":"string","description":"库内披风引用；空串为无","maxLength":16384},"arg6":{"type":"string","description":"手臂模型","maxLength":16384,"enum":["CLASSIC","SLIM"]}},"required":["arg1","arg2","arg3","arg4","arg5","arg6"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"],"arg4":["arg1","arg2","arg3"],"arg5":["arg1","arg2","arg3","arg4"],"arg6":["arg1","arg2","arg3","arg4","arg5"]}}
-```
-
-执行返回值
-
-返回 `skin` 时，该值等于原请求的 `arg4`（skin）。
-
-返回 `cape` 时，该值等于原请求的 `arg5`（cape）。
-
-返回 `playerName` 时取原请求 `arg3`（playerName）去除首尾空白后的值。
-
-当请求参数为 `{"editorRef":"appearance-1","revision":1,"playerName":" Alex ","skin":"","cape":"","model":"CLASSIC"}` 时：
-- `{"state":"ready","playerName":"Alex","skin":"","cape":"","model":"CLASSIC","revision":2}`
-- `{"state":"needsUser"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"playerName":{"type":"string","description":"业务标识或保存的文字"},"skin":{"type":"string","description":"业务标识或保存的文字"},"cape":{"type":"string","description":"业务标识或保存的文字"},"model":{"type":"string","description":"业务标识或保存的文字"},"revision":{"type":"integer","description":"产品读取的计数、修订或位置"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["playerName","skin","cape","model","revision"]}}]}
-```
-
-### readPlayerRoles
-
-列出当前第三方已登录账号的可切换匿名角色引用并显示原角色面板
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readPlayerRoles' --args '{"arg1":"605bb432-b416-401f-bec0-59879e326786"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"正在选用的第三方账号的匿名引用","maxLength":16384}},"required":["arg1"],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","roles":[{"roleRef":"76f35f71-20cc-42ef-88a3-027ba245ba56","selected":false},{"roleRef":"d7ee67c3-f122-4654-bfb0-64df3de5cdb7","selected":true}]}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"roles":{"type":"array","description":"角色","items":{"type":"object","description":"当前账号的匿名角色","properties":{"roleRef":{"type":"string","description":"业务标识或保存的文字","minLength":1},"selected":{"type":"boolean","description":"真实状态标志"}},"additionalProperties":false,"required":["roleRef","selected"]}}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["roles"]}}]}
-```
-
-### choosePlayerRole
-
-切换指定的已登录皮肤站角色并核对持久化后的当前角色
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'choosePlayerRole' --args '{"arg1":"605bb432-b416-401f-bec0-59879e326786","arg2":"76f35f71-20cc-42ef-88a3-027ba245ba56"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"正在选用的第三方账号的匿名引用","maxLength":16384},"arg2":{"type":"string","description":"readPlayerRoles 返回的角色引用","maxLength":16384}},"required":["arg1","arg2"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
-```
-
-执行返回值
-
-返回 `roleRef` 时，该值等于原请求的 `arg2`（roleRef）。
-
-当请求参数为 `{"accountRef":"605bb432-b416-401f-bec0-59879e326786","roleRef":"76f35f71-20cc-42ef-88a3-027ba245ba56"}` 时：
-- `{"state":"ready","roleRef":"76f35f71-20cc-42ef-88a3-027ba245ba56"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"roleRef":{"type":"string","description":"业务标识或保存的文字","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["roleRef"]}}]}
-```
-
-### readPlayerAppearance
-
-从已打开的账号外观页读取当前皮肤型号及拥有的披风，不返回令牌和网络地址
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readPlayerAppearance' --args '{}')
-```
-
-```json
-{"type":"object","properties":{},"required":[],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","appearanceRef":"appearanceRef","type":"type","hasSkin":false,"hasCape":false,"capes":[]}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"appearanceRef":{"type":"string","description":"业务标识或保存的文字"},"type":{"type":"string","description":"业务标识或保存的文字"},"hasSkin":{"type":"boolean","description":"真实状态标志"},"model":{"type":"string","description":"业务标识或保存的文字"},"hasCape":{"type":"boolean","description":"真实状态标志"},"capes":{"type":"array","description":"已拥有的披风","items":{"type":"object","description":"披风","properties":{"capeId":{"type":"string","description":"业务标识或保存的文字"},"name":{"type":"string","description":"业务标识或保存的文字"},"active":{"type":"boolean","description":"真实状态标志"}},"additionalProperties":false,"required":["capeId","name","active"]}}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["appearanceRef","type","hasSkin","hasCape","capes"]}}]}
-```
-
-### syncPlayerAppearance
-
-同步当前正版账号的资料和披风到设备
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'syncPlayerAppearance' --args '{"arg1":"appearanceRef"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"当前在线外观详情回读的引用","maxLength":16384}},"required":["arg1"],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"}},"additionalProperties":true}
-```
+# 官方披风与布局清单
 
 ### previewPlayerCape
 
@@ -329,4 +104,235 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ```json
 {"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"total":{"type":"integer","description":"产品读取的计数、修订或位置"},"items":{"type":"array","description":"已加载的方案","items":{"type":"object","description":"布局","properties":{"id":{"type":"string","description":"业务标识或保存的文字"},"name":{"type":"string","description":"业务标识或保存的文字"},"revision":{"type":"integer","description":"产品读取的计数、修订或位置"},"preset":{"type":"boolean","description":"真实状态标志"},"active":{"type":"boolean","description":"真实状态标志"},"controls":{"type":"integer","description":"产品读取的计数、修订或位置"}},"additionalProperties":false,"required":["id","name","revision","preset","active","controls"]}},"hasWarnings":{"type":"boolean","description":"真实状态标志"},"deletionState":{"type":"string"},"deletionId":{"type":"string"},"lastImport":{"type":"object","description":"由已授权文件导入返回的本次结果"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["items","total"]}}]}
+```
+
+### importControlLayout
+
+通过系统文档选择器和真实兼容性确认导入布局
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'importControlLayout' --args '{}')
+```
+
+```json
+{"type":"object","properties":{},"required":[],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","id":"id","name":"name","revision":1}`
+- `{"state":"cancelled"}`
+- `{"state":"needsUser","reason":"awaitingUser","method":"importControlLayout","operationRef":"current-operation"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","cancelled","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"name":{"type":"string","description":"业务标识或保存的文字"},"id":{"type":"string","description":"业务标识或保存的文字"},"revision":{"type":"integer","description":"产品读取的计数、修订或位置"},"method":{"type":"string"},"operationRef":{"type":"string","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["id","name","revision"]}},{"if":{"required":["reason"],"properties":{"reason":{"const":"awaitingUser"}}},"then":{"properties":{"state":{"const":"needsUser"},"method":{"const":"importControlLayout"}},"required":["operationRef","method"]}}]}
+```
+
+### useControlLayout
+
+使用指定 ID 和修订的完整操控方案 ready 表示已核对当前活动布局 ID；可用 listControlLayouts 查看该布局。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'useControlLayout' --args '{"arg1":"name","arg2":"layoutId","arg3":1}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"方案名称","maxLength":16384},"arg2":{"type":"string","description":"目录返回的方案 ID","maxLength":16384},"arg3":{"type":"integer","description":"目录返回的修订"}},"required":["arg1","arg2","arg3"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"]}}
+```
+
+执行返回值
+
+- `{"state":"ready"}`
+- `{"state":"needsUser"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"}},"additionalProperties":true}
+```
+
+### copyControlLayout
+
+复制已核实的原布局，返回独立的新 ID、修订 1 和实际名称。目标名在 trim 后无冲突时保留，重名时依次分配「 副本」「 副本 2」等后缀（完整名称最多 256 UTF-8 字节）。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'copyControlLayout' --args '{"arg1":"原布局","arg2":"layout-original","arg3":3,"arg4":" 我的布局 "}')
+```
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'copyControlLayout' --args '{"arg1":"原布局","arg2":"layout-original","arg3":3,"arg4":" 原布局 "}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"方案名称","maxLength":16384},"arg2":{"type":"string","description":"目录返回的方案 ID","maxLength":16384},"arg3":{"type":"integer","description":"目录返回的修订"},"arg4":{"type":"string","description":"期望新名称，一至四十字","maxLength":16384}},"required":["arg1","arg2","arg3","arg4"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"],"arg4":["arg1","arg2","arg3"]}}
+```
+
+执行返回值
+
+- `{"state":"ready","id":"copied-layout","name":"我的布局","revision":1}`
+- `{"state":"needsUser"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+当请求参数为 `{"name":"原布局","layoutId":"layout-original","revision":3,"newName":" 原布局 "}` 时：
+- `{"id":"new-copy-layout","name":"原布局 副本 2","revision":1,"state":"ready"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"name":{"type":"string","description":"业务标识或保存的文字"},"id":{"type":"string","description":"业务标识或保存的文字","minLength":1},"revision":{"type":"integer","description":"产品读取的计数、修订或位置","const":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["id","name","revision"]}}]}
+```
+
+### renameControlLayout
+
+重命名已存在的非预设方案
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'renameControlLayout' --args '{"arg1":"原布局","arg2":"layout-original","arg3":3,"arg4":" 我的布局 "}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"方案名称","maxLength":16384},"arg2":{"type":"string","description":"目录返回的方案 ID","maxLength":16384},"arg3":{"type":"integer","description":"目录返回的修订"},"arg4":{"type":"string","description":"新名称，一至四十字","maxLength":16384}},"required":["arg1","arg2","arg3","arg4"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"],"arg4":["arg1","arg2","arg3"]}}
+```
+
+执行返回值
+
+返回 `id` 时，该值等于原请求的 `arg2`（layoutId）。
+
+返回 `name` 时取原请求 `arg4`（newName）去除首尾空白后的值。
+
+当请求参数为 `{"name":"原布局","layoutId":"layout-original","revision":3,"newName":" 我的布局 "}` 时：
+- `{"state":"ready","id":"layout-original","name":"我的布局","revision":4}`
+- `{"state":"needsUser"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"name":{"type":"string","description":"业务标识或保存的文字"},"id":{"type":"string","description":"业务标识或保存的文字"},"revision":{"type":"integer","description":"产品读取的计数、修订或位置"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["id","name","revision"]}}]}
+```
+
+### requestRemoveControlLayout
+
+在应用请求二次确认删除指定自建方案
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'requestRemoveControlLayout' --args '{"arg1":"name","arg2":"layoutId","arg3":1}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"方案名称","maxLength":16384},"arg2":{"type":"string","description":"目录返回的方案 ID","maxLength":16384},"arg3":{"type":"integer","description":"目录返回的修订"}},"required":["arg1","arg2","arg3"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"]}}
+```
+
+执行返回值
+
+返回 `id` 时，该值等于原请求的 `arg2`（layoutId）。
+
+- `{"state":"needsUser"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"id":{"type":"string","description":"业务标识或保存的文字"}},"additionalProperties":true}
+```
+
+### exportControlLayout
+
+通过系统保存指定最新或兼容布局副本
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'exportControlLayout' --args '{"arg1":"name","arg2":"layoutId","arg3":1}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"方案名称","maxLength":16384},"arg2":{"type":"string","description":"目录返回的方案 ID","maxLength":16384},"arg3":{"type":"integer","description":"目录返回的修订"},"arg4":{"anyOf":[{"type":"boolean"},{"const":""}],"description":"是否导出兼容副本"}},"required":["arg1","arg2","arg3"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"],"arg4":["arg1","arg2","arg3"]}}
+```
+
+执行返回值
+
+- `{"state":"ready","saved":false}`
+- `{"state":"cancelled"}`
+- `{"state":"needsUser","reason":"awaitingUser","method":"exportControlLayout","operationRef":"current-operation"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","cancelled","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"saved":{"type":"boolean","description":"真实状态标志"},"method":{"type":"string"},"operationRef":{"type":"string","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["saved"]}},{"if":{"required":["reason"],"properties":{"reason":{"const":"awaitingUser"}}},"then":{"properties":{"state":{"const":"needsUser"},"method":{"const":"exportControlLayout"}},"required":["operationRef","method"]}}]}
+```
+
+### shareControlLayout
+
+将指定布局交给系统分享面板
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'shareControlLayout' --args '{"arg1":"name","arg2":"layoutId","arg3":1}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"方案名称","maxLength":16384},"arg2":{"type":"string","description":"目录返回的方案 ID","maxLength":16384},"arg3":{"type":"integer","description":"目录返回的修订"}},"required":["arg1","arg2","arg3"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"]}}
+```
+
+执行返回值
+
+- `{"state":"needsUser","reason":"awaitingUser","method":"shareControlLayout","operationRef":"current-operation"}`
+- `{"state":"needsUser","surface":"systemShare"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"surface":{"type":"string"},"method":{"type":"string"},"operationRef":{"type":"string","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}},"not":{"required":["reason"],"properties":{"reason":{"const":"awaitingUser"}}}},"then":{"required":["surface"]}},{"if":{"required":["reason"],"properties":{"reason":{"const":"awaitingUser"}}},"then":{"properties":{"state":{"const":"needsUser"},"method":{"const":"shareControlLayout"}},"required":["operationRef","method"]}}]}
+```
+
+### openLayoutWorkbench
+
+打开指定布局的几何编辑或手感与输入编辑器
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'openLayoutWorkbench' --args '{"arg1":"name","arg2":"layoutId","arg3":1,"arg4":"geometry"}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"方案名称","maxLength":16384},"arg2":{"type":"string","description":"目录返回的方案 ID","maxLength":16384},"arg3":{"type":"integer","description":"目录返回的修订"},"arg4":{"type":"string","description":"编辑分区","maxLength":16384,"enum":["geometry","input"]}},"required":["arg1","arg2","arg3","arg4"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"],"arg3":["arg1","arg2"],"arg4":["arg1","arg2","arg3"]}}
+```
+
+执行返回值
+
+返回 `name` 时，该值等于原请求的 `arg1`（name）。
+
+- `{"state":"needsUser"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"name":{"type":"string","description":"业务标识或保存的文字"}},"additionalProperties":true}
 ```

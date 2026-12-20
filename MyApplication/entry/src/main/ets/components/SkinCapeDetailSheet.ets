@@ -7,11 +7,7 @@ import { ImmersiveTitleScaffold } from './ImmersiveTitleScaffold';
 import { DiagnosticPolicy } from 'commons';
 /**
  * 账号外观详情：在线账号展示身份、紧凑角色预览和已拥有的披风；
- * 离线账号仍分流到共享素材库编辑器，两者不共用保存语义。
- *
- * 微软披风点击后继续走真实setActiveCape与persistOne确认；第三方账号
- * 只展示其服务返回的外观，不出现Mojang同步或微软网页管理入口。
- * 本组件不改变父层Sheet尺寸，也不接管添加账号/登录页面。
+ * 仅展示当前微软玩家的官方档案和已拥有的披风。
  */
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -26,7 +22,6 @@ import { AppIcon } from './AppIcon';
 import { CapePreview } from './CapePreview';
 import { SkinCanvas3D } from './SkinCanvas3D';
 import { MinecraftHeadAvatar } from './MinecraftHeadAvatar';
-import { OfflineAppearanceEditor } from './OfflineAppearanceEditor';
 
 import { AppLogger } from 'commons';
 import { LOG_DOMAIN_ACCOUNT } from 'commons';
@@ -108,7 +103,7 @@ export struct SkinCapeDetailSheet {
   private async onlineAppearanceSkill_(method: string,args: SkillFields): Promise<SkillFields> {
     const acc = this.account;
     if (!this.alive || !acc || !this.appearanceOwner_ || getAccountManager().findById(acc.id) !== this.appearanceOwner_ || getAccountManager().getAvailableSelection() !== this.appearanceOwner_ ||
-      acc.type === AccountType.OFFLINE) return { 'state':'unavailable' };
+      acc.type !== AccountType.MICROSOFT) return { 'state':'unavailable' };
     if (method === 'readPlayerAppearance') {
       return { 'state':'ready', 'appearanceRef':this.appearanceRef_, 'type':acc.type,'hasSkin':!!acc.getSkinUrl(),
         'model':acc.getSkinVariant() ?? '', 'hasCape':!!acc.getCapeUrl(), 'capes':this.ownedCapes.map((c: AccountCape): SkillFields =>
@@ -175,18 +170,6 @@ export struct SkinCapeDetailSheet {
     // Stack 作根：主内容 + 预览浮层（z-order 由 child 顺序决定，浮层在最上）。
     // 旧版根是 Column，加预览时改 Stack 不影响布局——主内容自己 width/height 100%。
     Stack() {
-      // 离线账号使用共享库编辑器；微软和第三方的远端 profile 详情继续保留原行为。
-      if (this.account !== null && (this.account as Account).type === AccountType.OFFLINE) {
-        OfflineAppearanceEditor({ theme: this.theme, bottomSafeHeight: this.bottomSafeHeight,
-          accountId: (this.account as Account).id, onClose: (): void => { this.onClose(); },
-          onChanged: (): void => {
-            // 编辑返回新账号实例；重新按稳定ID查找，不能继续读打开页面时的旧对象。
-            const id = this.account?.id ?? '';
-            this.account = getAccountManager().findById(id) ?? null;
-            this.refreshCapeStateFromAccount();
-            this.onChanged();
-          } })
-      } else {
       Column() {
       // 账户是修改对象，保留为标题同行胶囊；完整名称由胶囊详情读取，不再另占一行。
       ImmersiveTitleScaffold({ title: '皮肤与披风', contextLabel: this.headerAccountName_(), contextTitle: '当前账户', theme: this.theme, modal: false, surfaceColor: this.theme.bgPrimary, backLabel: '返回账户管理', backId: 'skin-cape-back', menuActions: this.skinTitleActions_(), onMenuAction: (id: string): void => { if (id === 'sync' && this.canSync() && !this.syncing) this.syncProfileNow(); }, onBack: (): void => { this.onClose(); },
@@ -201,7 +184,6 @@ export struct SkinCapeDetailSheet {
       // 预览浮层（长按 tile 弹出大图，松手关闭）—— 主内容上方独立一层
       if (this.previewCape !== null || this.previewIsNoCape) {
         this.CapePreviewOverlay();
-      }
       }
     }
     .width('100%')
@@ -257,14 +239,10 @@ export struct SkinCapeDetailSheet {
   /** 身份、外观和管理入口分组展示，正文由外层Scroll负责小窗口与大字体可达性。 */
   @Builder
   MainBody() {
-    if (this.account !== null) {
+    if (this.account !== null && (this.account as Account).type === AccountType.MICROSOFT) {
       this.OnlineIdentity_(this.account as Account);
       this.SkinCard(this.account as Account);
-      if ((this.account as Account).type === AccountType.MICROSOFT) {
-        this.CapeSwitcherSection(this.account as Account);
-      } else {
-        this.CapeCard(this.account as Account);
-      }
+      this.CapeSwitcherSection(this.account as Account);
       this.AccountInformation_(this.account as Account);
       this.InfoNote();
     }
@@ -281,7 +259,7 @@ export struct SkinCapeDetailSheet {
         Text(acc.getDisplayName()).fontSize(16).fontWeight(FontWeight.Medium)
           .fontColor(this.theme.textPrimary).width('100%').maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(acc.type === AccountType.MICROSOFT ? '微软正版 · 资料来自 Mojang' : '第三方账号 · 外观由皮肤站提供')
+        Text('微软正版 · 资料来自 Mojang')
           .fontSize(14).fontColor(this.theme.textSecondary).width('100%')
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.width('100%').padding({ left: 4, right: 4 }).alignItems(VerticalAlign.Center)
@@ -298,7 +276,7 @@ export struct SkinCapeDetailSheet {
       .backgroundColor(this.theme.bgCard).borderRadius(16)
       .onClick((): void => {
         this.getUIContext().showAlertDialog({ title: '账号信息',
-          message: acc.getDisplayName() + '\n' + (acc.type === AccountType.MICROSOFT ? '微软正版' : '第三方账号') + '\nUUID：' + acc.uuid,
+          message: acc.getDisplayName() + '\n微软正版\nUUID：' + acc.uuid,
           confirm: { value: '完成', action: (): void => {} } });
       })
   }
@@ -469,26 +447,6 @@ export struct SkinCapeDetailSheet {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.width('100%').constraintSize({ minHeight: 184 }).padding(16)
       .backgroundColor(this.theme.bgCard).borderRadius(20).alignItems(VerticalAlign.Center)
-  }
-
-  /** 第三方外观仅展示远端返回的当前披风，不混入微软已拥有披风和同步命令。 */
-  @Builder
-  CapeCard(acc: Account) {
-    Row({ space: 16 }) {
-      if (this.hasCape()) {
-        CapePreview({ capeUrl: this.activeCapeUrl, alias: this.activeCapeAlias, theme: this.theme,
-          containerWidth: 40, containerHeight: 64, showLabel: false })
-      } else {
-        Row() {
-          AppIcon({ name: AppIconName.Shader, iconSize: 24, color: this.theme.textHint })
-        }.width(40).height(64).justifyContent(FlexAlign.Center)
-      }
-      Column({ space: 6 }) {
-        Text(this.hasCape() ? (this.activeCapeAlias || '当前披风') : '未佩戴披风')
-          .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
-        Text('由第三方皮肤站提供').fontSize(14).fontColor(this.theme.textSecondary)
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-    }.width('100%').padding(16).backgroundColor(this.theme.bgCard).borderRadius(20)
   }
 
   /**
@@ -756,12 +714,10 @@ export struct SkinCapeDetailSheet {
     .alignItems(HorizontalAlign.Center)
   }
 
-  /** 文案按实际账号来源说明归属，第三方不会被错误标记为Mojang资料。 */
+  /** 披风取自当前玩家的官方档案。 */
   @Builder
   InfoNote() {
-    Text(this.account?.type === AccountType.MICROSOFT
-      ? '点击披风后即时提交，成功后同步账号资料。'
-      : '此角色的皮肤与披风由登录的第三方皮肤站提供。')
+    Text('只能使用当前玩家已拥有的官方披风。点击后提交更改，成功后同步资料。')
       .fontSize(14).fontColor(this.theme.textSecondary).width('100%')
   }
 

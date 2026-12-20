@@ -22,7 +22,6 @@ import versionJsonMergerTest from './VersionJsonMerger.test';
 import downloadManagerTest from './DownloadManager.test';
 import mcDownloaderTest from './McDownloader.test';
 // M1（账户体系骨架）：纯函数 / 纯逻辑测试
-import offlineAccountTest from './OfflineAccount.test';
 // M2 Phase A（Microsoft 正版登录网络层）
 import microsoftOAuthTest from './MicrosoftOAuth.test';
 import xboxLiveAuthTest from './XboxLiveAuth.test';
@@ -137,7 +136,6 @@ export default function testsuite() {
   mcDownloaderTest();
 
   // M1（2026-05-09）：账户体系骨架
-  offlineAccountTest();
 
   // M2 Phase A（2026-05-09）：Microsoft 正版登录网络层
   microsoftOAuthTest();

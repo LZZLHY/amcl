@@ -197,9 +197,9 @@ export const FONT_SIZE_TINY = 11
 export const FONT_SIZE_MICRO = 10
 
 // ===== Microsoft 正版登录（M2 落地） =====
-// Azure App Registration: "Axe Minecraft Launcher"
+// AMCL Launcher：个人目录下独立公共客户端，注册不等于获批。
 // 详见 docs/guides/genuine-login-and-account-system-plan.md §8
-export const MSA_CLIENT_ID = '2d7924e2-a949-4c00-88e1-bcb612b42745'
+export const MSA_CLIENT_ID = '51d114e8-f13f-4442-a4d0-f6b8a15dbd3b'
 export const MSA_REDIRECT_URI = 'https://login.live.com/oauth20_desktop.srf'
 export const MSA_SCOPE = 'XboxLive.signin offline_access'
 export const MSA_AUTHORITY = 'https://login.microsoftonline.com/consumers'
@@ -212,41 +212,9 @@ export const MSA_LOGOUT_URL = 'https://login.live.com/oauth20_logout.srf'
 export const XBL_AUTH_URL = 'https://user.auth.xboxlive.com/user/authenticate'
 export const XSTS_AUTH_URL = 'https://xsts.auth.xboxlive.com/xsts/authorize'
 export const MC_BEARER_URL = 'https://api.minecraftservices.com/authentication/login_with_xbox'
+// 每次启动均以同一份 Minecraft 令牌查询游戏资格与档案。
+export const MC_ENTITLEMENTS_URL = 'https://api.minecraftservices.com/entitlements/mcstore'
 export const MC_PROFILE_URL = 'https://api.minecraftservices.com/minecraft/profile'
 // 切换 active cape：PUT 设新 cape (body {"capeId":"<uuid>"}) / DELETE 取消 cape。
 // 都返回新的 profile JSON（与 MC_PROFILE_URL 同 schema）。
 export const MC_ACTIVE_CAPE_URL = 'https://api.minecraftservices.com/minecraft/profile/capes/active'
-
-// ===== 第三方皮肤站（authlib-injector / Yggdrasil）登录（M4 落地） =====
-// 协议：Yggdrasil（Mojang 早期正版验证协议的开源复刻），配合 authlib-injector.jar
-//   在游戏运行时把 MC 内写死的 Mojang 验证域名重定向到皮肤站。
-// 参考：https://github.com/yushijinhun/authlib-injector/wiki
-//
-// 用户输入的「服务器地址」即 API 根（apiRoot），例如 https://littleskin.cn/api/yggdrasil。
-// 各端点在 apiRoot 之下：
-//   - authserver/authenticate | refresh | validate | invalidate  （Yggdrasil 认证）
-//   - sessionserver/session/minecraft/profile/{uuid}              （皮肤/披风纹理）
-//   - GET {apiRoot}                                               （元数据：meta.serverName / skinDomains / 公钥）
-export const YGGDRASIL_AUTHSERVER_PATH = '/authserver'
-export const YGGDRASIL_SESSIONSERVER_PROFILE_PATH = '/sessionserver/session/minecraft/profile/'
-// authlib-injector 通过响应头做 API Location Indication（ALI）重定向：
-// 用户填的短链在 GET 时可能返回此头指向真正的 apiRoot。登录时解析一次并落库。
-export const YGGDRASIL_ALI_HEADER = 'x-authlib-injector-api-location'
-// Yggdrasil authenticate 的 agent 字段（固定值，标识请求方为 Minecraft）。
-export const YGGDRASIL_AGENT_NAME = 'Minecraft'
-export const YGGDRASIL_AGENT_VERSION = 1
-// authlib-injector.jar 打包在 rawfile，启动前提取到 filesDir。文件名 SSOT。
-export const AUTHLIB_INJECTOR_JAR_NAME = 'authlib-injector.jar'
-
-/** 皮肤站预设条目（UI 下拉快捷填充；用户仍可自定义地址）。 */
-export interface SkinServerPreset {
-  name: string
-  apiRoot: string
-  /** 注册页 URL（可空）。 */
-  register: string
-}
-
-/** 常见公共皮肤站预设。apiRoot 为其 authlib-injector API 根。 */
-export const SKIN_SERVER_PRESETS: SkinServerPreset[] = [
-  { name: 'LittleSkin', apiRoot: 'https://littleskin.cn/api/yggdrasil', register: 'https://littleskin.cn/auth/register' },
-]
