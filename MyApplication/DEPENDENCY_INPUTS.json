@@ -586,7 +586,7 @@
       "remoteAvailability": "not-checked",
       "source": {
         "commit": "4a2d9c42059b3ff346f4d3f533cf781a5fbe70ba",
-        "repository": "https://github.com/Attect/muka_rust_hdc.git"
+        "repository": null
       }
     },
     {
@@ -3716,6 +3716,11 @@
       "message": "deps.lock [openjdk].commit 尚不能作为已核验的不可变身份。"
     },
     {
+      "code": "missing-source-url",
+      "component": "gitlink:prebuilt/hdc/muka-rust-hdc",
+      "message": "gitlink 未附可用源码地址；必须补充公开 .gitmodules 或相应锁字段。"
+    },
+    {
       "code": "historical-runtime-boundary",
       "component": "metadata:prebuilt/jdk/source-provenance.json",
       "message": "旧 JDK 包存在独立来源记录；新 build-inputs 的 pin 不补证历史混合发行包的完整重建来源。"
@@ -3730,5 +3735,5 @@
   },
   "schemaVersion": 1,
   "scope": "declared-public-dependency-inputs",
-  "sourceCommit": "2d114e925ab191fde276a84274d131960b487e30"
+  "sourceCommit": "7f2a1ded3f0cb481f4a826eef97959daa451c413"
 }

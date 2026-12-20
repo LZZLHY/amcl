@@ -63,6 +63,7 @@ try {
   git('config', 'core.autocrlf', 'false');
   write('tools/check-public-contribution.mjs', fs.readFileSync(path.join(tools, 'check-public-contribution.mjs')));
   write('tools/lib/source-export.mjs', fs.readFileSync(path.join(tools, 'lib/source-export.mjs')));
+  write('tools/lib/public-accounts.mjs', fs.readFileSync(path.join(tools, 'lib/public-accounts.mjs')));
   write('tools/dependency-inputs.mjs', fs.readFileSync(path.join(tools, 'dependency-inputs.mjs')));
   write('MyApplication/scripts/product-contract.mjs', fs.readFileSync(path.join(tools, '../MyApplication/scripts/product-contract.mjs')));
   // 夹具复用生产归属规则，仅把测试运行所需的解析器列为夹具公开自管输入。
@@ -114,6 +115,9 @@ try {
   assert(added.checks.some(item => item.path === 'proposal.json5' && item.check === 'JSON/JSON5 parse'));
   fs.unlinkSync(path.join(fixture, 'proposal.json5'));
 
+  write('MyApplication/account/src/main/ets/Unexpected.ets', 'const kind = AccountType.AUTHLIB_INJECTOR;');
+  rejected('non-public account routing in a new module',run(base),/Microsoft-only public source required/);
+  fs.unlinkSync(path.join(fixture,'MyApplication/account/src/main/ets/Unexpected.ets'));
   write('MyApplication/scripts/proposal.mjs', 'export const = ;\n');
   rejected('changed JavaScript syntax failure', run(base), /proposal\.mjs/);
   write('MyApplication/scripts/proposal.mjs', originals.get('scripts/proposal.mjs'));

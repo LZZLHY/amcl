@@ -1,16 +1,24 @@
 {
   "schema": 1,
-  "sourceCommit": "2d114e925ab191fde276a84274d131960b487e30",
-  "sourceBranch": "",
+  "sourceCommit": "7f2a1ded3f0cb481f4a826eef97959daa451c413",
+  "sourceBranch": "maint/r109-public-sync",
   "sourceDirty": false,
-  "note": "Manually exported release source from immutable Git objects. Public-owned documentation and tooling are maintained separately. No continuous source synchronization.",
+  "sourceRepository": "https://github.com/LZZLHY/amcl",
+  "sourceRoot": "MyApplication",
+  "snapshotKind": "public-microsoft-review",
+  "note": "Microsoft-only source review from the named public repository commit. Package metadata is inherited. No installer was released from this review. For the shipped 1.0.8 source use the original public release commit.",
+  "originalRelease": {
+    "publicCommit": "df8baa43e3ee63130afc1dac6f6fa31e0ab0865f",
+    "sourceCommit": "2d114e925ab191fde276a84274d131960b487e30",
+    "manifestSha256": "40b0197fcbed21a7f13a0a06837a66e02e1bd7ed8392bb85346e137ca1d2cd0a"
+  },
   "release": {
     "versionName": "1.0.8",
     "versionCode": 1001122
   },
   "exporter": {
     "schemaVersion": 2,
-    "policySha256": "e41a1fb60fb5b24e5f7845c299b49512a260a626756bae40bf9fa12734ac013d"
+    "policySha256": "b1a98e7f71c2647a4886ac6ff7e76dc41217d90bd990bee56610e2532b969f96"
   },
   "dependencyWorktrees": [
     {
@@ -50,6 +58,7 @@
     }
   ],
   "publicEvidenceLockSha256": "94fd60873b9291a9d40f85f3455bbdff3f9029ce0d4caeb3eb9eaa4ac3c74f6e",
+  "mobileglReadmeFactsSha256": "6106a349f71a51c866177cd21b5a7aac5a743e6b3cd8704fc90492bc75da2f2a",
   "publicGitmodulesSha256": "a0ce276250d4344d23bc93ab0e4c40b2fab880465e5d810b30f8b4d2e025ea60",
   "entries": [
     {
@@ -82,7 +91,7 @@
     },
     {
       "path": "account/Index.ets",
-      "sha256": "551eb1d8665a846c693efa75b044e10b196fae452ef1d049fb7e5f2389f180ee",
+      "sha256": "a31b94fef3df606ea60e1581d58e27dc3f2a417b2ef355f1737743a02aa78fd1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -110,56 +119,21 @@
     },
     {
       "path": "account/src/main/ets/Account.ets",
-      "sha256": "6f9f9b079a8a52db052007660625429aee0097eb5eb23a27e6e1a59039cc4ef3",
+      "sha256": "127b8cda1db04c71324b838608c11f62bd2d32907fde53cfaee04d0c29c10cf4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/AccountManager.ets",
-      "sha256": "4f733ee6d3c488eec834c3a3d1f6511aa9b647aff9bc859857ed01005be1cefd",
+      "sha256": "f2451907e65c8714dcaa36dae2dbe93baa1041caf5eb06d49a6976d7ea844132",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/AccountStorage.ets",
-      "sha256": "b7ae27707c37f4dea3e6b7e056b4939a93dc3c8e3f816ed2b0572157358a76d0",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "account/src/main/ets/AppearanceLibrary.ets",
-      "sha256": "1d35d0f252693b2c970508bf75182f7a150c3fbde871aeb0210c43e586ac6a97",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "account/src/main/ets/AppearancePng.ets",
-      "sha256": "9dbf73a13fdd9d9e48cb2161cbf23087ecaf5f6d38ddf803896f3f9558e4eb58",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "account/src/main/ets/AppearanceTypes.ets",
-      "sha256": "88e294a3da89ef66818887055f77cc62abb147b91d376b84690a6dbae4cf3e63",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "account/src/main/ets/authlib/YggdrasilApi.ets",
-      "sha256": "19b90a9bbec39782027d58baf4a965e00b2ae9ce44d7a9498b943cdc163d8734",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "account/src/main/ets/AuthlibInjectorAccount.ets",
-      "sha256": "734dee9ac96f16b8cf907ae1a672dd994633de4cbc453cc5102d69ac7b87d184",
+      "sha256": "05db2fd0fe2a87081faf77ea028e94bc9bfa10da7b2f1ab914c28af38ea6f11d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -173,49 +147,42 @@
     },
     {
       "path": "account/src/main/ets/HuksCryptoProvider.ets",
-      "sha256": "14255235dab9b468e0b0fe22a1140296879370070dd70927cd026e6745aa5eb7",
+      "sha256": "cd49221e5aa5338cf7464b6e43753dcdc5854139ad5d9b6c33d813334b9b63b5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/microsoft/HttpClient.ets",
-      "sha256": "b21cabfd4f6c25c11006ec5027043e480dfd07f4087714db55bf9552e85aa3f7",
+      "sha256": "abf33594871513563bc8540412d4900195f882e065520df22e550ce9bc234bb2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/microsoft/MicrosoftOAuth.ets",
-      "sha256": "ab1b85ccc4414a0d88ae73cce2d7cbcf4868847a4e5185810963697ddf0bed96",
+      "sha256": "e0595d7b680c325cc538b71772b23c8689c5acfb2eef38c825df72c0186027cb",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/microsoft/MinecraftProfileApi.ets",
-      "sha256": "da811fa2a2e82fdfeebdbff25ec3ce425fb0165d82e1b1f9ad979cc41fa7a252",
+      "sha256": "9565d47135c28df5c93104a8e0747b76e4b9771a506a317237b04a5be1692a92",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/microsoft/XboxLiveAuth.ets",
-      "sha256": "3bb9cb1fd77da878b1fee86f79160eb99abb5154a4ea76fa2c87768ea776176d",
+      "sha256": "a01ef132e14a2a2573ba8071886a1c09b518dd2419c9fa0841f37068d7126cda",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/MicrosoftAccount.ets",
-      "sha256": "b06c26fd7e0ecdb42442e78c6cb27a6577627c3c9237271eaaf568d8d558c572",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "account/src/main/ets/OfflineAccount.ets",
-      "sha256": "34c6bc852d080ba85eec12d3a79c1c66f12f0faff2bab381a141da5edd5bb6f5",
+      "sha256": "7c45da390ceb5a53e3b05d08041f6f2043ffc711a0d164a2cbdee43354cba9e6",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -362,7 +329,7 @@
     },
     {
       "path": "commons/src/main/ets/common/Constants.ets",
-      "sha256": "c4f68f60b18d97f5e9ee5e148eb2cbde4241c4435462deeb4293db3c9d9c2ecb",
+      "sha256": "430218311710819f71563db2868c03a066afaf48e5d6ea0d68cb02506f2319a2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -439,7 +406,7 @@
     },
     {
       "path": "commons/src/main/ets/common/LogTags.ets",
-      "sha256": "18f5b17993938a7da453ba1b0dfdf84e96f380e171af77f40c819e3c30a8d13d",
+      "sha256": "5ff7af2a844b075e04e74ef73839870ca99a78745e4306f81c22b46b836b93e0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -775,7 +742,7 @@
     },
     {
       "path": "config/launcher-skill/account-layout.json",
-      "sha256": "eacd07c6dc9ab1b8ed3fe3f7c79eb20c879d2d5a04780d8cba8b1421033168c3",
+      "sha256": "709aec5312668ff4fa1738debfe54b735ef40e6a9c885980917c65bb3e5b5a17",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -810,14 +777,14 @@
     },
     {
       "path": "config/log-channels.json",
-      "sha256": "fab004c0c6e8e2323960d94dea5db8d1206bd1698baeccd5b1c9068e87fa6103",
+      "sha256": "dd42c30532f4a87277099c2014853a2d32768c440bf732041984bab2465c8fc0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "config/log-domains.json",
-      "sha256": "f3e62225009c5c210939f3abdbbda74545f294ce804d0f5f48117d3e8bbf443f",
+      "sha256": "e4815f8789e688c76f6d7c442238efb297e0d096a3eb99e90ac7b22e1242796f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -852,14 +819,14 @@
     },
     {
       "path": "DEPENDENCY_INPUTS.json",
-      "sha256": "cc3455f2d02950d70b4de94b66f0f0d0bfabcc13cdd1c4740715634ac3c8ed5a",
+      "sha256": "da930c011d946571152d03a8bcf8445f9fbb537612bae786aab500c471e9b8b6",
       "normalization": "lf",
       "mode": "100644",
-      "owner": "derived"
+      "owner": "generated"
     },
     {
       "path": "deps.lock",
-      "sha256": "0d98a8ebf73bd8bfbeb8ab0bd3e9c48548d3bb9d85852a425e6fc1a63c557f3a",
+      "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -1965,28 +1932,28 @@
     },
     {
       "path": "entry/skills/amcl-launcher/references/account-layout-1.md",
-      "sha256": "6384dd3ae4b497e99326c99f2240810cc6729332f4baa0f79a3c33edee42b42c",
+      "sha256": "070fc73fb8fd2d02eaf8c47646fd54f795b87c8e57479e893c9d700471d8f71f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/skills/amcl-launcher/references/account-layout-2.md",
-      "sha256": "71d3d6492b1d2d1d647f73ee629ecb15ad7627aecdc768decf70a7cf3dec8b5b",
+      "sha256": "5814aa15f59b45cdcc28bb3a2d7efe415c32491de9b379de164c26c52ec81753",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/skills/amcl-launcher/references/account-layout-3.md",
-      "sha256": "b8d9679d09ef124f632085accaa559bfba3006af7932fe152f25ff1c9e38b67a",
+      "sha256": "357717e2d9137cd93e497b01cfffcff990f32278f5b6fe84d492e14ce205c5ac",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/skills/amcl-launcher/references/account-layout-4.md",
-      "sha256": "71589fc1284a9ff551375770326a6dd7be86aa227393e8ec241557f6c2ac167c",
+      "sha256": "3e1e427868f9c1cd30f1bff7f63fed17a1f160029ff42e25767cd3fe52e26054",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2112,14 +2079,14 @@
     },
     {
       "path": "entry/skills/amcl-launcher/scripts/LauncherSkill.ets",
-      "sha256": "65475afa6e3dc50745e61432fa277fd06ba286d317a9a5a3b666b460b22b6f01",
+      "sha256": "d1d55675b68d5583cc83d9448a01c6b87d3d1f0367ef121876f85ed2cb9ef463",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/skills/amcl-launcher/SKILL.md",
-      "sha256": "4b08d30edc808c4242f941f58be349f9ff59a5fcf4887c213410de0233c1f221",
+      "sha256": "1475a23e847ad65589cc4d1004cbebe19bfda0c4eb21e5f6e4119d200e58a2a3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7572,14 +7539,14 @@
     },
     {
       "path": "entry/src/main/ets/components/AccountListSheet.ets",
-      "sha256": "7b4f4c797791031f95039a88fa3f9ece902f8eef055eadea924620cef8ee3cc2",
+      "sha256": "841a6b65c424d873f39249a44008fc448f429fb6ceec4aeb3aa6cd296ef9689e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/components/AccountTextureLoader.ets",
-      "sha256": "c757a929bdf9811d0121073d90b8d62404ca680870e77544d0ee0dc6064bbf21",
+      "sha256": "e9ccdb312febc12046fec17b926fdfeed43291e47194f75ed8a51daea80c5695",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7670,7 +7637,7 @@
     },
     {
       "path": "entry/src/main/ets/components/AddAccountSheet.ets",
-      "sha256": "cc4ea92580ece90e450dade8ef1035d4cf49eb94e869b94ba7d6d3dac29ea951",
+      "sha256": "5e75831105201fb3f11c37d64d8c0ade5679457676254f2b592a2772891eff83",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7775,7 +7742,7 @@
     },
     {
       "path": "entry/src/main/ets/components/CapePreview.ets",
-      "sha256": "0a6ff9cca8618fe14b699a91b5733a7215ce296a55ff59f80cc65d9f469dee4c",
+      "sha256": "d4c152657bd176252edff8076ef83af9b9de492d6f2750c06f3a736ba5a4548b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7803,7 +7770,7 @@
     },
     {
       "path": "entry/src/main/ets/components/DefaultSkin.ets",
-      "sha256": "ed8e7520f9f28eec5ba271f9ef40b1cb04357986c60705e0c2f49f0e45727271",
+      "sha256": "3ead3bccfed6409a51ce25063894b037429d8a5faf78a75edad6b1c7c6069f57",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8223,7 +8190,7 @@
     },
     {
       "path": "entry/src/main/ets/components/MinecraftHeadAvatar.ets",
-      "sha256": "4b0b29f7097230ce3d890fd711224409b2e76cc854e04a20658df3edfdda6c95",
+      "sha256": "4442de034043baaa3ea3762cf074f9d8c5052981c262716151dd3283aa88722d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8301,20 +8268,6 @@
     {
       "path": "entry/src/main/ets/components/NetworkDiagnosticsSheet.ets",
       "sha256": "2a633ae98d81d3472e83df669908cb5335fe6627ae4f77ef04828c1869ae849a",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "entry/src/main/ets/components/OfflineAppearanceEditor.ets",
-      "sha256": "db3809348db57dcd9b5bd038c67a8fab674a5243b0290b65b51d6cdddf881e2d",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "entry/src/main/ets/components/OfflineAppearanceEditorModel.ets",
-      "sha256": "44360dc6ba0c9659a52c9bf03062fcb1f58f4de8cc89ddf2cac5a9677d05d475",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8398,21 +8351,21 @@
     },
     {
       "path": "entry/src/main/ets/components/SkinCanvas3D.ets",
-      "sha256": "af4815703385eeca85f57020694661483bcd5ac4bd63c2c8f2b5e1df550fe8e8",
+      "sha256": "e1586849c1f649192c7121f75ae7cec76b50b9d72d741f4d1121bc005a90cc49",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/components/SkinCapeDetailSheet.ets",
-      "sha256": "353c6267fd859c9816b75bc82379ae9b9a2213f0aa19344c9741aee3bebd2009",
+      "sha256": "517eec743b8a4f861665407acf6dc3f2c66072a8916c63b2fbee8645416fb23c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/components/SkinPreview.ets",
-      "sha256": "8297f9a42d65a348b2e766563bd5df8b8feab4c70cf08a4eff120136babc0c98",
+      "sha256": "1aab7befc7a7ba0021d624484ac0467d8ce19e0fd176ca27596abd59b28d9f72",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8881,7 +8834,7 @@
     },
     {
       "path": "entry/src/main/ets/launcherskill/SkillMethodCatalog.ets",
-      "sha256": "2ff72d13f7060711a90a89998bc21612ee387fb97b6bdc458c44d834d37c3b77",
+      "sha256": "aeb68a257d0b6e627beb82e9d91878030efd07a6d85605650bd78432e5f51481",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8979,7 +8932,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/Index.ets",
-      "sha256": "b8761bcb8a3cb2fdaea4a7c51b58c91ab0c201258e809c092e9b3eee715406d2",
+      "sha256": "8a48ad0dc6685a16370f83d10aab8690b410300ff5fed009745918ce6ce4c6ee",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9021,7 +8974,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/McGamePage.ets",
-      "sha256": "8a0d8c948dcbcf71ba0ddf8c0161d2d0bed546ef7d1e4171004b83d1c55c2335",
+      "sha256": "de8cdf685c5a5a4d35573a71e62a274e340b3f4ac3495fa48cc8bad674deb381",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9077,7 +9030,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/tabs/HomeTab.ets",
-      "sha256": "3940a4e0fbe3bacc57782c1b9eebe8f670184c6e1b2c421a781160b89790be96",
+      "sha256": "d44d0bd72bef8196df2c7d2f82ed2af9b1015e1b606501d8c99a8832d5dfefe7",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9133,7 +9086,7 @@
     },
     {
       "path": "entry/src/main/ets/runtime/AccountSheetActions.ets",
-      "sha256": "6b45a577f6ce4ad2cbe39f3ca9b67beda9ed72417c7bca22af3bf0a2ee7d1ab6",
+      "sha256": "6361be73c4a2907dedb05f966042c4daffaa1681528d31aa116dbd3ddcffd423",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9141,13 +9094,6 @@
     {
       "path": "entry/src/main/ets/runtime/AppJdkUpdatePlanRuntime.ets",
       "sha256": "06aacfaac9caab0e1b3d7db85b7263ea4deeaf364d523c14a9071f1c9f6d056f",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "entry/src/main/ets/runtime/AuthlibInjectorArtifact.ets",
-      "sha256": "717c451ff9a17d243e42a02f461495fec4c173aaeae0f7efb08784d537feccfd",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9168,7 +9114,7 @@
     },
     {
       "path": "entry/src/main/ets/runtime/DesktopLaunchSnapshot.ets",
-      "sha256": "166f2da74bd2525cccedf6256e504bb4b9728bc968e8b7f4b7a74c6c7636831e",
+      "sha256": "8c12dbe8b8276af1731982ec383de863ef6e3f1d2cc8aeecbbd20cc0c0c492d5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9224,7 +9170,7 @@
     },
     {
       "path": "entry/src/main/ets/runtime/GameSessionHost.ets",
-      "sha256": "acc7e8a78c6a78189ffd184aecbd4e05ead4bad36334e06bb3ab36f023827eca",
+      "sha256": "68565fc6fcbb6fce0e25c2d407a17a8ecac3bd18c80222a73054bd4837eb323b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9344,20 +9290,6 @@
     {
       "path": "entry/src/main/ets/runtime/ModAudioRuntime.ets",
       "sha256": "960bd1e33b531a6ebcd81ecf70ca1efc6a9082e6cfc0f7d9c230b46a927aa475",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "entry/src/main/ets/runtime/OfflineAppearanceProtocol.ets",
-      "sha256": "81a068e8fded0f7205aed62fc8a237b5215974c1d18cc90df94f2c34d83b2608",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "entry/src/main/ets/runtime/OfflineAppearanceServer.ets",
-      "sha256": "f0723497bfba41d04f2d0b39afc6ab1d216bf0b327c9e8e65fbb33e31eb121f4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9742,14 +9674,14 @@
     },
     {
       "path": "entry/src/main/ProductQa.ets",
-      "sha256": "6449193f1299538c9f236c89f5c0a7a1316ec378bc0584daea0d3f28867b6d48",
+      "sha256": "c2631111f295d3ba4c496a48a4bed4044d31b329698d0fde3b2e44d95c816131",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ProductQaAccounts.ets",
-      "sha256": "31fc481ea64c5fcddabbe6333399449b0434cb87394e8e805ffb55701db2c7a2",
+      "sha256": "a2ee7c158aa73e29e71488aaf95fd09b99de857c4055d33b0ab200988341c7c5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10042,13 +9974,6 @@
       "owner": "source"
     },
     {
-      "path": "entry/src/main/resources/rawfile/authlib-injector.jar",
-      "sha256": "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10",
-      "normalization": "none",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
       "path": "entry/src/main/resources/rawfile/cacert.pem",
       "sha256": "b6e66569cc3d438dd5abe514d0df50005d570bfc96c14dca8f768d020cb96171",
       "normalization": "lf",
@@ -10239,7 +10164,7 @@
     },
     {
       "path": "entry/src/main/resources/rawfile/store-policies/privacy.txt",
-      "sha256": "55a138b12ef25ebc14b2e9e53f09c6d86d9573de748d1e39f41e3bae4028338c",
+      "sha256": "95a63618685e658b32773b0222c5163a9178e9625d0dff0b8f59802b5e9ad5c3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10575,7 +10500,7 @@
     },
     {
       "path": "entry/src/test/List.test.ets",
-      "sha256": "440ab19aa3d6139311ba238ab3b3b79690160ef9a4ccd0e1567b1002866e088d",
+      "sha256": "af23f0ff7765eaf5e4900091711c30e094767b48da8c5e68649ba376502293af",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10652,14 +10577,14 @@
     },
     {
       "path": "entry/src/test/MicrosoftAccount.test.ets",
-      "sha256": "49f4673ddd9e346a6d7f00f47609b6df4885875048fb093a0124ae432d8293d2",
+      "sha256": "98cc76a406c2094893b9cad25a7992d920f0d4ae41554d5392b56c1f289869e0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/test/MicrosoftOAuth.test.ets",
-      "sha256": "503a66fe013525d14ca77301b5fd0c1037b7c33b8e406cf636278050dcaac642",
+      "sha256": "9f3c5d3a0c82f8bcbd992007e8b52c039b447915eff79e71912a09131582d242",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10730,13 +10655,6 @@
     {
       "path": "entry/src/test/ModTypes.test.ets",
       "sha256": "ba940c25b3330f638ff409af746890ed7fabf26a5ef5b60ad1afe024b7be1c27",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "entry/src/test/OfflineAccount.test.ets",
-      "sha256": "2e5175d6c44e422fbcdf9384c8a40dedce4b6289b4ffeab73a0478c39ace15ec",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10883,7 +10801,7 @@
     },
     {
       "path": "entry/src/test/XboxLiveAuth.test.ets",
-      "sha256": "e0a0778cc9eaefddc853e0f225f682680d8c9f7052e12d1d9f06b257d8d6f7b0",
+      "sha256": "6c4f91f2d155273fed033dd1a8d36a5b19d3a0f81816e576abb142cafd175c26",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12836,7 +12754,7 @@
     },
     {
       "path": "launch/src/main/ets/LaunchProfileBuilder.ets",
-      "sha256": "34fed65e4df7f459f6e31856dc784cad6d828df95a854e6093230db7391174ae",
+      "sha256": "4734515aa5bf68a9c6be9dd443182227cbacc66cc2b18d5cccc10adbe158ba41",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17638,7 +17556,7 @@
     },
     {
       "path": "qa/contracts/actions.json",
-      "sha256": "a4a9a4f55b3f6b6378f4507459f18599b090e796568d099e34e597232340400c",
+      "sha256": "35437fc8a798f1ba3b90486bff0174743ea960c0d1e878f8439721797245f716",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17666,7 +17584,7 @@
     },
     {
       "path": "qa/device/test-accounts.mjs",
-      "sha256": "100a14d73dfa01e591732c4f078980429dddf250a457554d6700a3897551b9fd",
+      "sha256": "fc730d8b6b2487a654c39603a61a58bf70cbcbd15211bdc069e35d93a642b3ea",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17701,7 +17619,7 @@
     },
     {
       "path": "qa/device/test-named-skill-session.mjs",
-      "sha256": "d9e37158da27bec494251e859b965b64d0668cb923c3a4930034e1fe1a399835",
+      "sha256": "2a4841e9594db4765e508445870ed4ce8b1964742b8c069a93fac39c284daba5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18170,7 +18088,7 @@
     },
     {
       "path": "scripts/check-launcher-skill-coverage.mjs",
-      "sha256": "971d779adeffdac8bfd2f96e081b62a2f52005b56b3218d65143f1fac9605638",
+      "sha256": "bb196e514b7fad717d956a248907100dd92da6bdf04dfd96cbf538f4cc423628",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19395,7 +19313,7 @@
     },
     {
       "path": "scripts/generate-launcher-skill.mjs",
-      "sha256": "2aa5f72c2502496389806031354f2420ec61af12ebd1c8581c8830f8ecc55e5f",
+      "sha256": "97fea9c112ea219c7341bb45dad0ccbb40167a2a23e0a1244611bd30a3213ac8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19577,7 +19495,7 @@
     },
     {
       "path": "scripts/lib/game-layout-fixture.mjs",
-      "sha256": "4c438f9e4954c9c9a474b757f5085f2e2ac84769396a7851c931cd52d50bfbf8",
+      "sha256": "c4b58c96a05d2a7c5495c5cf5e35d56e97aa00c53b4208882527d2aace02ee4f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20095,14 +20013,14 @@
     },
     {
       "path": "scripts/test-account-activity-summary.mjs",
-      "sha256": "12cd1d6bc3bebc2f953671855cb4271ee66263e6f4a03bce1b4c41c5f510013d",
+      "sha256": "b34db6d35e006c399106c8281e745b585a51c3736f7b817de73bcf7ec22fd377",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-account-list-ui.mjs",
-      "sha256": "100f2b11fa98eccb0957c57926c6c98e08f6da13ace281e9e04580a80896110e",
+      "sha256": "b56c73f644833bcdd0324a759c2eefd83e856f9c135f8e5f24bded6f21690420",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20270,7 +20188,7 @@
     },
     {
       "path": "scripts/test-appearance-library.mjs",
-      "sha256": "6c7e0b9a05f664048d75093dd78d116588ac2fa82f1318592d300fa926647e09",
+      "sha256": "734345ff5c90f25798f0f718e323efc53a17e115bc58763c91b0a54edcf35db4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21341,7 +21259,7 @@
     },
     {
       "path": "scripts/test-game-session-host.mjs",
-      "sha256": "58dd067d16a978bb6fa4e5abc21e8c482208c6a58c14848aecb1701f2e810d80",
+      "sha256": "b615be68faca131e46eeef98217e08cccf1e3f1bc010591969d8d5c3e8629113",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22425,6 +22343,20 @@
       "owner": "source"
     },
     {
+      "path": "scripts/test-msa-arkts.mjs",
+      "sha256": "13c6272b79184605158d48cc710d87637868fde616e7e3ba610b2db2a9947092",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "scripts/test-msa-ownership.mjs",
+      "sha256": "7574e804c15219956e836dbe6c1e0d5e50ccdfaa2fe574b5c4072ba1a4b9c681",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "scripts/test-native-gl-probe.py",
       "sha256": "c6bcd2cc4fba377febb02cf6964575297e9ed0c74c84a1c685f9112d7b2a5a9f",
       "normalization": "lf",
@@ -22440,21 +22372,21 @@
     },
     {
       "path": "scripts/test-offline-appearance-real-authlib.mjs",
-      "sha256": "511a73277df511bd58e51b1fbef85b9ba0ce01697289a1f2d5f1494b53053140",
+      "sha256": "83788cf58269ea1d3d8f8ce3f78be4e384f44a44aca8bb69588bad7ba2995bf9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-offline-appearance-runtime.mjs",
-      "sha256": "f37a2893d7999ad20aef192840d539adf78d8c40b0535e2056fdccfb75342ce0",
+      "sha256": "25eb9260b8cac7c2a49d237a22d35cd7ad3c3e819aa37c85e9f478e397cb337c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-offline-appearance-ui.mjs",
-      "sha256": "a52a939aadadd02e2d94cb225d6531271170e348ac1007985529e2e57a3b25eb",
+      "sha256": "46212eaebd206c51501345609563a68d6743333bb36231d987d4f7c6e275e4e7",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22468,7 +22400,7 @@
     },
     {
       "path": "scripts/test-online-account-appearance.mjs",
-      "sha256": "a670e6c7f3fc9be0a848adfbb67ee52eb802ff48511bb18643f2b28c321778a6",
+      "sha256": "748da4300e54bba27f0f2055b9461248e4f4d88a7fae9ee647a403f818476cb4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22524,7 +22456,7 @@
     },
     {
       "path": "scripts/test-player-skill-accounts-layout.mjs",
-      "sha256": "d731065eb6a4ff4ddddfc3a37f7ba18db9f8be02f4078800254f0095dae05df3",
+      "sha256": "766fc6b6f95001279fe505889e1d12627df47bd77bfa142b138029624bf1bac0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23680,6 +23612,13 @@
     {
       "path": "setup_deps.sh",
       "sha256": "e87be2c6a861daffbd4a7486b9c06c9c59943ef9d06fb3e2b57ebcc85bbed3d3",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "tests/account-storage/run.mjs",
+      "sha256": "aa4dcc2072388d35190212c8766eebbad6e1cf51fb46622fd1a62a091792fd11",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -25367,13 +25306,6 @@
     {
       "path": "tests/mobilegl-replay-host/run-host.sh",
       "sha256": "5254a630b99635355131a2bf5dcb193f9a972727f1c72b85b5a6417e6f4e8460",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "tests/offline-account/run.mjs",
-      "sha256": "74ef8b7247bc8579de4f5fc899ed4657267a833962b10612e1db8476764bc1e8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -27438,11 +27370,7 @@
     }
   ],
   "selectionSummary": {
-    "derived": 1,
-    "excluded": 79,
-    "generated": 1,
-    "private": 822,
-    "public-owned": 39,
-    "source": 3912
+    "reviewedFiles": 3901,
+    "sourceChanges": 79
   }
 }

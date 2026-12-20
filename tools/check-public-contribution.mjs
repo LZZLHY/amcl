@@ -17,6 +17,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { parseJson5 } from '../MyApplication/scripts/product-contract.mjs';
 import { classify } from './lib/source-export.mjs';
+import { assertPublicAccountFile } from './lib/public-accounts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const snapshotPath = 'MyApplication/SOURCE_SNAPSHOT.json';
@@ -272,6 +273,10 @@ function checkChanges(changes, verifiedRelease = false) {
       }
       if (!stat) { report.checks.push({ path: change.path, check: 'deleted' }); continue; }
       if (!stat.isFile()) { report.checks.push({ path: change.path, check: 'gitlink/directory; build not run' }); continue; }
+      // 只对本次变更检查应用源码，链接路径已在上方逐段拒绝。基线仍由 Git 对象单独验证。
+      if (change.path.startsWith('MyApplication/')) {
+        assertPublicAccountFile(change.path.slice('MyApplication/'.length), () => fs.readFileSync(file));
+      }
       if (/\.(?:mjs|cjs|js)$/.test(file)) {
         const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', maxBuffer: 1024 * 1024 });
         if (result.error) throw result.error;

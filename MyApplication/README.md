@@ -1,6 +1,6 @@
 # AMCL Launcher · 登录整改源码
 
-本分支尚未发布安装包。查看[已实现的账号与游戏许可核验](../docs/account-review.zh-CN.md)或 [English review guide](../docs/account-review.md)。原版快照清单仍对应 1.0.8。
+本分支尚未发布安装包。查看[已实现的账号与游戏许可核验](../docs/account-review.zh-CN.md)或 [English review guide](../docs/account-review.md)。当前清单记录仅限微软登录的公开审查源码，沿用旧版本的包元数据。已发布的 [1.0.8 原始快照](https://github.com/LZZLHY/amcl/tree/df8baa43e3ee63130afc1dac6f6fa31e0ab0865f/MyApplication) 保持不变。
 
 本目录是面向 HarmonyOS NEXT 的 AMCL 应用工程。公开仓库根目录同时承载应用更新清单与版本记录；在 DevEco Studio 中导入工程时，请选择本目录。
 
