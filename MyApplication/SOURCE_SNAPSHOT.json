@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sourceCommit": "4ce9195900865a0e804b57dc8976690380558a22",
+  "sourceCommit": "4102596de559fda10916db7b06aadaaa175ed2a8",
   "sourceBranch": "release/r109-public-source",
   "sourceDirty": false,
   "note": "Manually exported release source from immutable Git objects. Public-owned documentation and tooling are maintained separately. No continuous source synchronization.",
@@ -825,7 +825,7 @@
     },
     {
       "path": "DEPENDENCY_INPUTS.json",
-      "sha256": "b61a60dbd34be9369a3025bd7b3ea019c9af6b09f1701979838c42b926fed589",
+      "sha256": "d19f97cf3ad7c606ce3b142112d6b154ec4d4a74c911108814df81b361e58a6b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "derived"
@@ -18528,7 +18528,7 @@
     },
     {
       "path": "scripts/check-mg-build-contract.mjs",
-      "sha256": "5934f127ecb7af79a7e401f6e9c2728cc5bac510567d5048dfea89917c610e31",
+      "sha256": "1d018fd1e4efab85281e64602938e2843c9ce214758f57aafebf1851bc063e65",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20971,7 +20971,7 @@
     },
     {
       "path": "scripts/test-check-mg-build-contract.mjs",
-      "sha256": "b1b4fb836ebb9753566c86fdb598518a395a5c20203b25977d73befb8e1a8313",
+      "sha256": "f07847ceb854ed88e94f2fafcc63980ce0324159be05602393e0af7133aa82c4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"

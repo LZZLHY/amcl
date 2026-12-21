@@ -4,7 +4,9 @@
 
 // 临时夹具及其清理边界统一使用外部宿主测试区，不修改系统 TEMP，也不回退到源码目录。
 import { workspaceTempRoot } from './lib/workspace-paths.mjs';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { PRODUCT_ROOT } from './product-contract.mjs';
 import {
   mkdirSync,
   rmSync,
@@ -17,6 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { isDesktopImplementationInputPath } from './check-desktop-build-contract.mjs';
 import {
   classifyMobileGluesCompileRows,
+  mobileGluesCoreSourceAudit,
   ContractError,
   effectiveCompileFlagIssues,
   extractFinalLinkFlags,
@@ -523,9 +526,39 @@ try {
   ]);
   if (classified.core.length !== 2 || classified.hostHelper.length !== 1 ||
       classified.core.includes(classified.hostHelper[0])) {
-    throw new Error('private host cJSON row must not inflate or weaken the 38-row MG core contract');
+    throw new Error('private host cJSON row must not inflate or weaken the MG core source contract');
   }
   console.log('[test-check-mg-build-contract] PASS: private host helper is distinct from MG core rows');
+
+  // 真实清单同时覆盖开发和发行产品。主动构造漏项、等量替换、异仓同名和不允许的源文件。
+  const sources = readFileSync(join(PRODUCT_ROOT, 'prebuilt/mobileglues/cmake-snapshot.txt'), 'utf8')
+    .split(/\r?\n/).filter(Boolean);
+  const unit = file => ({ file: join(PRODUCT_ROOT, 'prebuilt/mobileglues/mg_src/MobileGlues-cpp', file),
+    output: 'mobileglues/CMakeFiles/mobileglues_core.dir/' + file + '.o' });
+  const all = sources.filter(file => file !== 'init.cpp');
+  const bench = 'bench/multidraw_bench.cpp';
+  const defaults = 'gl/glsl/uniform_defaults.cpp';
+  assert.ok(all.includes(bench) && all.includes(defaults) && all.includes('platform/driver_profile.cpp'));
+  const production = all.filter(file => file !== bench);
+  for (const product of ['default', 'sideload', 'store', 'desktop']) {
+    const files = product === 'default' ? all : production;
+    const rows = files.map(unit);
+    const audit = input => mobileGluesCoreSourceAudit(PRODUCT_ROOT, product,
+      classifyMobileGluesCompileRows(input).core);
+    assert.deepEqual(audit([...rows].reverse()), { expectedCount: files.length, issues: [] });
+    const rest = files.filter(file => file !== defaults).map(unit);
+    assert.ok(audit(rest).issues.includes('MobileGlues core: missing source ' + defaults));
+    const duplicated = audit([...rest, rest[0]]);
+    assert.ok(duplicated.issues.includes('MobileGlues core: missing source ' + defaults));
+    assert.ok(duplicated.issues.some(issue => issue.includes('duplicate source')));
+    for (const bad of [unit('init.cpp'), unit('unreviewed.cpp'),
+      { ...unit(defaults), file: join(fixtureRoot, 'prebuilt/mobileglues/mg_src/MobileGlues-cpp', defaults) }]) {
+      assert.ok(audit([...rest, bad]).issues.some(issue => issue.includes('unexpected source')));
+    }
+    const wrongProduct = product === 'default' ? production : all;
+    assert.ok(audit(wrongProduct.map(unit)).issues.some(issue => issue.endsWith(bench)));
+  }
+  console.log('[test-check-mg-build-contract] PASS: exact per-product core sources and duplicate/substitution controls');
 
   const versionScript = join(fixtureRoot, 'entry/src/main/cpp/glfw/glfw_mg.version');
   const finalSo = join(fixtureRoot, 'entry/build/default/intermediates/cmake/default/obj/arm64-v8a/libglfw.so');

@@ -955,12 +955,9 @@ function assertRows(rows, label, expectedCount, flags, issues) {
 export function classifyMobileGluesCompileRows(compileRows) {
   const posix = value => String(value).replaceAll('\\', '/');
   const mgMarker = '/prebuilt/mobileglues/mg_src/MobileGlues-cpp/';
-  const core = compileRows.filter(row => {
-    const file = `/${posix(row.file)}`;
-    const output = `/${posix(row.output ?? '')}`;
-    return file.includes(mgMarker) && !file.includes('/3rdparty/') &&
-      output.includes('/mobileglues/CMakeFiles/mobileglues_core.dir/');
-  });
+  // 先以目标收齐全部核心编译行，再核源码归属，防止额外文件被路径预筛掉。
+  const core = compileRows.filter(row =>
+    ('/' + posix(row.output ?? '')).includes('/mobileglues/CMakeFiles/mobileglues_core.dir/'));
   const hostHelper = compileRows.filter(row => {
     const file = `/${posix(row.file)}`;
     const output = `/${posix(row.output ?? '')}`;
@@ -968,6 +965,30 @@ export function classifyMobileGluesCompileRows(compileRows) {
       output.includes('/CMakeFiles/amcl_mg_config_json.dir/');
   });
   return { core, hostHelper };
+}
+
+// 以已审源码快照核对实际编译单元。独立初始化入口不进嵌入库，基准测试只随开发诊断一起编译。
+// 单查总数无法发现同数量的替换，也无法区分同名源文件所在的不同工作树。
+export function mobileGluesCoreSourceAudit(root, product, rows) {
+  const base = resolve(root, 'prebuilt/mobileglues');
+  const sources = resolve(base, 'mg_src/MobileGlues-cpp');
+  const developer = productDefinition(product).developerDiagnostics;
+  const snapshot = readFileSync(join(base, 'cmake-snapshot.txt'), 'utf8').split(/\r?\n/).filter(Boolean);
+  const expected = new Set(snapshot.filter(file => file !== 'init.cpp' &&
+    (developer || file !== 'bench/multidraw_bench.cpp')));
+  const issues = [];
+  if (new Set(snapshot).size !== snapshot.length) issues.push('MobileGlues core: duplicate reviewed source');
+  const compiled = new Set();
+  for (const row of rows) {
+    const file = relativePosix(sources, resolve(row.directory ?? root, row.file));
+    if (!expected.has(file)) issues.push('MobileGlues core: unexpected source ' + file);
+    if (compiled.has(file)) issues.push('MobileGlues core: duplicate source ' + file);
+    compiled.add(file);
+  }
+  for (const file of expected) {
+    if (!compiled.has(file)) issues.push('MobileGlues core: missing source ' + file);
+  }
+  return { expectedCount: expected.size, issues };
 }
 
 export function extractFinalLinkFlags(ninja, outputPath) {
@@ -1336,7 +1357,9 @@ function auditCompileAndAbi(context, issues) {
   const mgMarker = '/prebuilt/mobileglues/mg_src/MobileGlues-cpp/';
   const classifiedMgRows = classifyMobileGluesCompileRows(context.compileRows);
   const mgRows = classifiedMgRows.core;
-  assertRows(mgRows, 'MobileGlues core', developer ? 38 : 37, CORE_FLAGS, issues);
+  const audited = mobileGluesCoreSourceAudit(context.paths.root, context.paths.product, mgRows);
+  issues.push(...audited.issues);
+  assertRows(mgRows, 'MobileGlues core', audited.expectedCount, CORE_FLAGS, issues);
   const hostHelperRows = classifiedMgRows.hostHelper;
   assertRows(hostHelperRows, 'libentry private MG config helper', 1, HOST_HELPER_FLAGS, issues);
   if (mgRows.some(row => /[/\\]init\.cpp$/.test(row.file))) {
@@ -1348,6 +1371,8 @@ function auditCompileAndAbi(context, issues) {
     'gl/enable.cpp',
     'gl/restart.cpp',
     'gl/transfer.cpp',
+    'gl/glsl/uniform_defaults.cpp',
+    'platform/driver_profile.cpp',
   ]) {
     if (!mgRows.some(row => posix(row.file).endsWith(`/MobileGlues-cpp/${source}`))) {
       issues.push(`MobileGlues 2.0 source missing from compile database: ${source}`);
