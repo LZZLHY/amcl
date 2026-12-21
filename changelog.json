@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-21T08:17:52Z",
+  "generatedAt": "2026-12-21T13:10:26Z",
   "categories": [
     "highlight",
     "added",
@@ -195,6 +195,11 @@
             "type": "fixed",
             "text": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 #9",
             "markdown": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 [#9](https://github.com/LZZLHY/amcl/issues/9)"
+          },
+          {
+            "type": "notice",
+            "text": "如应用内更新失败，请改用手动侧载。 请沿用原签名覆盖安装，不要先卸载 AMCL。",
+            "markdown": "**如应用内更新失败，请改用[手动侧载](https://amcl.lovedhy.cn/docs/install-hokit)。** 请沿用原签名覆盖安装，不要先卸载 AMCL。"
           }
         ]
       },
@@ -368,6 +373,11 @@
             "type": "fixed",
             "text": "Corrected download source checks, update prompts and notification preferences. Improved recovery after audio interruptions. #9",
             "markdown": "Corrected download source checks, update prompts and notification preferences. Improved recovery after audio interruptions. [#9](https://github.com/LZZLHY/amcl/issues/9)"
+          },
+          {
+            "type": "notice",
+            "text": "If the in-app update fails, sideload the update. Use the same signing identity as before and install over the existing app. Do not uninstall AMCL first.",
+            "markdown": "**If the in-app update fails, [sideload the update](https://amcl.lovedhy.cn/docs/install-hokit-en).** Use the same signing identity as before and install over the existing app. Do not uninstall AMCL first."
           }
         ]
       }
