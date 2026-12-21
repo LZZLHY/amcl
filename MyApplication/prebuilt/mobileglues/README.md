@@ -1,8 +1,8 @@
 # MobileGlues：锁定 fork 与 AMCL 集成
 
-上游为 MobileGL-Dev/MobileGlues，AMCL 使用 LZZLHY/MobileGlues 的 amcl/2.0-ohos 分支。当前精确身份由 [deps.lock](../../deps.lock) 的 [mobileglues] 节与外层仓库 gitlink 共同记录，源码位于 mg_src/。
+上游为 MobileGL-Dev/MobileGlues，AMCL 使用 LZZLHY/MobileGlues 的 amcl/2.0.1-ohos 分支。当前精确身份由 [deps.lock](../../deps.lock) 的 [mobileglues] 节与外层仓库 gitlink 共同记录，源码位于 mg_src/。
 
-锁文件同时记录官方源码基线、Android plugin 实际使用的 renderer 提交及其 tree。2.0 发布仓标签和源码提交不是同一种身份，不能用同名标签字符串代替锁定内容。
+锁文件同时记录官方源码基线、Android plugin 实际使用的 renderer 提交及其 tree。2.0.1 发布仓标签和源码提交不是同一种身份，不能用同名标签字符串代替锁定内容。
 
 ## 首次准备
 

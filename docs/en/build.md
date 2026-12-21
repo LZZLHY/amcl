@@ -210,7 +210,7 @@ Verify the snapshot before building. Build scripts can update JARs in `rawfile`,
 
 A standard HAP build uses the third-party native inputs included in the snapshot. To rebuild one independently, locate its source, version, patches, and build recipe in the component credits. [Third-party component credits](credits.md)
 
-- **SDL3.** See `scripts/build-sdl3-ohos.ps1` and `prebuilt/sdl3/patches/series`.
+- **SDL3.** See `scripts/build-sdl3-ohos.ps1`, `prebuilt/sdl3/upstream/series` and `prebuilt/sdl3/upstream/series-controller`.
 - **LWJGL, curl, gl4es, Mesa/Zink, and the JDK.** See the relevant recipe in `docker/` and the matching notes under `prebuilt/`.
 - **MobileGL.** Use the optional Windows native build below for independent work. A normal HAP build uses the bundled `dist` from section 6.
 - **MobileGlues and OpenAL.** These are compiled as part of the native HAP build. The dependency preparation step retrieves their source code.

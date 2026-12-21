@@ -214,7 +214,7 @@ Get-ChildItem entry/build/default/outputs -Recurse -Filter *.hap
 
 普通 HAP 构建保留已纳入快照的第三方 Native 输入。若需要独立重编这些输入，请按 [CREDITS.md](CREDITS.md) 定位每个组件的源码、版本、补丁和配方：
 
-- SDL3：scripts/build-sdl3-ohos.ps1 与 prebuilt/sdl3/patches/series。
+- SDL3：scripts/build-sdl3-ohos.ps1 与 prebuilt/sdl3/upstream/series、prebuilt/sdl3/upstream/series-controller。
 - LWJGL、curl、gl4es、Mesa/Zink 和 JDK：docker/ 下各自配方与 prebuilt/ 对应说明。
 - MobileGL：本节下面的可选独立 Windows Native 构建；普通 HAP 沿用第 6 节的随仓 dist。
 - MobileGlues 和 OpenAL：在 HAP 的 Native 编译图中构建，源码由准备步骤取得。

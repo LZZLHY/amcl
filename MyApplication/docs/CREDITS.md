@@ -11,7 +11,7 @@
 | MobileGlues | [prebuilt/mobileglues/](../prebuilt/mobileglues/) | LZZLHY/MobileGlues fork 子模块、deps.lock [mobileglues]；AMCL 改动保存在锁定 fork 提交中 |
 | MobileGL | [prebuilt/mobilegl/](../prebuilt/mobilegl/) | LZZLHY/MobileGL fork 子模块、deps.lock [mobilegl]；随仓 dist 含锁定的两份库和 build-provenance.json，普通 HAP 使用这些输入；源码重编边界见构建说明 |
 | OpenAL Soft 与 OHAudio 适配 | [prebuilt/openal-soft/](../prebuilt/openal-soft/)、[entry/src/main/cpp/openal/](../entry/src/main/cpp/openal/) | 上游 OpenAL Soft、OHAudio 源码、补丁和 CMake 接入 |
-| SDL3 | [prebuilt/sdl3/](../prebuilt/sdl3/) | deps.lock [sdl3-native]、patches/series 和 [scripts/build-sdl3-ohos.ps1](../scripts/build-sdl3-ohos.ps1) |
+| SDL3 | [prebuilt/sdl3/](../prebuilt/sdl3/) | deps.lock 的 sdl3-native 与 sdl3-controller、两份 [上游配方](../prebuilt/sdl3/upstream/) 和 [scripts/build-sdl3-ohos.ps1](../scripts/build-sdl3-ohos.ps1) |
 | curl 与 OpenSSL | [prebuilt/curl/](../prebuilt/curl/)、[docker/build_curl_ohos.sh](../docker/build_curl_ohos.sh) | Native 下载/TLS 依赖，具体版本与编译参数见配方 |
 | OpenJDK 8/17/21/25 | [prebuilt/jdk/](../prebuilt/jdk/)、[docker/](../docker/) | 各版本补丁、shim、构建脚本；完整运行时包通过应用配置的资源仓库分发 |
 | gl4es 与 Mesa/Zink 配方 | [prebuilt/gl4es/](../prebuilt/gl4es/)、[prebuilt/mesa-zink/](../prebuilt/mesa-zink/) | 对应补丁和 Docker 配方；保留配方不表示所有产物仍会打入现役 HAP |

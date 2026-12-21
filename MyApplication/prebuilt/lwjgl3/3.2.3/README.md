@@ -1,6 +1,6 @@
 # LWJGL 3.2.3 兼容槽
 
-本槽与现代 LWJGL 3.4.2、LWJGL 2 共存，设备部署目录为 lwjgl-ohos-322。启动器按游戏声明的 LWJGL 依赖选择槽位，不仅依赖固定 Minecraft 版本区间。精确 JAR/Native 清单见 [legacy-slots.manifest.json](../legacy-slots.manifest.json) 与 [deps.lock](../../../deps.lock)。
+本槽与现代 LWJGL 3.4.3、LWJGL 2 共存，设备部署目录为 lwjgl-ohos-322。启动器按游戏声明的 LWJGL 依赖选择槽位，不仅依赖固定 Minecraft 版本区间。精确 JAR/Native 清单见 [legacy-slots.manifest.json](../legacy-slots.manifest.json) 与 [deps.lock](../../../deps.lock)。
 
 Java 输入位于 [jars/](jars/)，Hvigor 同步到 rawfile/lwjgl-3.2.3/。核心库通过 org.lwjgl.libname 选择 liblwjgl_v322.so；opengl/stb/tinyfd 对应库名带 _v322 后缀，避免与现代槽冲突。GLFW 共用 libglfw.so 的窗口/输入 facade；实际图形 provider 由统一 GraphicsPlan 决定。
 

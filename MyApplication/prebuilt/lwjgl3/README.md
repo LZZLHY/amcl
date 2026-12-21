@@ -1,6 +1,6 @@
 # LWJGL 3：现代槽与旧版兼容槽
 
-当前现代槽为 3.4.2，设备部署目录为 lwjgl-ohos；3.2.3 和 LWJGL 2 使用独立槽。精确版本和输入以 [deps.lock](../../deps.lock)、[modern-slot.manifest.json](modern-slot.manifest.json) 和 [legacy-slots.manifest.json](legacy-slots.manifest.json) 为准。
+当前现代槽为 3.4.3，设备部署目录为 lwjgl-ohos；3.2.3 和 LWJGL 2 使用独立槽。精确版本和输入以 [deps.lock](../../deps.lock)、[modern-slot.manifest.json](modern-slot.manifest.json) 和 [legacy-slots.manifest.json](legacy-slots.manifest.json) 为准。
 
 ## 首次准备
 
