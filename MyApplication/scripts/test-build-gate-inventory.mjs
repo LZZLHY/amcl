@@ -45,6 +45,12 @@ function registeredGroups(text) {
   return groups;
 }
 
+// 旧快照保留当时的表达式。正式构建已经允许只找到一条 Hvigor 路径，必须先固定为数组，
+// 否则 PowerShell 会把单个路径当成字符串并只取首字符。其余动态绑定仍逐条核对原文。
+const oldHvigorBinding = '$Hvigorw = [System.IO.Path]::GetFullPath($HvigorCandidates[0])';
+const fullHvigorBinding = '$Hvigorw = [System.IO.Path]::GetFullPath(@($HvigorCandidates)[0])';
+const fullHvigorSites = new Set(['build-hap.ps1:call-017', 'build-hap.ps1:call-130', 'build-hap.ps1:call-134']);
+
 /** 检查完整性；返回所有问题供正向断言和定向撤回样本共同使用。 */
 function inventoryIssues({ currentCatalog = catalog, currentSources = sources } = {}) {
   const issues = [...gateCatalogIssues(currentCatalog)];
@@ -90,7 +96,8 @@ function inventoryIssues({ currentCatalog = catalog, currentSources = sources } 
       if (!actual.includes(required)) issues.push(`条件或foreach成员缺失：${row.id} ${required}`);
     }
     for (const binding of [...row.argumentBindings, ...(row.selectorWitness ? [row.selectorWitness] : [])]) {
-      if (!actual.includes(normalizePowerShellWitness(binding))) issues.push(`动态参数绑定缺失：${row.id}`);
+      const requiredBinding = fullHvigorSites.has(row.id) && binding === oldHvigorBinding ? fullHvigorBinding : binding;
+      if (!actual.includes(normalizePowerShellWitness(requiredBinding))) issues.push(`动态参数绑定缺失：${row.id}`);
     }
   }
   for (const guard of baseline.inlineGuardWitnesses) {
@@ -173,6 +180,31 @@ test('实际入口与catalog保留完整基线；只导出清单而不执行gate
   assert.equal(inventory.length, catalog.gates.length);
   inventory[0].id = 'local-mutation';
   assert.notEqual(exportGateInventory({ catalog })[0].id, 'local-mutation');
+});
+
+test('完整构建必须保留单路径和多路径兼容的 Hvigor 选择', () => {
+  for (const removed of [oldHvigorBinding, '# ' + fullHvigorBinding, '']) {
+    const file = 'build-hap.ps1';
+    const changed = sources[file].replace(fullHvigorBinding, removed);
+    assert.notEqual(changed, sources[file]);
+    const issues = inventoryIssues({ currentSources: { ...sources, [file]: changed } });
+    for (const site of fullHvigorSites) assert(issues.some(issue => issue.includes(site)), site);
+  }
+});
+
+test('下载库核验必须读取 quick 和 full 各自选定的实际 HAP', () => {
+  const gate = catalog.gates.find(item => item.script === 'scripts/check-curl-delivery.py');
+  assert.deepEqual([gate.tool, gate.kind, gate.quick, gate.cachePolicy], ['python', 'artifact', 'always', 'never']);
+  assert(gate.surfaces.includes('build-hap.ps1'));
+  const src = sources['build-hap.ps1'];
+  const boundary = src.indexOf('$ProductHvigorCandidates =');
+  assert(boundary > 0);
+  const call = 'Invoke-AmclPython "$ProjectRoot\\scripts\\check-curl-delivery.py" --hap $Hap';
+  for (const part of [src.slice(0, boundary), src.slice(boundary)]) {
+    const expected = normalizePowerShellWitness(call);
+    assert(normalizePowerShellWitness(part).includes(expected));
+    assert(!normalizePowerShellWitness(part.replace(call, '# ' + call)).includes(expected));
+  }
 });
 
 test('删除foreach的真实成员会被拒绝', () => {

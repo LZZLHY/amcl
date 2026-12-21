@@ -34,6 +34,19 @@
       ]
     },
     {
+      "id": "check-curl-delivery",
+      "script": "scripts/check-curl-delivery.py",
+      "tool": "python",
+      "kind": "artifact",
+      "domain": "download",
+      "quick": "always",
+      "cachePolicy": "never",
+      "dependsOn": [],
+      "surfaces": [
+        "build-hap.ps1"
+      ]
+    },
+    {
       "id": "check-hap-native-providers",
       "script": "scripts/check-hap-native-providers.mjs",
       "tool": "node",

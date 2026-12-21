@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sourceCommit": "f701436f86b39f5c97c9da2a2c44fd121dd877ee",
+  "sourceCommit": "f5a7372fb2e7562aa3b78b90740230c4b374e930",
   "sourceBranch": "release/r109-public-source",
   "sourceDirty": false,
   "note": "Manually exported release source from immutable Git objects. Public-owned documentation and tooling are maintained separately. No continuous source synchronization.",
@@ -741,7 +741,7 @@
     },
     {
       "path": "config/build-gates.json",
-      "sha256": "a5b4d48ea3005fe2b530d36f18ed9f9e946fa3c24bb045b1d892648410ee5c3f",
+      "sha256": "96a311011736f3c861f62c33c4b63510d56a342e84739dad47fe2ff298673145",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -825,7 +825,7 @@
     },
     {
       "path": "DEPENDENCY_INPUTS.json",
-      "sha256": "bdb34a73451572f2a1c0a2297cba3919f33640a86368471bb6930e84ff697a0e",
+      "sha256": "98f27c17723f7e59d397f9f3fb8bac256ed01d0b486b3a42e403b6b98b9c94f0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "derived"
@@ -20677,7 +20677,7 @@
     },
     {
       "path": "scripts/test-build-gate-inventory.mjs",
-      "sha256": "ac36a5f9572e4581487740f50dc7c6a63d30f0c609e2acddedaa29706d29031c",
+      "sha256": "9029347362fa0b11fb825b273a72ab47bb09b039136798987bfa4fbff3e4cc20",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
