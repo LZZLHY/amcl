@@ -29,13 +29,18 @@ function branches(text) {
     if($main.Count -ne 1){throw 'one top-level try required'}
     $split=@($main[0].Body.Statements | Where-Object {$_ -is [System.Management.Automation.Language.IfStatementAst]})
     if($split.Count -ne 1 -or $split[0].Clauses.Count -ne 1 -or !$split[0].ElseClause){throw 'one direct if/else required'}
-    @{condition=$split[0].Clauses[0].Item1.Extent.Text;quick=$split[0].Clauses[0].Item2.Extent.Text;full=$split[0].ElseClause.Extent.Text}|ConvertTo-Json -Compress
+    $quickBody=$split[0].Clauses[0].Item2
+    $python=@($quickBody.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst] -and
+      $n.GetCommandName() -eq 'Invoke-AmclPython'},$true) | ForEach-Object { $_.Extent.Text })
+    @{python=$python;condition=$split[0].Clauses[0].Item1.Extent.Text;quick=$split[0].Clauses[0].Item2.Extent.Text;full=$split[0].ElseClause.Extent.Text}|ConvertTo-Json -Compress
   `], {input:text, encoding:'utf8', timeout:10000});
   if (result.error || result.status !== 0) throw new Error(result.stderr || result.error?.message);
   return JSON.parse(result.stdout.replace(/^\uFEFF/, ''));
 }
 
 /** full 的关键实际调用必须位于分支正文，且没有被隐藏在额外函数或整体条件里。 */
+// quick 中仅允许对当前 HAP 执行一次下载库验收。以语法树识别实际调用，注释不算。
+const curlCheck = 'Invoke-AmclPython "$ProjectRoot\\scripts\\check-curl-delivery.py" --hap $Hap';
 function check(text) {
   const b = branches(text);
   assert.equal(b.condition, "$ValidationProfile -eq 'quick'");
@@ -47,10 +52,18 @@ function check(text) {
     assert.ok(!b.quick.includes(name), 'quick unexpectedly runs '+name);
   }
   assert.doesNotMatch(b.full, /function\s+[\w-]+\s*\{/i, 'full gates cannot be hidden in an uncalled function');
-  assert.doesNotMatch(b.quick, /snapshot|last-full|Invoke-AmclPython|test-[\w-]+\.mjs/);
+  assert.deepEqual(b.python, [curlCheck]);
+  assert.doesNotMatch(b.quick.replace(curlCheck, ''), /snapshot|last-full|Invoke-AmclPython|test-[\w-]+\.mjs/i);
 }
 
 test('真实 quick/full 分派保留完整门禁可达性，quick 不运行回归、单测或 TU', () => check(source));
+test('quick 拒绝下载库检查缺失、错包、重复执行或附加 Python 回归', () => {
+  for (const substitute of ['# ' + curlCheck, curlCheck.replace('--hap $Hap', '--hap $Other'),
+    curlCheck + '\n    ' + curlCheck, curlCheck + '\n    Invoke-AmclPython "extra.py"']) {
+    assert.throws(() => check(source.replace(curlCheck, substitute)), assert.AssertionError);
+  }
+});
+
 test('把完整门禁误放进 quick-only 分支必须失败', () => {
   assert.throws(() => check(source.replace("if ($ValidationProfile -eq 'quick') {\n    # 普通", "if ($ValidationProfile -eq 'full') {\n    # 普通")));
 });

@@ -72,6 +72,7 @@ function blankFixture({
     hostCmakeText: '',
     sdlSeriesText: '',
     sdlPatchText: '',
+    sdlWindowText: '',
     sdlGateFFinalPatchText: '',
   };
 }
@@ -230,6 +231,30 @@ function fullFixture({
     }
   `;
   f.sdlGateFFinalPatchText = f.sdlPatchText;
+  // 触摸投影属独立主窗口源码，未来 typed 合同仍只来自显式的最终补丁。
+  f.sdlWindowText = `
+    #define AMCL_EVENT_MENU_POINTER 1008
+    #define AMCL_MENU_POINTER_DOWN 1
+    void OPENHARMONY_PumpHostEvents() {
+      switch (type) {
+        case AMCL_EVENT_CARRIED_MOTION:
+        case AMCL_EVENT_CURSOR_POSITION:
+          if (type == AMCL_EVENT_CURSOR_POSITION) SDL_SendMouseMotion();
+          else OPENHARMONY_SendCarriedMotion();
+          break;
+        case AMCL_EVENT_MOUSE_BUTTON:
+          OPENHARMONY_SendButtonFromPlane(1, 0, 0, window, button, down);
+          break;
+      }
+    }
+    void OPENHARMONY_SendCarriedMotion() { SDL_SendMouseMotionWithReceipt(); }
+    void OPENHARMONY_SendButtonFromPlane() {
+      apply(AMCL_CONTROL_LEGACY, AMCL_CONTROL_BUTTON);
+      OPENHARMONY_DeliverControl();
+    }
+    void OPENHARMONY_DeliverControl() { OPENHARMONY_DeliverControlScoped(); }
+    void OPENHARMONY_DeliverControlScoped() { SDL_SendMouseButtonWithReceipt(); }
+  `;
   return f;
 }
 
@@ -406,6 +431,37 @@ function prerequisite(report, id) {
     prerequisite(report, 'touch-menu-pointer-contract')?.ok === true &&
       prerequisite(report, 'touch-menu-pointer-contract')?.mode === 'preserved-legacy',
     JSON.stringify(prerequisite(report, 'touch-menu-pointer-contract')));
+}
+
+// 既有补丁、注释和清理路径都不能冒充主窗口的有效输入。
+{
+  const actual = readGateFSources();
+  for (const [name, pattern] of [
+    ['menu event number', /#define\s+AMCL_EVENT_MENU_POINTER\s+1008\b/],
+    ['down phase', /#define\s+AMCL_MENU_POINTER_DOWN\s+1\b/],
+    ['absolute cursor', /SDL_SendMouseMotion\(0, input_window,/g],
+    ['carried cursor', /SDL_SendMouseMotionWithReceipt\(0, window,/],
+    ['legacy button routing', /OPENHARMONY_SendButtonFromPlane\(1,/],
+    ['button delivery', /SDL_SendMouseButtonWithReceipt\(time,/],
+  ]) {
+    const changed = mutate(actual, 'sdlWindowText', pattern, '/* $& */');
+    const report = analyzeGateFReadiness({ ...changed, sdlPatchText: actual.sdlWindowText });
+    check('real SDL window requires ' + name + ' regardless of patch history',
+      report.ok && report.state === 'DORMANT' && !report.activationRequested &&
+      prerequisite(report, 'touch-menu-pointer-contract')?.mode === 'missing');
+  }
+  const fixture = fullFixture();
+  const broken = analyzeGateFReadiness({ ...fixture, sdlWindowText: '', sdlPatchText: fixture.sdlWindowText });
+  check('patch text cannot replace missing mapped window source on activation',
+    !broken.ok && broken.state === 'BLOCKED' && !prerequisite(broken, 'touch-menu-pointer-contract')?.ok);
+  const decoy = mutate(fixture, 'sdlWindowText', 'SDL_SendMouseButtonWithReceipt();',
+    'const char *old = "SDL_SendMouseButtonWithReceipt();"; SDL_SendMouseButton();');
+  check('legacy cleanup and dead string cannot supply the window button receipt',
+    !prerequisite(analyzeGateFReadiness(decoy), 'touch-menu-pointer-contract')?.ok);
+  const noFinal = analyzeGateFReadiness({ ...fixture, sdlWindowText: fixture.sdlWindowText + fixture.sdlGateFFinalPatchText,
+    sdlGateFFinalPatchText: '' });
+  check('mapped window cannot promote a typed consumer outside the final patch',
+    noFinal.state === 'BLOCKED' && !prerequisite(noFinal, 'three-backend-pointer-transaction')?.ok);
 }
 
 // 2. 安全态不要求未来实现已经存在；否则门禁会把“保持 bit14 OFF”错误地变成构建阻塞。

@@ -22,8 +22,8 @@
 //      等价 transaction 完整替换。物理 bit14 不能顺手删除触摸点击协议。
 //
 // 为什么不用一句 `AMCL_GATE_F_READY=1`：那只能证明有人写了一个 1。下面每组都跨生产者、
-// 适配器、消费端与测试查实际符号；注释/字符串字面量会先被剥掉。SDL 的既有合同按
-// series 顺序抵消后续删除行；新 Gate F 消费代码只接受 series 最后一个具名
+// 适配器、消费端与测试查实际符号；注释/字符串字面量会先被剥掉。SDL 的现行触摸合同读取
+// 配方实际装配的窗口实现；新 Gate F 消费代码只接受 series 最后一个具名
 // gate-f-pointer-transaction patch 的新增行，避免墓碑或后续删除伪造就绪。
 
 import {
@@ -31,6 +31,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readWindowImplementation } from './sdl3-patchset-digest.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -79,8 +80,8 @@ function readText(root, relative, missing) {
 
 // Build two conservative source views without pretending that concatenating
 // patches is the same as applying them. `netText` removes an exact added line
-// when a later patch deletes it; it is sufficient for the already-shipping
-// legacy MENU_POINTER token contract. New Gate F SDL code is accepted only
+// when a later patch deletes it. It cannot attest to the separately copied
+// SDL window implementation. New Gate F SDL code is accepted only
 // from one explicitly named final patch, so no later patch can silently delete
 // it while an older `+token` remains visible to readiness.
 export function analyzeSdlPatchViews(seriesText, patchTexts) {
@@ -145,6 +146,15 @@ export function readGateFSources(root = ROOT) {
   }
   const sdlViews = readSdlPatchViews(root, texts.sdlSeriesText, missing);
   texts.sdlPatchText = sdlViews.netText;
+  // 窗口配方在应用 series 后按 source-headers.json 复制主实现。旧补丁中的同名符号
+  // 不能替代实际编译的文件。缺文件只使对应合同不可用，非法映射仍由配方读取器拒绝。
+  try {
+    texts.sdlWindowText = readWindowImplementation(root);
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.message !== 'Missing SDL window input implementation') throw error;
+    texts.sdlWindowText = '';
+    missing.push('prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c');
+  }
   texts.sdlGateFFinalPatchText = sdlViews.gateFFinalText;
   texts.sdlGateFFinalPatchName = sdlViews.gateFFinalName;
   return texts;
@@ -605,6 +615,25 @@ function causalTouchMenuChecks(touch, bridge, transaction) {
   ];
 }
 
+// 触摸事务在 bridge 中已归约成坐标与按钮。旧 SDL_SendMouseButton 仅在清理时
+// 释放按键，不能用它证明主窗口仍接收点击；分别追踪移动和按钮的真实发送路径。
+function sdlPreservesTouchMenu(source) {
+  const pump = extractFunctionBody(source, 'OPENHARMONY_PumpHostEvents');
+  const cursor = extractSwitchCaseBody(pump, 'AMCL_EVENT_CURSOR_POSITION');
+  const button = extractSwitchCaseBody(pump, 'AMCL_EVENT_MOUSE_BUTTON');
+  return containsAll(source, [
+    /^\s*#define\s+AMCL_EVENT_MENU_POINTER\s+1008\b/m,
+    /^\s*#define\s+AMCL_MENU_POINTER_DOWN\s+1\b/m,
+  ]) && has(pump, /case\s+AMCL_EVENT_CARRIED_MOTION\s*:/) &&
+    containsAll(cursor, [/SDL_SendMouseMotion\s*\(/, /OPENHARMONY_SendCarriedMotion\s*\(/]) &&
+    has(extractFunctionBody(source, 'OPENHARMONY_SendCarriedMotion'), /SDL_SendMouseMotionWithReceipt\s*\(/) &&
+    has(button, /OPENHARMONY_SendButtonFromPlane\s*\(\s*1\s*,/) &&
+    containsAll(extractFunctionBody(source, 'OPENHARMONY_SendButtonFromPlane'),
+      [/AMCL_CONTROL_LEGACY\b/, /AMCL_CONTROL_BUTTON\b/, /OPENHARMONY_DeliverControl\s*\(/]) &&
+    has(extractFunctionBody(source, 'OPENHARMONY_DeliverControl'), /OPENHARMONY_DeliverControlScoped\s*\(/) &&
+    has(extractFunctionBody(source, 'OPENHARMONY_DeliverControlScoped'), /SDL_SendMouseButtonWithReceipt\s*\(/);
+}
+
 function touchMenuPointerContractGroup(t) {
   const touch = stripGateFCode(t.touchText);
   const bridge = stripGateFCode(t.lwjglBridgeText);
@@ -612,7 +641,7 @@ function touchMenuPointerContractGroup(t) {
   const adapterHeader = stripGateFCode(t.adapterHeaderText);
   const backendHeader = stripGateFCode(t.backendHeaderText);
   const glfw = stripGateFCode(t.glfwText);
-  const sdl = stripGateFCode(t.sdlPatchText);
+  const sdl = stripGateFCode(t.sdlWindowText);
   const sdlGateF = stripGateFCode(t.sdlGateFFinalPatchText ?? '');
   const transaction = stripGateFCode(t.pointerTransactionText ?? '');
   const shared = has(bridge, /amclPointerAccept\s*\(/);
@@ -637,10 +666,7 @@ function touchMenuPointerContractGroup(t) {
     (shared ? has(bridge, /g_glfwPointer\.token/) && has(bridge, /g_glfwPointerPolicy/)
       : has(bridge, /g_menuPressAfterPresent/) && has(bridge, /g_menuTransactionToken/)) &&
     has(bridge, /MENU_POINTER_CANCEL/) &&
-    has(sdl, /AMCL_EVENT_MENU_POINTER/) &&
-    has(sdl, /AMCL_MENU_POINTER_DOWN/) &&
-    has(sdl, /SDL_SendMouseMotion\s*\(/) &&
-    has(sdl, /SDL_SendMouseButton\s*\(/);
+    sdlPreservesTouchMenu(sdl);
 
   const replacementEvent = 'AMCL_INPUT_EVENT_MENU_POINTER_TRANSACTION';
   const backendEvent = 'AMCL_BACKEND_INPUT_EVENT_MENU_POINTER_TRANSACTION';

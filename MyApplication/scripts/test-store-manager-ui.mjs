@@ -40,8 +40,11 @@ const method = parsed.statements.find(compiler.isClassDeclaration).members[0].ge
 const recoveryJs = compiler.transpileModule('class Page {\n' + method + '\n}\nexports.Page=Page;', {
   compilerOptions: { module: compiler.ModuleKind.CommonJS, target: compiler.ScriptTarget.ES2020 },
 }).outputText;
-for (const revokeDuringWait of [false, true]) {
-  const state = { token: 'original', waiting: revokeDuringWait, captured: 0, claims: 0, launched: 0 };
+// 完整启动身份在图形交接专项执行。此处单独改变授权和启动摘要，验证两者均不能复用旧请求。
+for (const transition of ['unchanged', 'revoke', 'differentPlayer']) {
+  const revokeDuringWait = transition === 'revoke';
+  const changedPlayer = transition === 'differentPlayer';
+  const state = { token: 'original', waiting: revokeDuringWait || changedPlayer, stamp: "original-player", captured: 0, claims: 0, launched: 0 };
   const exported = {};
   vm.runInNewContext(recoveryJs, {
     exports: exported, Date,
@@ -50,25 +53,28 @@ for (const revokeDuringWait of [false, true]) {
       assertToken(_context, token) { assert.equal(token, state.token, '旧恢复必须持有原用户token'); },
       capture() { state.captured++; return state.token; },
     },
-    GraphicsRecoveryStore: { ticket: () => ({ gameDir: '/mc/v', jdk: '17', xmx: 1024, rootActivityId: 1, activityId: 1 }),
+    GraphicsRecoveryStore: { ticket: () => ({ mcDir: '/mc', version: 'v', preferenceStamp: 'original-player', gameDir: '/mc/v', jdk: '17', xmx: 1024, rootActivityId: 1, activityId: 1 }),
       failure: () => ({ childPid: 2, profile: 'old', nextProfile: 'safe' }), claim: () => { state.claims++; return true; } },
     GraphicsHistoryStore: { outcome: () => undefined },
     testNapi: { desktopGameProcessState: () => state.waiting ? 1 : 0, desktopProcessAlive: () => state.waiting ? 1 : 0, desktopProcessId: () => 1 },
     graphicsRecoveryPermitted: () => true,
     DesktopLaunchSnapshot: { discard() {} },
     AppLogger: { warn() {}, info() {} }, TAG: 'Index', LOG_DOMAIN_LAUNCH: 1,
-    setTimeout(callback) { state.waiting = false; state.token = 'reopened'; callback(); },
+    setTimeout(callback) { state.waiting = false; if (revokeDuringWait) state.token = 'reopened'; if (changedPlayer) state.stamp = 'other-player'; callback(); },
   });
   const page = new exported.Page();
   Object.assign(page, { context: { filesDir: '/app' }, pendingRunAdmission_: 'original', pendingGraphicsRecoveryId_: 'ticket',
     graphicsRecoveryPolling_: false, mcVersion: 'v', pendingDesktopSnapshot: 'snapshot',
-    mcRoot: () => '/mc', graphicsPreferenceStamp_: () => 'stamp', safeToast_() {},
+    mcRoot: () => '/mc', graphicsLaunchStamp_(dir, jdk, memory) {
+      assert.deepEqual([dir, jdk, memory], ['/mc/v', '17', 1024]); return state.stamp;
+    }, safeToast_() {},
     async performLaunch(_retry, token) { assert.equal(token, 'original'); state.launched++; } });
   if (revokeDuringWait) await assert.rejects(page.recoverGraphics_(), /旧恢复必须持有原用户token/);
   else await page.recoverGraphics_();
+  if (changedPlayer) assert.equal(page.pendingGraphicsRecoveryId_, '', '切换玩家后必须退回手动启动');
   assert.equal(state.captured, 0, '恢复不得重新capture');
-  assert.equal(state.launched, revokeDuringWait ? 0 : 1);
-  assert.equal(state.claims, revokeDuringWait ? 0 : 1);
+  assert.equal(state.launched, transition === 'unchanged' ? 1 : 0);
+  assert.equal(state.claims, transition === 'unchanged' ? 1 : 0);
   assert.equal(page.graphicsRecoveryPolling_, false);
 }
 console.log('PASS store graphics recovery: original admission survives only without revoke/reopen');

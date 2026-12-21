@@ -357,6 +357,31 @@ traceUnverifiedCursorPosition
 updateTextInputEditing
 updateTextInputSelection
 
+# --- 首页场景（shore_bridge.cpp）窗口与角色纹理接口 ---
+shoreOpen
+shoreUpdate
+shoreSkin
+shoreStatus
+shoreClose
+
+# --- 下载计划、校验、分段进度和失败分页共用的跨语言字段 ---
+downloadFailurePage
+downloadHashLibrary
+downloadPublishLibrary
+downloadQueryStatus
+objectBatch
+root
+rows
+bases
+count
+ordered
+requireJar
+cachedBytes
+receivedBytes
+verifiedBytes
+verifiedFiles
+failedCount
+
 # --- download/download_napi.cpp （下载引擎全部 API）---
 # ⚠️  这一组是 CA bundle 注入的必要前提：downloadSetCaBundle 缺失会导致
 #    HTTPS 握手全部失败，诊断页显示"应用安全证书 CA 红色"。
