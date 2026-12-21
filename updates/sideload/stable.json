@@ -226,7 +226,17 @@
             "ready": true,
             "firstVerifiedAt": 1795717249455,
             "lastVerifiedAt": 1795717249455,
-            "lastCheckedAt": 1795717249455,
+            "lastCheckedAt": 1797849700265,
+            "health": "unreachable"
+          },
+          {
+            "provider": "fyhub",
+            "projectId": "amcl",
+            "assetId": "amcl:459761627:797136960",
+            "ready": true,
+            "firstVerifiedAt": 1797664189460,
+            "lastVerifiedAt": 1797849700265,
+            "lastCheckedAt": 1797849700265,
             "health": "available"
           }
         ],

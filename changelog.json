@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-11-26T17:40:26Z",
+  "generatedAt": "2026-12-21T08:17:52Z",
   "categories": [
     "highlight",
     "added",
@@ -10,12 +10,368 @@
     "notice"
   ],
   "latest": {
-    "versionName": "1.0.8",
-    "versionCode": 1001122,
-    "tag": "v1.0.8",
-    "date": "2026-11-27"
+    "versionName": "1.0.9",
+    "versionCode": 1001272,
+    "tag": "v1.0.9",
+    "date": "2026-12-21"
   },
   "releases": [
+    {
+      "versionName": "1.0.9",
+      "versionCode": 1001272,
+      "tag": "v1.0.9",
+      "date": "2026-12-21",
+      "prerelease": false,
+      "url": "https://github.com/LZZLHY/amcl/releases/tag/v1.0.9",
+      "title": "互动式 3D 首页、下载提速与操控优化",
+      "titleEn": "Interactive 3D home screen, faster downloads and improved controls",
+      "zh": {
+        "entries": [
+          {
+            "type": "highlight",
+            "text": "互动式 3D 首页 新增「花岸垂钓」和「湖上小舟」，支持角色皮肤同步和全屏观景。",
+            "markdown": "**互动式 3D 首页**　新增「花岸垂钓」和「湖上小舟」，支持角色皮肤同步和全屏观景。"
+          },
+          {
+            "type": "highlight",
+            "text": "提升下载速度和稳定性 游戏与整合包可并行下载，支持自动换源和断点续传。",
+            "markdown": "**提升下载速度和稳定性**　游戏与整合包可并行下载，支持自动换源和断点续传。"
+          },
+          {
+            "type": "highlight",
+            "text": "键鼠操控 修复部分设备 WASD 和 Esc 无响应、鼠标无法转向的问题。感谢 Suixin04 的贡献（PR #44）。 #47 · #49",
+            "markdown": "**键鼠操控**　修复部分设备 WASD 和 Esc 无响应、鼠标无法转向的问题。感谢 [Suixin04 的贡献（PR #44）](https://github.com/LZZLHY/amcl/pull/44)。 [#47](https://github.com/LZZLHY/amcl/issues/47) · [#49](https://github.com/LZZLHY/amcl/issues/49)"
+          },
+          {
+            "type": "added",
+            "text": "「背景画廊」新增朝雾、晴日、夕照和月夜，支持跟随应用明暗模式。",
+            "details": [
+              "可从首页场景菜单或「设置 → 外观与光感」切换场景及光照。可关闭场景、切换鱼竿和皮肤外层显示。观景时支持旋转、缩放、双击回正和暂停动画。轻触水面可吸引鱼群，触碰鱼身可使其下潜。"
+            ]
+          },
+          {
+            "type": "added",
+            "text": "新增「首页概览」及皮肤、披风预览入口。"
+          },
+          {
+            "type": "added",
+            "text": "手机横屏支持收放启动面板。HarmonyOS 6.1 起支持底栏定时隐藏和上滑收起。",
+            "details": [
+              "在下载页和设置页上滑时，底栏默认收起。保留已保存的开关值，点击上箭头可展开。"
+            ]
+          },
+          {
+            "type": "added",
+            "text": "官方消息支持分类订阅和仅在消息中心接收。",
+            "details": [
+              "公告、功能介绍、社区消息和项目支持邀请均可延后提醒。系统通知与匿名反馈默认关闭，匿名反馈仅包含消息编号和事件类型。"
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "「下载管理」与资源分类并列，可继续、重试或放弃整合包安装。",
+            "details": [
+              "继续安装时保留实例名称和已选内容。任务详情显示校验进度、实际下载量、剩余文件和等待时间。"
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "复用已校验的资源和 Fabric 依赖，支持按文件重试。",
+            "details": [
+              "资源在后台准备和校验。大文件持续低速时会尝试更换下载源，连接中断后可从已保存的位置继续。"
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "优化版本刷新、NeoForge 匹配、资源分类及译名和图片缓存。"
+          },
+          {
+            "type": "improved",
+            "text": "改进长实例名显示、设置分组、搜索定位和横屏布局。"
+          },
+          {
+            "type": "improved",
+            "text": "改善皮肤预览，修复切换账号后角色显示错误。 #41",
+            "markdown": "改善皮肤预览，修复切换账号后角色显示错误。 [#41](https://github.com/LZZLHY/amcl/issues/41)"
+          },
+          {
+            "type": "improved",
+            "text": "更新 MobileGL 和 MobileGlues，改善窗口切换与光影兼容性。",
+            "markdown": "更新 [MobileGL](https://github.com/MobileGL-Dev/MobileGL/releases/tag/v26.11-alpha.2) 和 [MobileGlues](https://github.com/MobileGL-Dev/MobileGlues/pull/71)，改善窗口切换与光影兼容性。",
+            "details": [
+              "MobileGL 更新至 v26.11-alpha.2，MobileGlues 更新至 2.0.1，包含[绘制优化（PR #60）](https://github.com/MobileGL-Dev/MobileGlues/pull/60)和[画面裁剪改进（PR #62）](https://github.com/MobileGL-Dev/MobileGlues/pull/62)。新版游戏采用 LWJGL 3.4.3 和 FreeType 2.15.0。"
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "窗口和手柄改用 SDL 官方鸿蒙适配，保留跨应用文本复制。 #39",
+            "markdown": "窗口和手柄改用 [SDL 官方鸿蒙适配](https://github.com/libsdl-org/SDL/pull/16281)，保留跨应用文本复制。 [#39](https://github.com/LZZLHY/amcl/issues/39)"
+          },
+          {
+            "type": "fixed",
+            "text": "修复安装 Minecraft 26.4 时卡顿或崩溃的问题。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复模组列表翻页后下载失败、图标缺失与文字重叠。 #31",
+            "markdown": "修复模组列表翻页后下载失败、图标缺失与文字重叠。 [#31](https://github.com/LZZLHY/amcl/issues/31)"
+          },
+          {
+            "type": "fixed",
+            "text": "修复 Fabric API 漏装、前置冲突检查不全及 Quilt 遗漏兼容更新的问题。"
+          },
+          {
+            "type": "fixed",
+            "text": "修正整合包安装目录、取消状态及缺件清单复制提示，减少安装末段停顿。"
+          },
+          {
+            "type": "fixed",
+            "text": "改善切回游戏后视角受限或跳转的问题。 #5 · #19 · #35",
+            "markdown": "改善切回游戏后视角受限或跳转的问题。 [#5](https://github.com/LZZLHY/amcl/issues/5) · [#19](https://github.com/LZZLHY/amcl/issues/19) · [#35](https://github.com/LZZLHY/amcl/issues/35)"
+          },
+          {
+            "type": "fixed",
+            "text": "修复松键后持续移动、Esc 连退多层菜单的问题。 #10 · #11",
+            "markdown": "修复松键后持续移动、Esc 连退多层菜单的问题。 [#10](https://github.com/LZZLHY/amcl/issues/10) · [#11](https://github.com/LZZLHY/amcl/issues/11)"
+          },
+          {
+            "type": "fixed",
+            "text": "修复候选词残留和粘贴截断，校正滚轮箭头位置。 #37 · #36",
+            "markdown": "修复候选词残留和粘贴截断，校正滚轮箭头位置。 [#37](https://github.com/LZZLHY/amcl/issues/37) · [#36](https://github.com/LZZLHY/amcl/issues/36)"
+          },
+          {
+            "type": "fixed",
+            "text": "修复 Controllable 手柄重连失败及设备识别时偶发的崩溃。",
+            "details": [
+              "在 Minecraft 26.3（Fabric）中，修复连接手柄后关闭 Controlify 3.5.3 的 SDL 管理器可能导致游戏退出的问题。"
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "修复大型布局导入失败，补全旧版游戏功能键。 #26",
+            "markdown": "修复大型布局导入失败，补全旧版游戏功能键。 [#26](https://github.com/LZZLHY/amcl/issues/26)"
+          },
+          {
+            "type": "fixed",
+            "text": "修复横屏、全屏及垂直同步切换后的画面比例异常，恢复首页自动旋转。",
+            "details": [
+              "本次调整延续了 cnoim 的横屏显示改进。 [AMCL PR #43](https://github.com/LZZLHY/amcl/pull/43) · [MobileGL PR #1](https://github.com/LZZLHY/MobileGL/pull/1)"
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "修复鸿蒙电脑启动 1.20.1 时的窗口图标错误（GLFW 65548）。 #45",
+            "markdown": "修复鸿蒙电脑启动 1.20.1 时的窗口图标错误（GLFW 65548）。 [#45](https://github.com/LZZLHY/amcl/issues/45)"
+          },
+          {
+            "type": "fixed",
+            "text": "精简 MobileGlues 启动检测。二合一电脑的启动崩溃仍待原设备验证。 #46",
+            "markdown": "精简 MobileGlues 启动检测。二合一电脑的启动崩溃仍待原设备验证。 [#46](https://github.com/LZZLHY/amcl/issues/46)"
+          },
+          {
+            "type": "fixed",
+            "text": "改进 26.4 Snapshot 1 原生 Vulkan 画面恢复，需 Fabric Loader 0.19 或以上版本。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复实例改名后 Forge 识别异常、启动设置丢失及下载目录错误的问题。",
+            "details": [
+              "修复旧版游戏时，若无法备份存档或设置，启动器将中止操作。压缩包内有多个世界时会提示分别导入。"
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "修正旧版玩家信息、快照模组匹配和 Forge 设置，支持重载 Java 列表。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复微软授权成功后无法保存账号的问题。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复历史记录阻塞启动、退出误判和日志预览不全。撤回分享支持重试。"
+          },
+          {
+            "type": "fixed",
+            "text": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 #9",
+            "markdown": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 [#9](https://github.com/LZZLHY/amcl/issues/9)"
+          }
+        ]
+      },
+      "en": {
+        "entries": [
+          {
+            "type": "highlight",
+            "text": "Interactive 3D home screen. Fishing on the Bank and Lake Boat display the selected character’s skin and support adjustable lighting and full-screen viewing.",
+            "markdown": "**Interactive 3D home screen.** Fishing on the Bank and Lake Boat display the selected character’s skin and support adjustable lighting and full-screen viewing."
+          },
+          {
+            "type": "highlight",
+            "text": "Faster, more reliable downloads. The game and modpack files can download in parallel. AMCL can switch sources automatically and resume interrupted downloads.",
+            "markdown": "**Faster, more reliable downloads.** The game and modpack files can download in parallel. AMCL can switch sources automatically and resume interrupted downloads."
+          },
+          {
+            "type": "highlight",
+            "text": "Keyboard and mouse controls. Fixed unresponsive WASD and Esc keys and loss of mouse look on some devices. Thanks to Suixin04 for the mouse fix (PR #44). #47 · #49",
+            "markdown": "**Keyboard and mouse controls.** Fixed unresponsive WASD and Esc keys and loss of mouse look on some devices. Thanks to [Suixin04 for the mouse fix (PR #44)](https://github.com/LZZLHY/amcl/pull/44). [#47](https://github.com/LZZLHY/amcl/issues/47) · [#49](https://github.com/LZZLHY/amcl/issues/49)"
+          },
+          {
+            "type": "added",
+            "text": "The Background Gallery offers morning mist, daylight, sunset and moonlight. Lighting can follow the app theme.",
+            "details": [
+              "The scene menu and Appearance settings provide access to backgrounds and lighting. The scene can be disabled. Viewing mode supports camera rotation, zoom, double-tap to reset and pausing. Rod styles and the outer skin layer are adjustable. Tap the water to attract fish or a fish to make it dive."
+            ]
+          },
+          {
+            "type": "added",
+            "text": "The Home overview lists versions, mods and recent activity. The wardrobe displays the selected skin and cape."
+          },
+          {
+            "type": "added",
+            "text": "On phones in landscape, the launch panel can be collapsed. HarmonyOS 6.1 and later also supports hiding the bottom bar after a delay or an upward swipe.",
+            "details": [
+              "Scrolling up in Downloads or Settings hides the bar by default. Existing preferences are preserved. Tap the up arrow to restore the bar."
+            ]
+          },
+          {
+            "type": "added",
+            "text": "Official messages support category subscriptions, deferred reminders and inbox-only delivery.",
+            "details": [
+              "Categories include announcements, feature guides, community news and project support invitations. System notifications and anonymous feedback are off by default. Feedback includes only the message ID and event type."
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "Download Manager now appears alongside the resource categories and supports resuming, retrying or discarding incomplete modpack installations.",
+            "details": [
+              "Resuming keeps the instance name and selected content. Task details show verification progress, transferred bytes, remaining files and wait time."
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "Installations reuse verified assets and Fabric dependencies. Individual files can be retried.",
+            "details": [
+              "AMCL prepares and verifies assets in the background. Large downloads can switch sources after a sustained slowdown and resume from saved progress after an interruption."
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "Improved version list refreshes, NeoForge version matching, resource navigation, translation updates and image caching."
+          },
+          {
+            "type": "improved",
+            "text": "Improved the display of long instance names, settings categories, search navigation and landscape layouts."
+          },
+          {
+            "type": "improved",
+            "text": "Improved skin previews and the depth of the outer skin layer. Switching accounts no longer briefly displays the previous character. #41",
+            "markdown": "Improved skin previews and the depth of the outer skin layer. Switching accounts no longer briefly displays the previous character. [#41](https://github.com/LZZLHY/amcl/issues/41)"
+          },
+          {
+            "type": "improved",
+            "text": "Updated MobileGL and MobileGlues for better window switching and shader compatibility.",
+            "markdown": "Updated [MobileGL](https://github.com/MobileGL-Dev/MobileGL/releases/tag/v26.11-alpha.2) and [MobileGlues](https://github.com/MobileGL-Dev/MobileGlues/pull/71) for better window switching and shader compatibility.",
+            "details": [
+              "MobileGL is now at v26.11-alpha.2. MobileGlues 2.0.1 includes [drawing optimizations (PR #60)](https://github.com/MobileGL-Dev/MobileGlues/pull/60) and [clipping improvements (PR #62)](https://github.com/MobileGL-Dev/MobileGlues/pull/62). Newer games use LWJGL 3.4.3 and FreeType 2.15.0."
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "Window and controller support now uses SDL’s official HarmonyOS port while retaining text copying between apps. #39",
+            "markdown": "Window and controller support now uses [SDL’s official HarmonyOS port](https://github.com/libsdl-org/SDL/pull/16281) while retaining text copying between apps. [#39](https://github.com/LZZLHY/amcl/issues/39)"
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed freezes and unexpected exits during Minecraft 26.4 installation on some devices."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed download failures, missing icons and overlapping installation details when browsing long mod lists. #31",
+            "markdown": "Fixed download failures, missing icons and overlapping installation details when browsing long mod lists. [#31](https://github.com/LZZLHY/amcl/issues/31)"
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed missed Fabric API installations, incomplete dependency conflict checks and missed compatible updates on Quilt."
+          },
+          {
+            "type": "fixed",
+            "text": "Corrected modpack installation paths, cancellation status and clipboard feedback for missing files. Reduced delays near the end of installation."
+          },
+          {
+            "type": "fixed",
+            "text": "Improved restricted camera movement and sudden jumps when returning to the game. #5 · #19 · #35",
+            "markdown": "Improved restricted camera movement and sudden jumps when returning to the game. [#5](https://github.com/LZZLHY/amcl/issues/5) · [#19](https://github.com/LZZLHY/amcl/issues/19) · [#35](https://github.com/LZZLHY/amcl/issues/35)"
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed continued movement after releasing a key and a single Esc press closing multiple menus. #10 · #11",
+            "markdown": "Fixed continued movement after releasing a key and a single Esc press closing multiple menus. [#10](https://github.com/LZZLHY/amcl/issues/10) · [#11](https://github.com/LZZLHY/amcl/issues/11)"
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed lingering input suggestions and truncated pastes. Centered the arrows on the floating mouse wheel. #37 · #36",
+            "markdown": "Fixed lingering input suggestions and truncated pastes. Centered the arrows on the floating mouse wheel. [#37](https://github.com/LZZLHY/amcl/issues/37) · [#36](https://github.com/LZZLHY/amcl/issues/36)"
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed controller reconnection failures and intermittent crashes during device detection in Controllable.",
+            "details": [
+              "On Minecraft 26.3 with Fabric, fixed a crash when closing the SDL controller manager in Controlify 3.5.3 with a controller connected."
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed failures when importing large control layouts. Older games now support more function keys. #26",
+            "markdown": "Fixed failures when importing large control layouts. Older games now support more function keys. [#26](https://github.com/LZZLHY/amcl/issues/26)"
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed incorrect aspect ratios in landscape, full screen and after toggling VSync. Restored automatic rotation on the home screen.",
+            "details": [
+              "This builds on cnoim’s landscape display improvements. [AMCL PR #43](https://github.com/LZZLHY/amcl/pull/43) · [MobileGL PR #1](https://github.com/LZZLHY/MobileGL/pull/1)"
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed a window icon error when launching Minecraft 1.20.1 on some HarmonyOS computers (GLFW 65548). #45",
+            "markdown": "Fixed a window icon error when launching Minecraft 1.20.1 on some HarmonyOS computers (GLFW 65548). [#45](https://github.com/LZZLHY/amcl/issues/45)"
+          },
+          {
+            "type": "fixed",
+            "text": "Simplified MobileGlues startup checks. The startup crash on 2-in-1 computers still needs verification on the original device. #46",
+            "markdown": "Simplified MobileGlues startup checks. The startup crash on 2-in-1 computers still needs verification on the original device. [#46](https://github.com/LZZLHY/amcl/issues/46)"
+          },
+          {
+            "type": "fixed",
+            "text": "Improved native Vulkan display recovery in 26.4 Snapshot 1. This requires Fabric Loader 0.19 or later."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed incorrect Forge detection, lost launch settings and downloads going to the wrong folder after renaming an instance.",
+            "details": [
+              "Repairs for older games stop if saves or settings cannot be backed up. Archives containing multiple worlds prompt for separate imports."
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "Corrected legacy player information, snapshot mod matching and Forge launch settings. The Java version list can be reloaded."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed an issue that prevented some users from saving an account after Microsoft authorization."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed session history delaying game launch, incorrect exit detection and incomplete log previews. Failed requests to revoke shared logs can be retried."
+          },
+          {
+            "type": "fixed",
+            "text": "Corrected download source checks, update prompts and notification preferences. Improved recovery after audio interruptions. #9",
+            "markdown": "Corrected download source checks, update prompts and notification preferences. Improved recovery after audio interruptions. [#9](https://github.com/LZZLHY/amcl/issues/9)"
+          }
+        ]
+      }
+    },
     {
       "versionName": "1.0.8",
       "versionCode": 1001122,

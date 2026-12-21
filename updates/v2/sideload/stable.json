@@ -1,159 +1,147 @@
 {
-  "versionCode": 1001122,
-  "versionName": "1.0.8",
-  "tag": "v1.0.8",
-  "url": "https://github.com/LZZLHY/amcl/releases/tag/v1.0.8",
-  "notes": "1.0.8\n- MobileGL 提升帧率。手机退游回首页（#38），游戏前台常亮（#24、#40）\n- 手机和平板可选手柄或键鼠优先，游戏可直接读取手柄。电脑在启动器调分辨率（#42）\n- 改善实体鼠标视角（#35）、悬浮滚轮方向（#36）和手机文本复制（#39）\n- 改进崩溃诊断、日志预览、侧载签名、版本下载与局内设置，新增原生 jemalloc\n- 保护账号和存档，修复 Forge 重试、模组安装、整合包补件及临时文件清理",
+  "versionCode": 1001272,
+  "versionName": "1.0.9",
+  "tag": "v1.0.9",
+  "url": "https://github.com/LZZLHY/amcl/releases/tag/v1.0.9",
+  "notes": "1.0.9\n- 新增互动式 3D 首页，支持四种光照与全屏观景\n- 提升下载速度和稳定性，改进断点续传\n- 支持继续安装整合包，修复模组列表下载异常\n- 修复按键无响应、视角受限和手柄重连异常\n- 新增消息订阅，优化横屏布局",
   "mandatory": false,
   "schema": 1,
-  "date": "2026-11-27",
+  "date": "2026-12-21",
   "prerelease": false,
-  "changelogUrl": "https://amcl.lovedhy.cn/changelog/v1.0.8",
+  "changelogUrl": "https://amcl.lovedhy.cn/changelog/v1.0.9",
   "notesEntries": [
     {
       "type": "highlight",
-      "text": "MobileGL 横屏游戏帧率提升。 在 MatePad Pro 的同一 Minecraft 26.3 场景中，原生分辨率下，旧图形版本为 40.92 FPS，修正版不固定刷新率时为 60.01 FPS，请求 120 Hz 时为 80.56 FPS。感谢 cnoim 的贡献。 AMCL PR #43 · MobileGL PR #1"
+      "text": "互动式 3D 首页 新增「花岸垂钓」和「湖上小舟」，支持角色皮肤同步和全屏观景。"
     },
     {
       "type": "highlight",
-      "text": "优化实体手柄适配，游戏及 Controlify、Controllable 等模组可在鸿蒙 API 21 及以上直接读取按键和摇杆。"
+      "text": "提升下载速度和稳定性 游戏与整合包可并行下载，支持自动换源和断点续传。"
+    },
+    {
+      "type": "highlight",
+      "text": "键鼠操控 修复部分设备 WASD 和 Esc 无响应、鼠标无法转向的问题。感谢 Suixin04 的贡献（PR #44）。 #47 · #49"
     },
     {
       "type": "added",
-      "text": "手机和平板新增「手柄优先」和「键鼠优先」。"
+      "text": "「背景画廊」新增朝雾、晴日、夕照和月夜，支持跟随应用明暗模式。"
     },
     {
       "type": "added",
-      "text": "游戏中可保持屏幕常亮，默认开启。 #24 · #40"
+      "text": "新增「首页概览」及皮肤、披风预览入口。"
     },
     {
       "type": "added",
-      "text": "可为游戏请求固定的屏幕刷新率。 PR #43"
+      "text": "手机横屏支持收放启动面板。HarmonyOS 6.1 起支持底栏定时隐藏和上滑收起。"
     },
     {
       "type": "added",
-      "text": "侧载更新可复用华为开发者登录与已有签名密钥。"
-    },
-    {
-      "type": "added",
-      "text": "现代 LWJGL 3.4.2 新增鸿蒙原生内存分配器 jemalloc。"
-    },
-    {
-      "type": "added",
-      "text": "启动器接入鸿蒙应用 Skill。"
+      "text": "官方消息支持分类订阅和仅在消息中心接收。"
     },
     {
       "type": "improved",
-      "text": "重新整理横屏游戏设置与摆键工具窗。"
+      "text": "「下载管理」与资源分类并列，可继续、重试或放弃整合包安装。"
     },
     {
       "type": "improved",
-      "text": "减少触控、键鼠和手柄的重复输入处理。"
+      "text": "复用已校验的资源和 Fabric 依赖，支持按文件重试。"
     },
     {
       "type": "improved",
-      "text": "版本下载页先显示缓存，后台校验，筛选时平滑移位。"
+      "text": "优化版本刷新、NeoForge 匹配、资源分类及译名和图片缓存。"
     },
     {
       "type": "improved",
-      "text": "异常退出弹窗可查看原因、日志和处理入口。"
+      "text": "改进长实例名显示、设置分组、搜索定位和横屏布局。"
     },
     {
       "type": "improved",
-      "text": "首次安装优先使用可读写的外部游戏目录。"
+      "text": "改善皮肤预览，修复切换账号后角色显示错误。 #41"
     },
     {
       "type": "improved",
-      "text": "关闭版本隔离前先确认存档和模组的归属。"
+      "text": "更新 MobileGL 和 MobileGlues，改善窗口切换与光影兼容性。"
     },
     {
       "type": "improved",
-      "text": "手机和平板可查看完整更新日志和更新进度。"
-    },
-    {
-      "type": "improved",
-      "text": "加强实例、模组及存档文件的操作保护。"
+      "text": "窗口和手柄改用 SDL 官方鸿蒙适配，保留跨应用文本复制。 #39"
     },
     {
       "type": "fixed",
-      "text": "手机从游戏主菜单正常退出后回到启动器。 #38"
+      "text": "修复安装 Minecraft 26.4 时卡顿或崩溃的问题。"
     },
     {
       "type": "fixed",
-      "text": "改善启动或调分辨率后实体鼠标无法转动视角的问题。 #35"
+      "text": "修复模组列表翻页后下载失败、图标缺失与文字重叠。 #31"
     },
     {
       "type": "fixed",
-      "text": "修正悬浮鼠标滚轮方向，下拖可向后浏览。 #36"
+      "text": "修复 Fabric API 漏装、前置冲突检查不全及 Quilt 遗漏兼容更新的问题。"
     },
     {
       "type": "fixed",
-      "text": "手机游戏内复制的文本可跨应用粘贴。 #39"
+      "text": "修正整合包安装目录、取消状态及缺件清单复制提示，减少安装末段停顿。"
     },
     {
       "type": "fixed",
-      "text": "移除电脑端遮挡游戏的局内分辨率按钮。 #42"
+      "text": "改善切回游戏后视角受限或跳转的问题。 #5 · #19 · #35"
     },
     {
       "type": "fixed",
-      "text": "修复虚拟鼠键跨菜单拖动时的光标和视角跳动。"
+      "text": "修复松键后持续移动、Esc 连退多层菜单的问题。 #10 · #11"
     },
     {
       "type": "fixed",
-      "text": "改善电脑端改键、菜单鼠标定位与 SDL 全屏切换。"
+      "text": "修复候选词残留和粘贴截断，校正滚轮箭头位置。 #37 · #36"
     },
     {
       "type": "fixed",
-      "text": "修正自定义名和改名实例的加载器显示。"
+      "text": "修复 Controllable 手柄重连失败及设备识别时偶发的崩溃。"
     },
     {
       "type": "fixed",
-      "text": "修复部分设备注册、签名请求及授权文件下载失败。"
+      "text": "修复大型布局导入失败，补全旧版游戏功能键。 #26"
     },
     {
       "type": "fixed",
-      "text": "取消导入或放弃本地整合包安装会清理副本。"
+      "text": "修复横屏、全屏及垂直同步切换后的画面比例异常，恢复首页自动旋转。"
     },
     {
       "type": "fixed",
-      "text": "修复存储、离线外观和布局显示旧结果的问题。"
+      "text": "修复鸿蒙电脑启动 1.20.1 时的窗口图标错误（GLFW 65548）。 #45"
     },
     {
       "type": "fixed",
-      "text": "密钥服务故障时保留已保存的账号和选中身份。"
+      "text": "精简 MobileGlues 启动检测。二合一电脑的启动崩溃仍待原设备验证。 #46"
     },
     {
       "type": "fixed",
-      "text": "修复 Forge 重试提前报完成的问题。"
+      "text": "改进 26.4 Snapshot 1 原生 Vulkan 画面恢复，需 Fabric Loader 0.19 或以上版本。"
     },
     {
       "type": "fixed",
-      "text": "修复模组记录写入不全，补件时保留禁用状态。"
+      "text": "修复实例改名后 Forge 识别异常、启动设置丢失及下载目录错误的问题。"
     },
     {
       "type": "fixed",
-      "text": "同步游戏语言和窗口设置时保留其他配置。"
+      "text": "修正旧版玩家信息、快照模组匹配和 Forge 设置，支持重载 Java 列表。"
     },
     {
       "type": "fixed",
-      "text": "迁移支持仅含存档的目录，失败时保留原位置。"
+      "text": "修复微软授权成功后无法保存账号的问题。"
     },
     {
-      "type": "notice",
-      "text": "侧载 HAP 须签名安装，覆盖更新须沿用原签名。"
+      "type": "fixed",
+      "text": "修复历史记录阻塞启动、退出误判和日志预览不全。撤回分享支持重试。"
     },
     {
-      "type": "notice",
-      "text": "部分旧版更新器需等待镜像就绪，可先从官方发布页下载。"
-    },
-    {
-      "type": "notice",
-      "text": "在可选文件页放弃安装后，活动历史可能仍显示「运行中」。"
+      "type": "fixed",
+      "text": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 #9"
     }
   ],
   "updateChannel": "stable",
-  "publicationId": "b411c29c4b3590638172ce4eae413c39d907bf525bc1c7a71ec7a960ba6f109a",
-  "sizeBytes": 126737480,
+  "publicationId": "594794f1a2410b6871fbf2f47d2bc66233a0002a15cdd5b275000aafe3719be9",
+  "sizeBytes": 133442397,
   "delivery": {
     "schema": 1,
     "protocol": 2,
@@ -161,23 +149,23 @@
     "publicationReady": false,
     "assets": [
       {
-        "tag": "v1.0.8",
-        "versionCode": 1001122,
-        "versionName": "1.0.8",
+        "tag": "v1.0.9",
+        "versionCode": 1001272,
+        "versionName": "1.0.9",
         "product": "sideload",
-        "name": "amcl-v1.0.8-sideload-unsigned.hap",
-        "sha256": "854515cc16b9ac80670289aad0eba7313f29e5145a0f7bbcf1594da41e204a62",
-        "sizeBytes": 126737480,
-        "url": "https://github.com/LZZLHY/amcl/releases/download/v1.0.8/amcl-v1.0.8-sideload-unsigned.hap",
+        "name": "amcl-v1.0.9-sideload-unsigned.hap",
+        "sha256": "641369dc719a4202ea4feb8b94518c6e2ff734284af4ac8795b166b0be46aed1",
+        "sizeBytes": 133442397,
+        "url": "https://github.com/LZZLHY/amcl/releases/download/v1.0.9/amcl-v1.0.9-sideload-unsigned.hap",
         "legacyUniversal": false,
-        "githubAssetId": 797136960,
+        "githubAssetId": 915547865,
         "audit": {
           "bundleName": "com.amcl.launcher",
-          "versionCode": 1001122,
-          "versionName": "1.0.8",
+          "versionCode": 1001272,
+          "versionName": "1.0.9",
           "product": "sideload",
           "packagedProduct": "sideload",
-          "sourceRevision": "2d114e925ab191fde276a84274d131960b487e30",
+          "sourceRevision": "1b6e48049e09b1eb33513f4e97b27939ec2fede5",
           "auditLevel": "package-profile",
           "minApi": 20,
           "targetApi": 23,
@@ -208,7 +196,7 @@
           2
         ],
         "runtimePlanProtocol": 2,
-        "sourceRevision": "2d114e925ab191fde276a84274d131960b487e30",
+        "sourceRevision": "1b6e48049e09b1eb33513f4e97b27939ec2fede5",
         "runtimeRequiredCapabilities": [
           "zipfs-transaction-v1"
         ],
@@ -218,19 +206,8 @@
           21,
           25
         ],
-        "mirrors": [
-          {
-            "provider": "miawa",
-            "projectId": "amcl",
-            "filePath": "amcl/v1.0.8/amcl-v1.0.8-sideload-unsigned.hap",
-            "ready": true,
-            "firstVerifiedAt": 1795717249455,
-            "lastVerifiedAt": 1795717249455,
-            "lastCheckedAt": 1795717249455,
-            "health": "available"
-          }
-        ],
-        "websiteUrl": "https://amcl.lovedhy.cn/api/packages/files/854515cc16b9ac80670289aad0eba7313f29e5145a0f7bbcf1594da41e204a62/amcl-v1.0.8-sideload-unsigned.hap"
+        "mirrors": [],
+        "websiteUrl": "https://amcl.lovedhy.cn/api/packages/files/641369dc719a4202ea4feb8b94518c6e2ff734284af4ac8795b166b0be46aed1/amcl-v1.0.9-sideload-unsigned.hap"
       }
     ]
   }

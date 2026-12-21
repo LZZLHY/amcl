@@ -12,9 +12,9 @@ AMCL is an independent third-party Minecraft: Java Edition launcher for HarmonyO
 
 ## Sign-in options in the public source and installer
 
-**The 1.0.9 public source supports Microsoft sign-in only.** The official universal sideload installer retains the 1.0.8 Microsoft sign-in flow, offline profiles, third-party skin server accounts and local appearances. The two builds use different Microsoft application registrations.
+**[AMCL 1.0.9](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9)** is available as a universal sideload package. The official HAP retains the Microsoft sign-in flow from 1.0.8, offline profiles, third-party skin server accounts and local appearances. [Full changelog](https://amcl.lovedhy.cn/changelog/v1.0.9)
 
-The public source uses Microsoft device authorization and checks Java Edition entitlement and the matching player profile online before each new game.
+**The [public source for 1.0.9](https://github.com/LZZLHY/amcl/tree/v1.0.9) supports Microsoft sign-in only.** It uses a separate Microsoft app registration and device authorization. Before each game starts, it checks Java Edition ownership and the associated player profile online.
 
 The [Microsoft sign-in review](docs/account-review.md) and [Chinese review guide](docs/account-review.zh-CN.md) cover the public source only.
 
@@ -24,7 +24,7 @@ Back up worlds before changing game accounts. A different player UUID can affect
 
 ## Installation and first launch
 
-1. **Install the launcher.** Choose the stable universal sideload package on the download page, or open the latest stable GitHub release and download the asset with `sideload` and `unsigned.hap` in its name. Sign the HAP for your device before installing it. To try a preview, look for the **Pre-release** label in the release list. [Illustrated sideloading guide](https://amcl.lovedhy.cn/docs/install-hokit-en) · [All releases](https://github.com/LZZLHY/amcl/releases)
+1. **Install the launcher.** Select the stable universal package on the download page, or download `amcl-v1.0.9-sideload-unsigned.hap` from the [1.0.9 release](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9). Sign the HAP for your device before installing it. GitHub also provides source archives for developers. [Illustrated sideloading guide](https://amcl.lovedhy.cn/docs/install-hokit-en) · [All releases and previews](https://github.com/LZZLHY/amcl/releases)
 2. **Choose a game account.** Sign in with a Microsoft account that owns Minecraft: Java Edition.
 3. **Download Minecraft.** Open Downloads → Versions (下载 → 版本), choose a Minecraft release and leave the loader set to Vanilla (原版) for your first run. Tap Start download (开始下载). When adding mods later, choose the game version and loader that the mods require.
 4. **Start the game.** Select the installed version on the home screen and tap Launch game (启动游戏). If the pre-launch check asks for Java, use the download button it offers, such as 一同下载 JDK 21. You can also install a runtime in advance under Downloads → JDK (下载 → JDK). AMCL offers HarmonyOS builds of OpenJDK 8, 17, 21 and 25. Download the one your instance needs. Runtimes update independently of the launcher. [Java runtime catalog](https://amcl.lovedhy.cn/runtimes)

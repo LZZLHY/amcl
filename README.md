@@ -12,9 +12,9 @@ AMCL 是面向 HarmonyOS NEXT 手机、平板和电脑的独立第三方 Minecra
 
 ## 公开源码与安装包的账号范围
 
-**1.0.9 的公开源码仅支持微软登录。** 官方通用侧载包沿用 1.0.8 的微软登录方式，另有离线玩家、第三方皮肤站和本地外观功能。两者使用不同的微软应用注册，账号功能不能互相替代。
+**[AMCL 1.0.9](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9)** 已提供通用侧载包。官方安装包沿用 1.0.8 的微软登录流程，支持离线玩家、第三方皮肤站账号和本地外观。[查看完整更新日志](https://amcl.lovedhy.cn/changelog/v1.0.9)
 
-公开版本通过微软设备授权登录，每次启动新游戏前均在线核实 Java 版游戏资格和对应的玩家档案。
+**[1.0.9 公开源码](https://github.com/LZZLHY/amcl/tree/v1.0.9)仅支持微软登录。** 公开版本使用独立的微软应用注册，通过设备授权登录。每次启动游戏前，应用都会在线核实 Java 版游戏资格和对应的玩家档案。
 
 技术流程与核验范围见[微软登录审查说明](docs/account-review.zh-CN.md)和 [English review guide](docs/account-review.md)。审查说明仅适用于公开源码。
 
@@ -24,7 +24,7 @@ AMCL 是面向 HarmonyOS NEXT 手机、平板和电脑的独立第三方 Minecra
 
 ## 安装与首次使用
 
-1. **安装通用侧载包。** 在官网下载页选稳定版，或在 GitHub 稳定版的附件里下载名称含 `sideload` 和 `unsigned.hap` 的文件。首次安装需要用自己的签名将 HAP 装到设备上，官网有带截图的操作步骤。想体验预览版时，可在发行列表中找标有 **Pre-release** 的版本。[侧载安装图文](https://amcl.lovedhy.cn/docs/install-hokit) · [全部发行版本](https://github.com/LZZLHY/amcl/releases)
+1. **安装通用侧载包。** 在官网下载页选择稳定版，或在 [GitHub 1.0.9 发布页](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9)下载 `amcl-v1.0.9-sideload-unsigned.hap`。首次安装需为设备签名。发布页中的 Source code 压缩包供开发者使用。[侧载安装图文](https://amcl.lovedhy.cn/docs/install-hokit) · [全部正式版和预览版](https://github.com/LZZLHY/amcl/releases)
 2. **选择游戏账号。** 在首页点击头像，使用拥有 Minecraft Java 版资格的微软账户登录。
 3. **下载一个游戏版本。** 在「下载 → 版本」选一个 Minecraft 正式版。第一次可以保留「原版」，点「开始下载」。想玩模组时，再按模组要求为实例选择游戏版本和加载器。
 4. **启动并准备 Java。** 回首页选中刚装好的版本，点「启动游戏」。如果启动前检查提示缺少 Java，就点它推荐的下载按钮，例如「一同下载 JDK 21」。也可以提前在「下载 → JDK」安装。AMCL 提供适配鸿蒙的 OpenJDK 8、17、21、25，按实例需要下载，独立于启动器更新。[Java 运行时目录](https://amcl.lovedhy.cn/runtimes)
