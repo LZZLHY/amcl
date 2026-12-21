@@ -265,7 +265,10 @@ function fixture({ fabric = false, missingLibrary = false, nativeHashes = false 
     if (modules.has(relative)) return modules.get(relative);
     let source = sourceOverride ?? fs.readFileSync(path.join(PROJECT_ROOT, relative), 'utf8');
     // @Observed是ArkUI运行时边界；保留生产view字段与所有普通方法，不在Node伪造UI渲染。
-    if (relative.endsWith('/UnifiedDownloadTask.ets')) source = source.replace(/^@Observed\s*$/m, '');
+    if (relative.endsWith('/UnifiedDownloadTask.ets')) {
+      // 任务和阶段各自声明了装饰器，逐行移除宿主无法执行的装饰器，保留所有生产类。
+      source = source.replace(/^[ \t]*@Observed[ \t]*\r?$/gm, '');
+    }
     const js = compiler.transpileModule(source, { compilerOptions: { module: compiler.ModuleKind.CommonJS, target: compiler.ScriptTarget.ES2020 } }).outputText;
     const exports = {}; modules.set(relative, exports);
     const require = name => {

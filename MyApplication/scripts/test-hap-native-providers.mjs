@@ -45,8 +45,20 @@ assert.deepEqual(allocatorLock.hap,{size:allocatorLock.size,sha256:allocatorLock
 assert.throws(()=>lockedBundleProvider(root,[{...allocator,native:{...allocator.native,lockSection:'sdl3-native'}}],
   'libamcl_lwjgl_jemalloc.so'),/jemalloc-native/);
 const freetype=modules.find(module=>module.name==='lwjgl-freetype');
-assert.equal(lockedBundleProvider(root,modules,'libfreetype.so').sha256,freetype.native.sha256);
-assert.throws(()=>lockedBundleProvider(root,[{...freetype,native:{...freetype.native,sha256:''}}],'libfreetype.so'),/source SHA-256/);
+// FreeType 已按打包前后分别锁定。对照实际原件，并拒绝错误锁节与重复的内联身份。
+const ftBytes=readFileSync(resolve(root,freetype.native.artifact));
+const ftLock=lockedBundleProvider(root,modules,'libfreetype.so');
+assert.equal(ftLock.sha256,sha(ftBytes));
+assert.equal(ftLock.size,ftBytes.length);
+assert.deepEqual(ftLock.hap,{size:ftBytes.length,sha256:sha(ftBytes)});
+for(const override of [{sha256:ftLock.sha256},{size:ftLock.size},{lockSection:'sdl3-native'}]){
+  assert.throws(()=>lockedBundleProvider(root,[{...freetype,native:{...freetype.native,...override}}],'libfreetype.so'),/freetype-native/);
+}
+// 保留普通内联锁的正反例，由仍使用内联摘要的 shaderc 提供真实输入。
+const shaderc=modules.find(module=>module.name==='lwjgl-shaderc');
+const so=shaderc.native.artifact.split('/').at(-1);
+assert.equal(lockedBundleProvider(root,modules,so).sha256,sha(readFileSync(resolve(root,shaderc.native.artifact))));
+assert.throws(()=>lockedBundleProvider(root,[{...shaderc,native:{...shaderc.native,sha256:''}}],so),/source SHA-256/);
 assert.throws(()=>verifyProviderBytes({...input,expectedSourceSize:origin.length+1}),/source size/);
 assert.equal(verifyProviderBytes({...input,expectedHap:{size:stripped.length,sha256:sha(stripped)}}).hapEntrySha256,sha(stripped));
 assert.throws(()=>verifyProviderBytes({...input,expectedHap:{size:stripped.length,sha256:sha(origin)}}),/locked HAP/);

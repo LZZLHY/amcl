@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sourceCommit": "46313670e3b207db146332a67294aa76cb945b92",
+  "sourceCommit": "4ce9195900865a0e804b57dc8976690380558a22",
   "sourceBranch": "release/r109-public-source",
   "sourceDirty": false,
   "note": "Manually exported release source from immutable Git objects. Public-owned documentation and tooling are maintained separately. No continuous source synchronization.",
@@ -825,7 +825,7 @@
     },
     {
       "path": "DEPENDENCY_INPUTS.json",
-      "sha256": "201edb0a02575d6f3ab85656b2083b8777e1f0b645078774e6e2726051f0300c",
+      "sha256": "b61a60dbd34be9369a3025bd7b3ea019c9af6b09f1701979838c42b926fed589",
       "normalization": "lf",
       "mode": "100644",
       "owner": "derived"
@@ -21559,7 +21559,7 @@
     },
     {
       "path": "scripts/test-game-export-lifecycle.mjs",
-      "sha256": "85030cb8799d73071e92537a1b3a6c3c1237cac6d7291b8ae2451f21c7002454",
+      "sha256": "7e1a07dcb64cca5034b2789f3ecc4696241b4febb3dda125dff1001e4134f113",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21944,7 +21944,7 @@
     },
     {
       "path": "scripts/test-hap-native-providers.mjs",
-      "sha256": "790ea99684f4376aaf14e49832786c201f1d33bf3abb544e9423978bd68c0dee",
+      "sha256": "7c48138c02cc2491c72615606b0e332aa56473895c3edba49a948e118e9531fc",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
