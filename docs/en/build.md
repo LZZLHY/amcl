@@ -4,6 +4,8 @@
 
 Clone the complete public repository, open the `MyApplication/` directory, prepare the dependencies, and build a HarmonyOS app package (HAP) with DevEco Studio or Hvigor. To identify your checkout, open the snapshot manifest at the same Git commit. Its `release.versionName` and `release.versionCode` fields identify the app version and installation version code. The `sourceCommit` field identifies the corresponding commit in the main development repository. [Source snapshot manifest](../../MyApplication/SOURCE_SNAPSHOT.json)
 
+This guide verifies the Microsoft-only public build. The 1.0.9 installer is built separately with different sign-in features and a different Microsoft registration. The manifest’s sourceCommit identifies the source used for this public export.
+
 To find out what was actually built for a release, look up its version and public commit in the rebuild report. It records the sideload builds of 1.0.7 and 1.0.4, including the tools, output hashes, and checks performed for each. [Public rebuild report (Chinese)](../../MyApplication/docs/public-reproduction-audit.md)
 
 A normal HAP build compiles the app’s ArkTS code, the Java launcher, and native sources including MobileGlues and OpenAL. It also uses third-party binaries from the snapshot, including MobileGL, SDL3, LWJGL native libraries, and curl. Both MobileGL libraries and their build provenance are included. Rebuilding all of those third-party inputs from source is a separate undertaking. Reproducing an official signed release byte for byte also depends on the toolchain, paths, build metadata, and signing. A successful HAP build establishes only the result for the inputs you used.

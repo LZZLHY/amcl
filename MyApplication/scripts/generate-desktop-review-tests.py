@@ -1,16 +1,20 @@
 """Compile regression harnesses with verbatim production functions, including SDL's ordered patches."""
 from pathlib import Path
 import argparse
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 
+from lib.sdl_recipe import copy_bytes, source_copies
+
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / 'entry/src/main/cpp/tests/host'
 UNKNOWN = '#error AMCL_UNAVAILABLE_PATCH_CONTEXT'
-SDL_PHONE_CLIPBOARD_SOURCES = ('SDL_amclphoneclipboard.c', 'SDL_amclphoneclipboard.h')
+SDL_PHONE_CLIPBOARD_SOURCES = ('SDL_openharmonyclipboard.c', 'SDL_openharmonyclipboard.h')
 SDL_REVIEW_UNCHANGED_SOURCES = ('src/events/SDL_windowevents.c',)
 SDL_DESKTOP_REVIEW_SOURCES = (
     'SDL_openharmonyopengl.c', 'SDL_openharmonywindow.c', 'SDL_openharmonyamcl.c', 'SDL_amcldesktop.c',
@@ -47,14 +51,34 @@ def locate_hunk(old, before, declared_start, cursor, label):
 
 def patch_sources(selected_sources=SDL_DESKTOP_REVIEW_SOURCES, *, applied_repo=None, originals=None):
     """Apply unified hunks to a sparse original; never invent missing upstream lines."""
-    folder = ROOT / 'prebuilt/sdl3/patches'
-    files = {name: originals[name] for name in SDL_REVIEW_UNCHANGED_SOURCES
-             if originals is not None and name in originals and Path(name).name in selected_sources}
+    folder = ROOT / 'prebuilt/sdl3/upstream'
+    # 只对没有独立锁定上游文件的路径保留稀疏上下文。SDL_video.c 等真实入口即使
+    # 在本次补丁中仅修改函数中段，也必须用该提交的完整原文构造，不能按 hunk 标题猜函数。
+    lock = (ROOT / 'deps.lock').read_text(encoding='utf8')
+    section = re.search(r'^\[sdl3-native\]\s*\n([\s\S]*?)(?=^\[|\Z)', lock, re.M)[1]
+    pin = re.search(r'^commit\s*=\s*([a-f0-9]{40})', section, re.M)[1]
+    fixture = ROOT / 'prebuilt/sdl3/tests/fixtures' / pin[:9]
+    manifest = json.loads((fixture / 'manifest.json').read_bytes())
+    if manifest['sourceCommit'] != pin:
+        raise ValueError('SDL fixture is not the locked upstream revision')
+    complete = dict(originals or {})
+    for entry in manifest['files']:
+        name = entry['path']
+        if Path(name).name not in selected_sources:
+            continue
+        data = (fixture / name).read_bytes()
+        if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
+            raise ValueError('Pristine SDL source mismatch: ' + name)
+        if name in complete and complete[name] != data.decode('utf8').splitlines():
+            raise ValueError('SDL fixture differs from the pinned Git blob: ' + name)
+        complete[name] = data.decode('utf8').splitlines()
+    files = {name: lines for name, lines in complete.items()
+             if name in SDL_REVIEW_UNCHANGED_SOURCES or Path(name).name in selected_sources}
     for name in (folder / 'series').read_text(encoding='utf-8').splitlines():
         if not name.strip() or name.startswith('#'):
             continue
         patch = (folder / name.strip()).read_text(encoding='utf-8')
-        for section in re.split(r'^diff --git ', patch, flags=re.M)[1:]:
+        for section in re.split(r'(?=^--- [^\n]+\n\+\+\+ b/)', patch, flags=re.M)[1:]:
             match = re.search(r'^\+\+\+ b/(.+)$', section, re.M)
             if not match:
                 continue
@@ -85,7 +109,7 @@ def patch_sources(selected_sources=SDL_DESKTOP_REVIEW_SOURCES, *, applied_repo=N
                     raise ValueError(f'{name}: incomplete hunk {filename}')
                 # 首次见到上游文件时仍保留未知行占位；仅用完整旧正文确定实际偏移，
                 # 不以 hunk 行号强制拒绝 git apply 可以精确应用的前序改动。
-                if originals is None and len(old) < start + count:
+                if originals is None and filename not in complete and len(old) < start + count:
                     old.extend([None] * (start + count - len(old)))
                 start = locate_hunk(old, before, start, cursor, f'{name}: {filename}:{start + 1}')
                 output.extend(old[cursor:start])
@@ -93,6 +117,10 @@ def patch_sources(selected_sources=SDL_DESKTOP_REVIEW_SOURCES, *, applied_repo=N
                 cursor = start + count
             output.extend(old[cursor:])
             files[filename] = output
+    # Native 构建在应用补丁后同步共享头；宿主与 SDK 两种路径执行同一顺序。
+    for name, source in source_copies(ROOT).items():
+        if Path(name).name in selected_sources:
+            files[name] = copy_bytes(source).decode('utf-8').splitlines()
     # 对真实重放树按补丁的仓内路径核对；events、dynapi、video 等目录可有不同布局。
     # 有完整基线时连未被补丁触及的原文、行数一并核实。
     if applied_repo is not None:
@@ -112,7 +140,7 @@ def patch_sources(selected_sources=SDL_DESKTOP_REVIEW_SOURCES, *, applied_repo=N
 
 def originals_from_applied(applied_repo, scratch):
     """独立 CLI 可传已应用的普通源码目录。在自有输出旁的临时副本反推原文，无须另备 Git 仓。"""
-    folder = ROOT / 'prebuilt/sdl3/patches'
+    folder = ROOT / 'prebuilt/sdl3/upstream'
     patches = [folder / name for line in (folder / 'series').read_text(encoding='utf-8').splitlines()
                if (name := line.strip()) and not name.startswith('#')]
     paths = sorted(set(SDL_REVIEW_UNCHANGED_SOURCES) | {name for patch in patches
@@ -151,7 +179,7 @@ def block(source, start):
 
 
 def function(source, name):
-    match = re.search(r'^(?:static )?(?:bool|void|int|SDL_DisplayID|SDL_MouseButtonFlags|SDL_GLContext|GLFWwindow\*|const SDL_DisplayMode \*)\s*' + re.escape(name) + r'\([^;{}]*\)\s*\{', source, re.M)
+    match = re.search(r'^(?:static )?(?:bool|void|int|SDL_DisplayID|SDL_VideoDisplay\s*\*|SDL_MouseButtonFlags|SDL_GLContext|GLFWwindow\*|const SDL_DisplayMode \*)\s*' + re.escape(name) + r'\([^;{}]*\)\s*\{', source, re.M)
     if not match:
         raise ValueError(f'Production function missing: {name}')
     return block(source, match.start())
@@ -172,14 +200,22 @@ def generate_glfw_context(output):
 
 
 def generate_sdl_phone_clipboard(output):
-    """重建剪贴板补丁新增的完整 C/H 文件，测试直接编译其生产正文。"""
+    """从正式 OpenHarmony Pasteboard 实现取出共享写入及手机入口，保留原宿主测试 ABI。"""
     sources = patch_sources(SDL_PHONE_CLIPBOARD_SOURCES)
-    for name in SDL_PHONE_CLIPBOARD_SOURCES:
-        if name not in sources or UNKNOWN in sources[name]:
-            raise ValueError(f'SDL phone clipboard regression requires complete production source: {name}')
+    production = sources['SDL_openharmonyclipboard.c']
+    entry = 'OPENHARMONY_AMCL_MirrorPhoneClipboardText'
+    declaration = re.search(r'^extern bool ' + entry + r'\([^;]+\);$', sources['SDL_openharmonyclipboard.h'], re.M)
+    if declaration is None:
+        raise ValueError('SDL phone clipboard production declaration missing')
     output.mkdir(parents=True, exist_ok=True)
-    for name in SDL_PHONE_CLIPBOARD_SOURCES:
-        (output / name).write_text(sources[name], encoding='utf-8', newline='\n')
+    (output / 'SDL_amclphoneclipboard.h').write_text(
+        '#pragma once\n#include "SDL_internal.h"\n' + declaration[0] + '\n', encoding='utf8', newline='\n')
+    includes = ['"SDL_amclphoneclipboard.h"', '<database/pasteboard/oh_pasteboard.h>',
+                '<database/udmf/udmf.h>', '<database/udmf/uds.h>']
+    bodies = [function(production, name) for name in ('OPENHARMONY_WriteClipboardText', entry)]
+    (output / 'SDL_amclphoneclipboard.c').write_text(
+        '\n'.join('#include ' + header for header in includes) + '\n\n' + '\n\n'.join(bodies) + '\n',
+        encoding='utf8', newline='\n')
 
 
 def generate(output, sdl_repo=None, *, originals=None):
@@ -189,6 +225,10 @@ def generate(output, sdl_repo=None, *, originals=None):
     sdl = patch_sources(applied_repo=sdl_repo, originals=originals)
     glfw = (ROOT / 'entry/src/main/cpp/glfw/glfw_compat.cpp').read_text(encoding='utf-8')
     callbacks = (ROOT / 'entry/src/main/cpp/glfw/glfw_callbacks.cpp').read_text(encoding='utf-8')
+    # 图标是可选操作，须同时观察启动回调与真实的线程错误槽，避免只移除其中一种报错。
+    error_slot = re.findall(r'^// AMCL_GLFW_ERROR_SLOT_BEGIN\s*\n(.*?)^// AMCL_GLFW_ERROR_SLOT_END$', callbacks, re.M | re.S)
+    if len(error_slot) != 1:
+        raise ValueError('GLFW production error slot missing or ambiguous')
     gl = sdl['SDL_openharmonyopengl.c']
     window = sdl['SDL_openharmonywindow.c']
     amcl = sdl['SDL_openharmonyamcl.c']
@@ -197,7 +237,8 @@ def generate(output, sdl_repo=None, *, originals=None):
         'glfw_context': [function(glfw, name) for name in ['glfwGraphicsRestartRequired', 'recordGlfwEglFailure', 'clearEglContextOwnershipAfterDetach',
             'clearEglTlsAfterPartialDetach', 'makeGlfwContextCurrent', 'glfwMakeContextCurrent',
             'glfwOHOS_MakeContextCurrentChecked', 'glfwSwapBuffers', 'glfwSwapInterval']],
-        'glfw_monitor': [function(callbacks, 'glfwOHOS_ApplyInitialMonitor')],
+        'glfw_monitor': [error_slot[0], function(callbacks, 'glfwSetWindowIcon'),
+                         function(callbacks, 'glfwOHOS_ApplyInitialMonitor')],
         'sdl_profile': [function(gl, name) for name in ['OPENHARMONY_GLES_NativeGlRequired',
             'OPENHARMONY_GLES_EnsureUsableProfile', 'OPENHARMONY_GLES_TryPinConfig']],
         'sdl_hide': [function(desktop, 'Presented'), function(desktop, 'OPENHARMONY_DesktopCommand'), function(window, 'OPENHARMONY_HideWindow')],
@@ -218,7 +259,7 @@ def generate(output, sdl_repo=None, *, originals=None):
     if sdl_repo is not None:
         video = sdl['SDL_video.c']
         fullscreen_public = '#define SDL_REPLAYED_FULLSCREEN_API 1\n' + '\n\n'.join(function(video, name) for name in (
-            'SDL_WindowUsesHostFullscreen', 'SDL_GetDisplayForWindow', 'SDL_GetWindowFullscreenMode',
+            'SDL_WindowUsesHostFullscreen', 'GetDisplayForWindow', 'SDL_GetVideoDisplayForWindow', 'SDL_GetDisplayForWindow', 'SDL_GetWindowFullscreenMode',
             'SDL_UpdateFullscreenMode', 'SDL_SetWindowFullscreenMode', 'SDL_SetWindowFullscreen', 'SDL_SyncWindow',
             'DisplayModeChanged', 'SDL_SetDesktopDisplayMode', 'SDL_CheckWindowDisplayChanged',
             'SDL_OnWindowMoved', 'SDL_OnWindowDisplayChanged',

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "finishedAt": "2026-10-14T17:40:33.319026+08:00",
-  "sourceCommit": "32593afe25e2f1394c3425673f1b71a0122f5cd4",
-  "sourceArchiveSha256": "3d6d2de227bc426b84446f27e944db2b722a0483fb4dc7d3bcab04edb4bbcc26",
+  "finishedAt": "2026-12-07T19:40:09.891869+08:00",
+  "sourceCommit": "30fac9b95f99cda97312232be25ba55297bf9951",
+  "sourceArchiveSha256": "4ed3132fcc929d7a37b6d6da711427121d0c86363d385453670672f55f20313f",
   "patchSha256": "4af5f2259e3490eda3d4ba0c61cbbd68490fa6a8949080bc56110527c203bbb3",
   "compilerSha256": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba",
   "compiler": "OHOS (dev) clang version 15.0.4 (llvm-project 329916b990b43824d4b7e67de911fee7a966b1c8)",
@@ -23,17 +23,17 @@
     "-D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE",
     "-DAMCL_VMA_DIAGNOSTICS=0",
     "-I",
-    "D:\\dhao1\\desktop\\AMCL\\MyApplication\\prebuilt\\mod-natives\\imgui-java\\jni\\jni-headers",
+    "D:\\dhao1\\desktop\\AMCL\\.workspace\\tasks\\native-deps-1207\\worktrees\\lwjgl\\prebuilt\\mod-natives\\imgui-java\\jni\\jni-headers",
     "-I",
-    "D:\\dhao1\\desktop\\AMCL\\MyApplication\\prebuilt\\mod-natives\\imgui-java\\jni\\jni-headers\\linux",
+    "D:\\dhao1\\desktop\\AMCL\\.workspace\\tasks\\native-deps-1207\\worktrees\\lwjgl\\prebuilt\\mod-natives\\imgui-java\\jni\\jni-headers\\linux",
     "-I",
-    "E:\\AMCL\\.workspace\\build\\runtime-perf-vma-1014\\source\\modules\\lwjgl\\core\\src\\main\\c",
+    "D:\\dhao1\\desktop\\AMCL\\.workspace\\tasks\\native-deps-1207\\build\\lwjgl-inputs\\sdk-vma\\source\\modules\\lwjgl\\core\\src\\main\\c",
     "-I",
-    "E:\\AMCL\\.workspace\\build\\runtime-perf-vma-1014\\source\\modules\\lwjgl\\core\\src\\main\\c\\linux",
+    "D:\\dhao1\\desktop\\AMCL\\.workspace\\tasks\\native-deps-1207\\build\\lwjgl-inputs\\sdk-vma\\source\\modules\\lwjgl\\core\\src\\main\\c\\linux",
     "-I",
-    "E:\\AMCL\\.workspace\\build\\runtime-perf-vma-1014\\source\\modules\\lwjgl\\vma\\src\\main\\c",
+    "D:\\dhao1\\desktop\\AMCL\\.workspace\\tasks\\native-deps-1207\\build\\lwjgl-inputs\\sdk-vma\\source\\modules\\lwjgl\\vma\\src\\main\\c",
     "-I",
-    "E:\\AMCL\\.workspace\\build\\runtime-perf-vma-1014\\source\\modules\\lwjgl\\vulkan\\src\\main\\c"
+    "D:\\dhao1\\desktop\\AMCL\\.workspace\\tasks\\native-deps-1207\\build\\lwjgl-inputs\\sdk-vma\\source\\modules\\lwjgl\\vulkan\\src\\main\\c"
   ],
   "jniExports": [
     "Java_org_lwjgl_util_vma_LibVma_setupMalloc",
@@ -110,10 +110,9 @@
     "Java_org_lwjgl_util_vma_Vma_nvmaVirtualAllocate",
     "Java_org_lwjgl_util_vma_Vma_nvmaVirtualFree"
   ],
-  "originalSha256": "5971ff5e465cf6977286bb0f0167fec703c35f2767751a96d461b25ef454fb9f",
+  "originalSha256": "350ff1545445d4fcf29814afdc160093927ede9b6544b4f5505d52cfb56b1100",
   "sha256": "01099dfe0f61192b0860267ca927356e9b256aadfb207b7648762a844ac0a317",
   "size": 146216,
   "installed": true,
-  "scope": "OHOS build/ABI/diagnostic inclusion only; device allocation requires separate validation",
-  "installedAt": "2026-10-14T17:42:24.363173+08:00"
+  "scope": "OHOS build/ABI/diagnostic inclusion only; device allocation requires separate validation"
 }

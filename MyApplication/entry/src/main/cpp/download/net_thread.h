@@ -42,7 +42,7 @@ inline int64_t netThreadSteadyNowMs() {
 class NetThread {
 public:
     /** curl 回调主动结束的原因。peer 调度是本地决定；无进展仍是可回退的传输故障。 */
-    enum class CallbackStopReason { None, UserCancelled, PeerRebalance, NoProgress };
+    enum class CallbackStopReason { None, UserCancelled, PeerRebalance, NoProgress, SuffixReconnect };
     CallbackStopReason callbackStopReason() const { return callback_stop_reason_.load(std::memory_order_acquire); }
     /**
      * 构造：
@@ -145,6 +145,10 @@ public:
     /** 仅NetFile新strong/noauth/非high多段首批在发布到队列前设置，非public Spec选项。 */
     void enableColdSourceSampling() { cold_source_sampling_ = true; }
     bool coldSourceYieldUsed() const { return cold_yield_used_.load(std::memory_order_acquire); }
+
+    // 只在当前请求内连续两个有效区间都跑得快，才允许其它分段用它作为候选。
+    // 这只是调度提示，不会发布已完成、解除冷却或代替 Content-Range 和文件终检。
+    int64_t stableRangeBps(int64_t now, int& source_id) const;
 
     /** 网关失败后的下一次同逻辑源直连由原执行器继续调度，不降级为另一套队列。 */
     void requestRelayDirectRetry() { relay_direct_retry_.store(true, std::memory_order_release); }
@@ -345,7 +349,7 @@ private:
     // beginTransportAttempt 会清空，重定向或重试不可继承上一 hop 的本地结束原因/慢尾窗。
     std::atomic<CallbackStopReason> callback_stop_reason_{CallbackStopReason::None};
     std::atomic<int64_t> peer_slow_since_ms_{0};
-    // cold资格在队列发布前固定。每线程终生至多一次早让渡，used不在hop/attempt/epoch
+    // cold 资格在队列发布前固定。完成样本与在途样本共用一次让渡，used 不在 hop/attempt/epoch
     // 重置；其余候选/观察窗只由worker及其同步curl回调拥有，不与UI线程共享。
     bool cold_source_sampling_ = false;
     std::atomic<bool> cold_yield_used_{false};
@@ -354,6 +358,17 @@ private:
     int64_t cold_candidate_since_ms_ = 0;
     int cold_candidate_source_id_ = -1;
 
+    // 时间窗和切换目标由本 worker 独占。对外只发布近期较低的速度，跨跳和重试重新采样。
+    bool tryRangeHandoff(int64_t now, int64_t written);
+    int64_t range_window_at_ = 0, range_window_bytes_ = 0, range_previous_bps_ = -1;
+    int64_t range_requested_end_ = -1, range_attempt_started_ = 0, range_peak_bps_ = 0;
+    // 同时读写来源、时戳和速率。复用分段已有的来源锁，绝不能将前一次的速度归给新的来源。
+    void publishRangeSample(int64_t now, int64_t rate);
+    int64_t range_sample_at_ = 0, range_sample_bps_ = 0;
+    int range_sample_source_ = -1;
+    int live_retry_source_ = -1;
+    bool fresh_range_attempt_ = false;
+
     // v4.5b: 5 秒无数据主动断线（PCL2 §4.5）
     // onWrite 收到数据时更新，onProgress 检测超时后返回 1 让 curl 中止
     std::atomic<int64_t> last_data_receive_ms_{0};
@@ -361,6 +376,11 @@ private:
     int ordered_source_floor_ = 0;
     int64_t ordered_read_timeout_ms_ = 0;
     bool ordered_slow_read_ = false;
+    // 仅本段真正接收过正文的普通单连接文件可提前恢复一次。重定向、重新入队和
+    // 文件内部换轮均不重置，后续慢请求沿用原有容忍度，避免重复抢断弱网。
+    bool suffix_handoff_used_ = false;
+    bool fresh_suffix_attempt_ = false;
+    bool suffix_eligible_ = false;
     bool start_with_full_get_ = false;
     // 本次 transfer 的起点（performOnce 每次尝试前置）。作为 stall 看门狗在**首字节到达前**
     // 的基线：只有 last_data_receive_ms_ 时，"连上却一直不吐字节"的连接会让看门狗彻底失效，

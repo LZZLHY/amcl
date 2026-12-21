@@ -4,6 +4,7 @@
 输出树只能为新外置目录。公共SDL_Send* ABI不替身，平台来源运输/窗口资格才由fixture提供。
 每个negative必须成功编译后命中CHECK，不能用编译失败或Ready宣称验证。
 """
+from lib.sdl_recipe import materialize_headers, source_copies
 from pathlib import Path
 import argparse
 import hashlib
@@ -122,6 +123,24 @@ def render_fixture(sdl):
         fixture=fixture.replace(token,','.join('{'+','.join(map(str,row))+'}' for row in rows))
     return fixture,body
 
+def windows_sdk_includes(output):
+    """两套真实 SDL 宿主回归共用平台头，只在各自的外置编译目录生成。"""
+    text=''
+    # 此门在 Windows SDK 中显式编译 OHOS 输入消费者；新增共享图形表头依赖
+    # POSIX getpid。边界适配调用 CRT 的真实进程号，不替换图形表校验或 SDL 业务，
+    # 不删 include，也不修改正式 series/制品。只对本轮外置宿主编译提供此头。
+    posix=output/'host-posix';posix.mkdir()
+    (posix/'unistd.h').write_text('''/* Windows 宿主测试的真实进程身份适配；不授予 OHOS/辅助 SDL 设备资格。 */
+#ifndef AMCL_HOST_POSIX_UNISTD_H
+#define AMCL_HOST_POSIX_UNISTD_H
+#include <process.h>
+#define getpid _getpid
+#endif
+''',encoding='utf-8')
+    text+='target_include_directories(SDL3-static PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host-posix")\n'
+    text+='target_include_directories(SDL3-shared PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host-posix")\n'
+    return text
+
 def build(options):
     started=datetime.now().astimezone().isoformat();COMMAND_RECEIPTS.clear()
     output=external_output_path(options.out)
@@ -146,13 +165,16 @@ def build(options):
             target=(source/member.name).resolve()
             if not target.is_relative_to(source.resolve()) or member.issym() or member.islnk():raise ValueError('bad archive member')
             tar.extract(member,source,filter='data')
-    patches=ROOT/'prebuilt/sdl3/patches';applied=[]
+    patches=ROOT/'prebuilt/sdl3/upstream';applied=[]
     for line in (patches/'series').read_text(encoding='utf-8').splitlines():
         if not line.strip() or line.startswith('#'):continue
         # 使用canonical源码字节，不继承维护者全局autocrlf；与Linux受控重建采用同一patch正文。
         patch=patches/line.strip();run(['git','-c','core.autocrlf=false','apply','--check',patch],source,output/(line.strip()+'.check.log'))
         run(['git','-c','core.autocrlf=false','apply',patch],source,output/(line.strip()+'.apply.log'));applied.append(patch)
         frozen[patch]=hashlib.sha256(patch.read_bytes()).hexdigest()
+    for entry in [patches/'series', patches/'source-headers.json', *source_copies(ROOT).values()]:
+        frozen[entry] = hashlib.sha256(entry.read_bytes()).hexdigest()
+    materialize_headers(ROOT, source)
     reconstructed=recipe.patch_sources()
     sdl=(source/'src/video/openharmony/SDL_openharmonyamcl.c').read_text(encoding='utf-8')
     if sdl!=reconstructed['SDL_openharmonyamcl.c']:raise ValueError('Full git series differs from production sparse recipe')
@@ -217,19 +239,7 @@ target_compile_definitions(sdl_control PRIVATE SDL_VIDEO_DRIVER_OPENHARMONY AMCL
 target_include_directories(sdl_control PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/src" "${CMAKE_CURRENT_BINARY_DIR}/sdk/include-config-release/build_config" "${CMAKE_CURRENT_BINARY_DIR}/sdk/include-revision" "${CMAKE_CURRENT_SOURCE_DIR}/source/src/video/openharmony" "${CMAKE_CURRENT_SOURCE_DIR}/owner/input/delivery" "${CMAKE_CURRENT_SOURCE_DIR}/owner/stubs")
 '''
     if os.name=='nt':
-        # 此门在 Windows SDK 中显式编译 OHOS 输入消费者；新增共享图形表头依赖
-        # POSIX getpid。边界适配调用 CRT 的真实进程号，不替换图形表校验或 SDL 业务，
-        # 不删 include，也不修改正式 series/制品。只对本轮外置宿主编译提供此头。
-        posix=output/'host-posix';posix.mkdir()
-        (posix/'unistd.h').write_text('''/* Windows 宿主测试的真实进程身份适配；不授予 OHOS/辅助 SDL 设备资格。 */
-#ifndef AMCL_HOST_POSIX_UNISTD_H
-#define AMCL_HOST_POSIX_UNISTD_H
-#include <process.h>
-#define getpid _getpid
-#endif
-''',encoding='utf-8')
-        text+='target_include_directories(SDL3-static PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host-posix")\n'
-        text+='target_include_directories(SDL3-shared PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host-posix")\n'
+        text+=windows_sdk_includes(output)
         text+='target_compile_options(sdl_control PRIVATE /utf-8)\ntarget_compile_options(amcl_owner_shared PRIVATE /utf-8)\nset_source_files_properties(consumer.c PROPERTIES COMPILE_OPTIONS "/experimental:c11atomics")\n'
     else:text+='target_compile_definitions(sdl_control PRIVATE _GNU_SOURCE)\ntarget_link_libraries(sdl_control PRIVATE ${CMAKE_DL_LIBS} pthread)\ntarget_link_options(sdl_control PRIVATE -rdynamic)\ntarget_link_libraries(amcl_owner_shared PRIVATE ${CMAKE_DL_LIBS} pthread)\n'
     # shared SDK只作cold/Init契约探针，不声明已建立输入来源。完整消费仍由下方static真实闭包执行。
@@ -347,7 +357,8 @@ target_link_libraries(sdl_text_demand_queue PRIVATE SDL3::SDL3-static)
       # 后续portable consumer采用这些真实导出target的系统链接依赖，故也绑定生成正文。
       'cmakeExports':{name:sdk_identity(output/name,output) for name in SDK_CMAKE_EXPORT_PATHS},
       'generatedConsumer':sdk_identity(path,output),'series': [p.name for p in applied],
-      'seriesRaw':sdk_identity(patches/'series',ROOT)}
+      'seriesRaw':sdk_identity(patches/'series',ROOT),
+      'sourceHeaders':{name:sdk_identity(source/name,source) for name in source_copies(ROOT)}}
     (output/'summary.json').write_text(json.dumps({'schema':2,'pin':commit,'modes':facts,'ownerSources':source_hashes,
         'startedAt':started,'completedAt':datetime.now().astimezone().isoformat(),'commands':COMMAND_RECEIPTS,
         'sdkFinal':sdk_final,

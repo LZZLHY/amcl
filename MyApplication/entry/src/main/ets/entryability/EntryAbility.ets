@@ -40,6 +40,7 @@ import { getInputDeviceMonitor } from 'gamecontrol';
 import { setControlNativeSink, ControlNativeSink } from 'gamecontrol';
 import { getInputSourceRegistry } from 'gamecontrol';
 import { setSystemNativeBridge, SystemNativeBridge } from 'feature_system';
+import { MessageLifecycle } from '../announcements/MessageLifecycle';
 import { GameStorage, PreferenceManager } from 'feature_system';
 
 // 2026-05-10（LOG-P0-3）：从 'testTag' 占位符迁移到 LogTags.ENTRY_ABILITY，
@@ -58,7 +59,9 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     DiagnosticPolicy.configure(ProductBuildProfile.developerDiagnostics, testNapi.getDiagnosticCapabilities());
     // 冷启动仅恢复沙箱中已经批准的开发会话，专用唤醒参数独立于正常业务 Want。
-    if (ProductQa.activate(this.context, want, true)) want = {};
+    const qaEntry = ProductQa.activate(this.context, want, true);
+    MessageLifecycle.created(want, qaEntry);
+    if (qaEntry) want = {};
     DistributionPolicy.configure(ProductBuildProfile.storeChannel ? DistributionChannel.Store : DistributionChannel.Sideload);
     // 私有准入初始化失败仅关闭运行，版本和文件管理仍可用；旧票据不靠偏好缓存续期。
     try { GameRunAdmission.initialize(this.context); }
@@ -224,7 +227,9 @@ export default class EntryAbility extends UIAbility {
   /** 「打开方式」热启动：app 已在运行时点击 .json 文件会走这里，暂存 uri 触发导入。 */
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     // 会话开场之后的查询和操作不再触发 Ability 的前台切换。
-    if (ProductQa.activate(this.context, want, false)) return;
+    if (ProductQa.activate(this.context, want, false)) { MessageLifecycle.internalReturn(); return; }
+    if (want.parameters?.['gameExitActivityId'] !== undefined || want.parameters?.['amclSideloadUpdateTransaction'] !== undefined ||
+      want.parameters?.['amclReturnFromGame'] === true) MessageLifecycle.internalReturn();
     // 自动重启也可能抵达用户已打开的新实例，热启动与冷启动使用同一身份核验。
     if (!ProductBuildProfile.storeChannel) {
       const id = want.parameters?.['amclSideloadUpdateTransaction'];
@@ -365,16 +370,18 @@ export default class EntryAbility extends UIAbility {
       // 沉浸式全屏
       this.windowClass.setWindowLayoutFullScreen(true);
 
-      // 安全区域高度存入 AppStorage 供页面使用
-      let topArea = this.windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-      let bottomArea = this.windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       // 2026-05-23 API NEXT 迁移：UIAbility 里没有 this.getUIContext()，
       // 改走 windowClass.getUIContext().px2vp(...)（旧的全局 px2vp 已弃用）。
       let uiContext = this.windowClass.getUIContext();
       // 各弹窗和 Sheet 共享实时窗口高度；旋转、分屏和桌面缩窗时同步更新。
       this.windowClass.on('windowSizeChange', this.updateWindowSize);
-      AppStorage.setOrCreate<number>('topRectHeight', uiContext.px2vp(topArea.topRect.height));
-      AppStorage.setOrCreate<number>('bottomRectHeight', uiContext.px2vp(bottomArea.bottomRect.height));
+      // 旋转时尺寸和挖孔区域不保证同时回调。特别是左右翻转，窗口大小可能完全不变。
+      this.refreshLauncherInsets_();
+      try {
+        this.windowClass.on('avoidAreaChange', this.updateLauncherInsets_);
+      } catch (error) {
+        AppLogger.warn(TAG, 'Failed to observe launcher avoid areas', error as Object, LOG_DOMAIN_LAUNCH);
+      }
       // 2026-05-23：屏幕高度（vp）也缓存进来，给 SheetSizes 这种非组件工具函数读，
       // 让它们不必再调已弃用的全局 px2vp（display API 在工具函数里没有 UIContext）。
       try {
@@ -397,6 +404,8 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     this.windowClass?.off('windowSizeChange', this.updateWindowSize);
+    try { this.windowClass?.off('avoidAreaChange', this.updateLauncherInsets_); }
+    catch (error) { AppLogger.warn(TAG, 'Failed to release avoid area listener', error as Object, LOG_DOMAIN_LAUNCH); }
     AppLogger.info(TAG, 'Ability onWindowStageDestroy', LOG_DOMAIN_LAUNCH);
   }
 
@@ -405,11 +414,34 @@ export default class EntryAbility extends UIAbility {
     const ui = this.windowClass.getUIContext();
     AppStorage.setOrCreate<number>('screenHeightVp', ui.px2vp(size.height));
     AppStorage.setOrCreate<number>('screenWidthVp', ui.px2vp(size.width));
-    const top = this.windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-    const bottom = this.windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-    AppStorage.setOrCreate<number>('topRectHeight', ui.px2vp(top.topRect.height));
-    AppStorage.setOrCreate<number>('bottomRectHeight', ui.px2vp(bottom.bottomRect.height));
+    this.refreshLauncherInsets_();
   };
+
+  /** 键盘由系统 Sheet 或当前输入区避让，不把临时键盘高度计入窗口方向和安全区。 */
+  private updateLauncherInsets_ = (change: window.AvoidAreaOptions): void => {
+    if (change.type === window.AvoidAreaType.TYPE_SYSTEM || change.type === window.AvoidAreaType.TYPE_CUTOUT ||
+      change.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) this.refreshLauncherInsets_();
+  };
+
+  /** 系统栏与挖孔可能指向同一块区域，按边取最大值而不重复叠加。 */
+  private refreshLauncherInsets_(): void {
+    const win = this.windowClass;
+    if (win === null) return;
+    try {
+      const ui = win.getUIContext();
+      const system = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const indicator = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      AppStorage.setOrCreate<number>('topRectHeight', ui.px2vp(system.topRect.height));
+      AppStorage.setOrCreate<number>('bottomRectHeight', ui.px2vp(indicator.bottomRect.height));
+      const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      AppStorage.setOrCreate<number>('leftRectWidth', ui.px2vp(Math.max(system.leftRect.width,
+        cutout.leftRect.width, indicator.leftRect.width)));
+      AppStorage.setOrCreate<number>('rightRectWidth', ui.px2vp(Math.max(system.rightRect.width,
+        cutout.rightRect.width, indicator.rightRect.width)));
+    } catch (error) {
+      AppLogger.warn(TAG, 'Failed to refresh launcher avoid areas', error as Object, LOG_DOMAIN_LAUNCH);
+    }
+  }
 
   onForeground(): void {
     // 前台wake与退避timer共享一个补写事务；日志坏盘不在后台常驻轮询。
@@ -460,6 +492,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    MessageLifecycle.left(Date.now());
     getTaskActivityOwner().setForeground(false);
     ModAudioRuntime.setForeground(false);
     // 后台期间系统可能不再派发触摸 UP/CANCEL；与 GameAbility 保持同一取消边界。

@@ -4,18 +4,18 @@
  * 缺失文件保留精确身份并提交部分收据；目录、格式或持久记录错误属于致命失败，保留恢复现场。
  */
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { BusinessError } from '@kit.BasicServicesKit';
 import { ActivityLogger, LOG_DOMAIN_DOWNLOAD, ensureDirSync, removeDirRecursive,
   MODPACK_PENDING_FILE } from 'commons';
 import { DownloadManager, DownloadFileSpec, DownloadTaskSpec, DownloadTaskView,
   McVersionTask, ModLoaderType, decompressFile, UnifiedTaskView, computeFileSha1, computeFileSha512,
+  PhaseRunner, PhaseProgress, PhaseContext, InstallPhase,
   claimVersionInstall, newVersionInstallOwner, isSupportedInstallerLoader } from 'feature_core';
 import { ModpackPlan, ModpackFile, ModpackLoader, ModpackEnv, ModpackProblem,
-  parseModrinthIndex, parseCurseForgeManifest, safeRelPath, safeBaseName, modpackFileKey } from './ModpackManifest';
-import { ModpackPackageCandidate, discoverModpackPackages, materializeModpackPackage, preflightModpackArchive } from './ModpackPackage';
-import { parseInstancePackage, discoverInstanceDataRoots, isInstanceContentPath } from './ModpackInstance';
+  safeRelPath, safeBaseName, modpackFileKey } from './ModpackManifest';
+import { ModpackPackageCandidate } from './ModpackPackage';
+import { discoverInstanceDataRoots, isInstanceContentPath } from './ModpackInstance';
 import { buildModpackDownloadUrls } from './ModpackDownloadUrls';
-import { ModpackSnapshot, ModpackMissingItem, writeModpackSnapshot, readModpackSnapshot,
+import { ModpackSnapshot, ModpackMissingItem, readModpackSnapshot,
   MODPACK_ICON_FILE, MODPACK_SNAPSHOT_FILE } from './ModpackSnapshot';
 import { processModpackLaunchConfig } from './ModpackPostProcessor';
 import { ModpackInstallSession, ModpackOverrideReceipt, modpackWorkDir, saveModpackSession, loadModpackSession,
@@ -23,7 +23,13 @@ import { ModpackInstallSession, ModpackOverrideReceipt, modpackWorkDir, saveModp
   writeModpackJsonAtomic, ModpackSourceReceipt, saveModpackSource, loadModpackSource, ModpackRecoveryKind,
   assertModpackRecoveryAvailable, readModpackRecoveryDismissal, saveModpackRecoveryDismissal } from './ModpackInstallSession';
 import { assertNoModpackJournalWriter } from './ModpackOverrideJournal';
-import { disableFilename } from './ModInstaller';
+import { assertPendingOwner, disabledModTarget, ensureInstanceParent, OverrideWrite } from './ModpackDelivery';
+import { ModpackProgress } from './ModpackStages';
+import { LocalModScanControl } from './ModScanWork';
+import { unpackModpack, expandModpack, parseModpack, persistModpack, commitModpack,
+  cleanModpack, prepareModpackFiles, flushModpackPaths, inspectOverrides, writeOverrides, planOverridePaths, inspectPackTargets, PackTarget } from './ModpackFileWork';
+
+export { ModpackProgress } from './ModpackStages';
 
 const TAG = 'ModpackInstaller';
 /** CF 文件的精确解析结果；目录来自模块/项目元数据，绝不把 ZIP 一律塞进 mods。 */
@@ -60,17 +66,25 @@ export interface ModpackInstallRequest {
   resolveCfFile?: CfFileResolver;
   onPhase?: (p: ModpackProgress) => void;
 }
-export interface ModpackProgress {
-  phase: string;
-  message: string;
-  current: number;
-  total: number;
-  bytesDone: number;
-  bytesTotal: number;
-  speedBps: number;
-  etaSeconds: number;
-  innerProgress: number;
+interface OverrideLayer {
+  root: string;
+  layer: string;
+  files: string[];
 }
+
+type ReportStage = (event: PhaseProgress) => void;
+
+/** 只在本次提交期累计真正激活的目标。作者覆盖同一路径只替换其大小，不重复累计。 */
+class DeliveredContent {
+  private sizes_: Map<string, number> = new Map<string, number>();
+  bytes: number = 0;
+  count(): number { return this.sizes_.size; }
+  add(path: string, size: number): void {
+    this.bytes += Math.max(0, size) - (this.sizes_.get(path) ?? 0);
+    this.sizes_.set(path, Math.max(0, size));
+  }
+}
+
 export interface ModpackInstallResult {
   versionName: string;
   plan: ModpackPlan;
@@ -86,24 +100,44 @@ export class ModpackInstaller {
   activityId: number = 0;
   private session_: ModpackInstallSession | undefined = undefined;
   private cancelled_: boolean = false;
+  private stopping_: boolean = false;
+  private runner_: PhaseRunner | undefined = undefined;
+  private control_: LocalModScanControl = new LocalModScanControl();
   private dmIds_: number[] = [];
   private baseTasks_: McVersionTask[] = [];
   private activeBase_: McVersionTask | undefined = undefined;
+  // 只在同一活动的暂停/继续之间保留交付集合。新尝试不把旧目录里的文件冒充本轮新增。
+  private delivered_: DeliveredContent = new DeliveredContent();
 
   getSession(): ModpackInstallSession | undefined { return this.session_; }
-  beginAttempt(): void { this.cancelled_ = false; }
+  beginAttempt(resuming: boolean = false): void {
+    this.cancelled_ = false;
+    this.stopping_ = false;
+    if (!resuming) this.delivered_ = new DeliveredContent();
+    this.control_ = new LocalModScanControl();
+  }
   isCancelled(): boolean { return this.cancelled_; }
 
   /** 只发取消请求；调用方仍须等待当前执行 Promise 和 native owner 释放后再允许删除。 */
   requestCancel(): void {
+    if (this.cancelled_) return;
     this.cancelled_ = true;
+    this.runner_?.cancel(false);
+    this.stopWork_();
+  }
+
+  /** 兄弟分支首错也要停掉传输，但不能把原错误改判为用户取消。 */
+  private stopWork_(): void {
+    if (this.stopping_) return;
+    this.stopping_ = true;
+    this.control_.cancel();
     for (let id of this.dmIds_) { try { DownloadManager.instance().cancel(id); } catch (e) { /* 已结束 */ } }
     const base = this.activeBase_;
     if (base !== undefined) base.cancel(false).catch((): void => {});
   }
 
   private checkCancelled_(): void {
-    if (this.cancelled_) throw new Error('整合包安装已取消');
+    if (this.cancelled_ || this.stopping_) throw new Error('整合包安装已取消');
   }
 
   /** 保留无法释放的 owner；失败时上层不得清理或启动下一轮。 */
@@ -154,7 +188,7 @@ export class ModpackInstaller {
 
   private remember_(id: number): void {
     if (id > 0 && this.dmIds_.indexOf(id) < 0) this.dmIds_.push(id);
-    if (this.cancelled_) { try { DownloadManager.instance().cancel(id); } catch (e) { /* 已结束 */ } }
+    if (this.cancelled_ || this.stopping_) { try { DownloadManager.instance().cancel(id); } catch (e) { /* 已结束 */ } }
   }
 
   /**
@@ -219,7 +253,7 @@ export class ModpackInstaller {
       saveModpackSource(req.filesDir, source);
     }
     this.checkCancelled_();
-    this.phase_(req, 'pack', '正在准备整合包归档', 0, 1);
+    this.phase_(req, 'pack', req.archivePath ? '正在读取本地归档' : '正在准备整合包归档', 0, 0);
     let archive = work + '/archive.zip';
     if (req.archivePath !== undefined && req.archivePath.length > 0) {
       // 选择器已直接交付本任务归档；旧来源和其他借读文件仍需复制。
@@ -240,6 +274,7 @@ export class ModpackInstaller {
     }
     await this.settleNativeOwners();
     this.checkCancelled_();
+    this.phase_(req, 'extracting', '正在核对归档大小和摘要', 0, 0);
     // 本地输入也核对已提供的归档元数据；SHA-1 已足以绑定来源归档和其中 overrides。
     if (req.archiveSize !== undefined && req.archiveSize > 0 && fs.statSync(archive).size !== req.archiveSize) {
       throw new Error('整合包归档大小与所选文件不一致');
@@ -253,16 +288,10 @@ export class ModpackInstaller {
       throw new Error('整合包归档 SHA-512 与所选文件不一致');
     }
     this.checkCancelled_();
-    this.phase_(req, 'extracting', '正在解压归档；取消会等待此步骤安全结束', 0, 1);
-    let extracted = work + '/extracted';
-    // 这是本任务独占目录，平台解压 Promise 收敛后才允许下一次重建。
-    removeDirRecursive(extracted);
-    ensureDirSync(extracted);
-    // 中央目录预检在平台第一次写出条目之前执行，拒绝穿越、链接与展开预算越界。
-    preflightModpackArchive(archive);
-    await decompressFile(archive, extracted);
+    this.phase_(req, 'extracting', '正在校验并解压归档，取消会等待此步骤结束', 0, 0);
+    let candidates = await unpackModpack(work);
     this.checkCancelled_();
-    let candidates = await discoverModpackPackages(work, (): boolean => this.cancelled_);
+    this.phase_(req, 'manifest', '正在检查客户端与安装清单', 0, 0);
     candidates = this.expandDataRoots_(work, candidates);
     if (candidates.length === 0) throw new Error('归档内没有可识别的客户端整合包或完整实例；请确认包含清单、内层整合包或 versions 目录');
     if (candidates.length > 64) throw new Error('归档客户端候选过多，请选择单独的整合包或实例归档');
@@ -282,7 +311,7 @@ export class ModpackInstaller {
     };
     this.session_ = session;
     // 先保存原始计划，即使 CF 查询期间取消/退出，仍有可恢复的精确 project/file ID。
-    saveModpackSession(req.filesDir, session);
+    await persistModpack(req.filesDir, session);
     return this.finishPackagePreparation_(req, session);
   }
 
@@ -350,15 +379,15 @@ export class ModpackInstaller {
     if (candidate.kind === 'archive') {
       const previous = session.packageCandidates ?? [];
       const previousId = session.selectedPackageId;
-      this.phase_(req, 'resolving', '正在展开所选整合包', 0, 1);
+      this.phase_(req, 'manifest', '正在展开所选整合包', 0, 1);
       const discovered = this.expandDataRoots_(work,
-        await materializeModpackPackage(work, candidate, (): boolean => this.cancelled_));
+        await expandModpack(work, candidate));
       this.checkCancelled_();
       if (discovered.length === 0) throw new Error('所选内包没有可识别的客户端或实例');
       if (discovered.length > 64) throw new Error('所选内包中的客户端候选过多');
       session.packageCandidates = discovered;
       session.selectedPackageId = discovered.length === 1 ? discovered[0].id : '';
-      saveModpackSession(req.filesDir, session);
+      await persistModpack(req.filesDir, session);
       try { return await this.finishPackagePreparation_(req, session); }
       catch (error) {
         // 单一子载荷的语义检查可能失败；回滚并持久保存父候选，不能丢掉同归档的好包。
@@ -366,14 +395,14 @@ export class ModpackInstaller {
         session.selectedPackageId = previousId;
         session.packageReady = false;
         session.packageRoot = undefined;
-        saveModpackSession(req.filesDir, session);
+        await persistModpack(req.filesDir, session);
         throw error as Error;
       }
     }
     const root = work + '/' + candidate.root;
-    const parsed = candidate.kind === 'modrinth' ? parseModrinthIndex(fs.readTextSync(root + '/modrinth.index.json'))
-      : candidate.kind === 'curseforge' ? parseCurseForgeManifest(fs.readTextSync(root + '/manifest.json'))
-      : parseInstancePackage(root, candidate.kind, candidate.versionId, candidate.gameDir);
+    this.phase_(req, 'manifest', '正在读取安装清单', 0, 0);
+    const parsed = await parseModpack(root, candidate, this.control_);
+    this.checkCancelled_();
     const loader = toModLoaderType(parsed.plan.loaderType);
     if (loader !== null && !isSupportedInstallerLoader(loader))
       throw new Error('当前启动器尚不支持该整合包的加载器：' + parsed.plan.loaderType);
@@ -384,11 +413,11 @@ export class ModpackInstaller {
     session.missing = parsed.plan.problems.slice();
     session.packageRoot = candidate.root;
     session.packageReady = true;
-    saveModpackSession(req.filesDir, session);
+    await persistModpack(req.filesDir, session);
     if (session.plan.files.some((file: ModpackFile): boolean => file.cfProjectId !== undefined))
       await this.resolveCfFiles_(req, session, false);
     this.checkCancelled_();
-    saveModpackSession(req.filesDir, session);
+    await persistModpack(req.filesDir, session);
     return session;
   }
 
@@ -440,69 +469,30 @@ export class ModpackInstaller {
     if (!session.confirmed) throw new Error('请先确认整合包安装内容');
     this.checkCancelled_();
     await this.verifyPackagePayload_(req, session);
+    this.checkCancelled_();
     let release = this.reserve_(req, session);
     let versionDir = req.mcDir + '/versions/' + session.versionName;
     try {
       session.complete = false;
       session.missing = session.plan.problems.filter((p: ModpackProblem): boolean => p.required !== false);
-      saveModpackSession(req.filesDir, session);
+      await persistModpack(req.filesDir, session);
       if (session.plan.files.some((file: ModpackFile): boolean => file.cfProjectId !== undefined))
         await this.resolveCfFiles_(req, session, true);
       this.checkCancelled_();
-      if (!session.baseReady) {
-        this.phase_(req, 'base', '正在创建基础版本和加载器', 0, 1);
-        let base = new McVersionTask(session.plan.gameVersion, toModLoaderType(session.plan.loaderType),
-          session.plan.loaderVersion, session.versionName, req.mcDir, req.filesDir, session.id);
-        this.baseTasks_.push(base);
-        base.view.startedAtMs = this.activityId;
-        this.activeBase_ = base;
-        base.onProgress = (v: UnifiedTaskView): void => {
-          let progress: ModpackProgress = { phase: 'base', message: '基础版本：' + v.currentLabel,
-            current: v.filesDone, total: v.filesTotal, bytesDone: v.bytesDone, bytesTotal: v.bytesTotal,
-            speedBps: v.speedBps, etaSeconds: v.etaSeconds, innerProgress: v.progress / 100 };
-          req.onPhase?.(progress);
-        };
-        try { await base.start(); } finally { this.activeBase_ = undefined; }
-        await this.settleNativeOwners();
-        this.checkCancelled_();
-        session.baseReady = true;
-        saveModpackSession(req.filesDir, session);
-      }
-      this.assertOwner_(versionDir, session.id);
-      await this.downloadFiles_(req, session, versionDir);
+      await this.runPlan_(req, session, versionDir, this.delivered_);
+      // PhaseRunner 所有分支及其写入者已归还。提交后不再因迟到取消而撤销成功的实例。
       this.checkCancelled_();
-      if (!session.overridesApplied) {
-        this.phase_(req, 'overrides', '正在应用覆盖文件', 0, 1);
-        const work = modpackWorkDir(req.filesDir, session.id);
-        let root = session.packageRoot !== undefined ? work + '/' + session.packageRoot : findModpackRoot(work + '/extracted');
-        if (root.length === 0) throw new Error('恢复所需的整合包覆盖文件不存在，请保留当前实例并重新导入归档');
-        for (let dir of session.plan.overrideDirs) {
-          let src = dir === '.' ? root : root + '/' + dir;
-          if (!dirExists(src)) {
-            // 无额外配置的标准包可合法省略空覆盖目录；有真实内容却落在别处时须明确诊断。
-            if (session.plan.source === 'modrinth') continue;
-            if (session.plan.contentOnly === true || this.hasInstanceData_(root, session.plan.instanceVersionId)
-              || this.hasInstanceData_(root + '/.minecraft', session.plan.instanceVersionId))
-              throw new Error('整合包声明的覆盖目录不存在：' + dir + '；归档内容目录与清单不一致');
-            continue;
-          }
-          let layer = dir;
-          if (dirExists(src + '/.minecraft') && this.hasInstanceData_(src + '/.minecraft', session.plan.instanceVersionId)) {
-            if (this.hasInstanceData_(src, session.plan.instanceVersionId)) throw new Error('覆盖目录同时含共享内容与 .minecraft 内容，不能猜选数据根');
-            // 仅存在一个有实际游戏内容的包装根时剥离这一层；来源校验仍引用原归档路径。
-            src += '/.minecraft';
-            layer = (dir === '.' ? '__root__' : dir) + '/.minecraft';
-          }
-          await this.copyOverrides_(req, session, src, versionDir, '', layer);
-        }
-        session.overridesApplied = true;
-        saveModpackSession(req.filesDir, session);
-      }
-      this.checkCancelled_();
+      // 暂停可能抵达最后一批交付与收据之间。本轮已交付的内容在重新规划后可能没有对应下载行。
+      const committing = (message: string): void => {
+        req.onPhase?.({ phase: 'commit', message: message, current: 0, total: 0, innerProgress: 0,
+          bytesDone: 0, bytesTotal: 0, speedBps: 0, etaSeconds: -1,
+          contentFiles: this.delivered_.count(), contentBytes: this.delivered_.bytes });
+      };
+      committing('正在保存实例信息');
       // 覆盖文件是包作者声明的最终内容，已提供同路径内容时不再保留下载阶段的缺失记录。
       session.missing = session.missing.filter((p: ModpackProblem): boolean =>
         p.path === undefined || session.overrideFiles.indexOf(p.path) < 0);
-      await this.downloadIcon_(req, session, versionDir);
+      await this.activateIcon_(session, versionDir, req.filesDir);
       this.checkCancelled_();
       let post = processModpackLaunchConfig(versionDir);
       for (let note of post.notes) if (session.warnings.indexOf(note) < 0) session.warnings.push(note);
@@ -518,10 +508,11 @@ export class ModpackInstaller {
       };
       this.checkCancelled_();
       // 收据是提交边界；写失败保留 pending，不产生“已完成”的假终态。
-      writeModpackSnapshot(versionDir, snapshot);
+      await commitModpack(versionDir, snapshot);
       session.complete = true;
-      saveModpackSession(req.filesDir, session);
+      await persistModpack(req.filesDir, session);
       fs.unlinkSync(versionDir + '/' + MODPACK_PENDING_FILE);
+      committing('正在清理安装临时文件');
       await this.cleanupCommittedCache_(req, session);
       this.phase_(req, 'done', session.missing.length > 0 ? '安装完成，部分内容待补齐' : '整合包安装完成', 1, 1);
       new ActivityLogger(this.activityId).info(TAG, 'install committed: ' + session.id
@@ -531,8 +522,189 @@ export class ModpackInstaller {
         recommendedMaxMemMb: post.recommendedMaxMemMb };
     } finally {
       // 未收敛时不删除现场，也不释放内存预约；持久 pending 不能代替当前执行租约。
-      try { await this.settleNativeOwners(); } finally { release(); }
+      try { await this.settleNativeOwners(); } finally {
+        // 只有未结束的暂停会再用到本次路径集合。成功或失败后的任务卡无需常驻另一份包内文件索引。
+        if (!this.cancelled_ || session.complete) this.delivered_ = new DeliveredContent();
+        release();
+      }
     }
+  }
+
+  /** 共享版本执行器的依赖、失败取消和等待屏障。只有临时区传输可以和基础游戏并行；
+   * 正式激活必须等待基础安装与内容传输均停写，覆盖层和最终收据始终按顺序提交。 */
+  private async runPlan_(req: ModpackInstallRequest, session: ModpackInstallSession, versionDir: string,
+    delivered: DeliveredContent): Promise<void> {
+    const context: PhaseContext = { taskId: session.id, versionName: session.versionName,
+      gameVersion: session.plan.gameVersion, loaderType: session.plan.loaderType, mcDir: req.mcDir, filesDir: req.filesDir };
+    const selected = new Set<string>(session.selectedOptional);
+    const chosen = session.plan.files.filter((file: ModpackFile): boolean =>
+      file.env === ModpackEnv.REQUIRED || (file.env === ModpackEnv.OPTIONAL && selected.has(modpackFileKey(file))));
+    const pending: ModpackFile[] = [];
+    const phases: InstallPhase[] = [];
+    const dependencies: Record<string, string[]> = {};
+    const ready: string[] = [];
+    const stop = (): void => { this.stopWork_(); };
+    // 图标只借用必要步骤的执行时间。最后一个必要分支结束就停止慢图标，仍由同一
+    // PhaseRunner 等它的真实退出与句柄释放。这里不能用进度达到 100% 代替实际完成。
+    let required = 0;
+    const add = (name: string, weight: number, deps: string[], run: (report: ReportStage) => Promise<void>): void => {
+      dependencies[name] = deps.slice();
+      required++;
+      phases.push(new InstallPhase(name, weight, async (report: ReportStage): Promise<void> => {
+        await run(report);
+        if (--required === 0) this.stopOptionalIcon_();
+      }, stop));
+    };
+    // 未取得基础清单时使用保守估计。文件分支依据已选内容大小和数量定权，补齐跳过已完成分支。
+    const reused = session.baseReady;
+    if (!reused) {
+      add('base', 256, [], async (report: ReportStage): Promise<void> => {
+        await this.installBase_(req, session, report);
+      });
+      ready.push('base');
+    }
+    if (chosen.length > 0) {
+      let size = 0;
+      for (const file of chosen) size += file.size > 0 ? file.size : 1024 * 1024;
+      add('files', Math.max(8, size / 1048576), [], async (report: ReportStage): Promise<void> => {
+        await this.stageFiles_(req, session, versionDir, chosen, pending, report);
+      });
+      ready.push('files');
+    }
+    if (chosen.length > 0) {
+      add('activate', Math.max(2, chosen.length / 8), ready, async (report: ReportStage): Promise<void> => {
+        this.assertOwner_(versionDir, session.id);
+        await this.activateFiles_(req, session, versionDir, pending, delivered, report);
+      });
+      ready.splice(0, ready.length, 'activate');
+    }
+    if (!session.overridesApplied && session.plan.overrideDirs.length > 0) {
+      // 按真实枚举结果为所有覆盖层建立同一个分母。大量小配置的工时由文件数主导，不能只看压缩大小。
+      this.phase_(req, 'planning', '正在统计安装文件', 0, 0);
+      const layers = await this.planOverrides_(req, session);
+      const entries = layers.reduce((sum: number, layer: OverrideLayer): number => sum + layer.files.length, 0);
+      this.checkCancelled_();
+      if (entries > 0) {
+        const weight = Math.max(3, entries / 8, session.archiveSize / 2097152);
+        add('overrides', weight, ready, async (report: ReportStage): Promise<void> => {
+          this.assertOwner_(versionDir, session.id);
+          await this.applyOverrides_(req, session, versionDir, layers, entries, delivered, report);
+        });
+      } else session.overridesApplied = true;
+    }
+    const iconPath = modpackWorkDir(req.filesDir, session.id) + '/icon.png';
+    // 只信本安装器已收到成功回调且仍是普通文件的图标，冷启动不能把残留的半文件当成成品。
+    if (this.completedIcon_ !== iconPath || !fileExists(iconPath)) this.completedIcon_ = '';
+    if (required > 0 && !this.completedIcon_ && session.iconUrl.length > 0 && !pathExists(versionDir + '/' + MODPACK_ICON_FILE)) {
+      dependencies['icon'] = [];
+      phases.push(new InstallPhase('icon', 1, async (_report: ReportStage): Promise<void> => {
+        await this.stageIcon_(iconPath, req, session);
+      }, stop));
+    }
+    const plan = phases.map((item: InstallPhase): string => item.name);
+    plan.push('commit');
+    req.onPhase?.({ phase: 'plan', plan: plan, reusedBase: reused, current: 0, total: 0, innerProgress: 0,
+      message: '', bytesDone: 0, bytesTotal: 0, speedBps: 0, etaSeconds: -1 });
+    this.checkCancelled_();
+    const logger = new ActivityLogger(this.activityId);
+    const starts = new Map<string, number>();
+    const runner = new PhaseRunner(phases, context, dependencies);
+    this.runner_ = runner;
+    try {
+      await runner.run((s: PhaseProgress): void => {
+        if (this.cancelled_ || this.stopping_) return;
+        if (!starts.has(s.phase)) {
+          starts.set(s.phase, Date.now());
+          logger.info(TAG, 'stage start ' + s.phase, LOG_DOMAIN_DOWNLOAD);
+        }
+        if (s.status === 'done') logger.info(TAG, 'stage end ' + s.phase +
+          ' ms=' + (Date.now() - (starts.get(s.phase) ?? Date.now())) + ' verified=' + (s.verifiedFiles ?? 0), LOG_DOMAIN_DOWNLOAD);
+        req.onPhase?.({ phase: s.phase, message: s.message, current: s.current ?? 0, total: s.total ?? 0,
+          innerProgress: s.phaseProgress ?? 0, speedBps: s.speedBps, etaSeconds: -1,
+          bytesDone: s.bytesDone ?? 0, bytesTotal: s.bytesTotal ?? 0, sample: s,
+          skipped: s.phase === 'icon' && s.status === 'done' && !this.completedIcon_ });
+      });
+      if (!session.overridesApplied && session.plan.overrideDirs.length === 0) session.overridesApplied = true;
+    } catch (error) {
+      const failed = runner.getFailedPhase();
+      if (failed && !this.cancelled_) req.onPhase?.({ phase: failed, failed: true, current: 0, total: 0,
+        innerProgress: 0, speedBps: 0, etaSeconds: -1, bytesDone: 0, bytesTotal: 0, message: (error as Error).message });
+      throw error as Error;
+    } finally {
+      this.runner_ = undefined;
+      await this.settleNativeOwners();
+    }
+  }
+
+  private async installBase_(req: ModpackInstallRequest, session: ModpackInstallSession, report: ReportStage): Promise<void> {
+    this.checkCancelled_();
+    const base = new McVersionTask(session.plan.gameVersion, toModLoaderType(session.plan.loaderType),
+      session.plan.loaderVersion, session.versionName, req.mcDir, req.filesDir, session.id);
+    this.baseTasks_.push(base);
+    base.view.startedAtMs = this.activityId;
+    base.embedded = true;
+    this.activeBase_ = base;
+    base.onProgress = (v: UnifiedTaskView): void => {
+      report({ phase: 'base', message: v.currentLabel || '正在安装基础游戏', current: v.filesDone, total: v.filesTotal,
+        bytesDone: v.processedBytes ?? v.bytesDone, bytesTotal: v.plannedBytes ?? v.bytesTotal, children: v.stages,
+        speedBps: v.speedBps, progress: v.progress / 100, verifiedBytes: v.verifiedBytes, verifiedFiles: v.verifiedFiles,
+        receivedBytes: v.receivedBytes, cachedBytes: v.cachedBytes });
+    };
+    try {
+      await base.start();
+      // 基础游戏已提交。无论另一分支是否刚好取消，都要保留真实完成事实，避免下一轮重复建实例。
+      session.baseReady = true;
+      await persistModpack(req.filesDir, session);
+    } finally {
+      this.activeBase_ = undefined;
+      base.onProgress = null;
+    }
+  }
+
+  /** 每层只枚举一次。保留作者顺序，同路径在后续层出现时仍需逐层核实写前摘要。 */
+  private async planOverrides_(req: ModpackInstallRequest, session: ModpackInstallSession): Promise<OverrideLayer[]> {
+    const layers: OverrideLayer[] = [];
+    const work = modpackWorkDir(req.filesDir, session.id);
+    let root = session.packageRoot !== undefined ? work + '/' + session.packageRoot : findModpackRoot(work + '/extracted');
+    if (root.length === 0) throw new Error('恢复所需的整合包覆盖文件不存在，请保留当前实例并重新导入归档');
+    for (let dir of session.plan.overrideDirs) {
+      let src = dir === '.' ? root : root + '/' + dir;
+      if (!dirExists(src)) {
+        // 无额外配置的标准包可合法省略空覆盖目录；有真实内容却落在别处时须明确诊断。
+        if (session.plan.source === 'modrinth') continue;
+        if (session.plan.contentOnly === true || this.hasInstanceData_(root, session.plan.instanceVersionId)
+          || this.hasInstanceData_(root + '/.minecraft', session.plan.instanceVersionId))
+          throw new Error('整合包声明的覆盖目录不存在：' + dir + '；归档内容目录与清单不一致');
+        continue;
+      }
+      let layer = dir;
+      if (dirExists(src + '/.minecraft') && this.hasInstanceData_(src + '/.minecraft', session.plan.instanceVersionId)) {
+        if (this.hasInstanceData_(src, session.plan.instanceVersionId)) throw new Error('覆盖目录同时含共享内容与 .minecraft 内容，不能猜选数据根');
+        // 仅存在一个有实际游戏内容的包装根时剥离这一层；来源校验仍引用原归档路径。
+        src += '/.minecraft';
+        layer = (dir === '.' ? '__root__' : dir) + '/.minecraft';
+      }
+      const files = await planOverridePaths(src, '', layer, session.versionName,
+        session.plan.instanceVersionId ?? '', session.plan.contentOnly === true, this.control_);
+      this.checkCancelled_();
+      if (files.length) layers.push({ root: src, layer: layer, files: files });
+    }
+    return layers;
+  }
+
+  private async applyOverrides_(req: ModpackInstallRequest, session: ModpackInstallSession, versionDir: string,
+    layers: OverrideLayer[], total: number, delivered: DeliveredContent, report: ReportStage): Promise<void> {
+    let count = 0;
+    for (const layer of layers) {
+      this.checkCancelled_();
+      await this.copyOverrides_(req, session, layer, versionDir, count, total, delivered, report);
+      count += layer.files.length;
+    }
+    session.overridesApplied = true;
+    await persistModpack(req.filesDir, session);
+    // 同一路径的多次覆盖均属于执行步骤，实际交付量则只保留最终文件。
+    report({ phase: 'overrides', progress: 1, speedBps: 0, message: '覆盖文件已应用',
+      current: total, total: total, verifiedBytes: delivered.bytes, verifiedFiles: delivered.count() });
   }
 
   /** 在创建实例之前复核有效载荷和本地内容身份；已交付补齐不再依赖已回收的覆盖缓存。 */
@@ -644,21 +816,22 @@ export class ModpackInstaller {
   }
 
   private assertOwner_(versionDir: string, id: string): void {
-    let owner = JSON.parse(fs.readTextSync(versionDir + '/' + MODPACK_PENDING_FILE)) as ModpackPendingOwner;
-    if (owner.id !== id) throw new Error('实例目录属于另一项安装，已停止写入');
+    assertPendingOwner(versionDir, id);
   }
 
   /** CF 解析失败不丢弃原始条目，补齐时仍能用原 project/file ID 重试，绝不自动换版本。 */
   private async resolveCfFiles_(req: ModpackInstallRequest, session: ModpackInstallSession, selectedOnly: boolean): Promise<void> {
     let index = 0;
     let done = 0;
+    const todo = session.plan.files.filter((file: ModpackFile): boolean =>
+      (!selectedOnly || this.selected_(session, file)) && (!file.urls.length || !file.path));
+    if (todo.length === 0) return;
+    this.phase_(req, 'resolving', '正在解析 CurseForge 精确文件', 0, todo.length);
     let resolver = req.resolveCfFile;
     let worker = async (): Promise<void> => {
-      while (index < session.plan.files.length) {
+      while (index < todo.length) {
         this.checkCancelled_();
-        let file = session.plan.files[index++];
-        if (selectedOnly && !this.selected_(session, file)) continue;
-        if (file.urls.length > 0 && file.path.length > 0) continue;
+        let file = todo[index++];
         try {
           if (resolver === undefined) throw new Error('CurseForge 文件解析服务不可用');
           let info = await resolver(file.cfProjectId ?? 0, file.cfFileId ?? 0,
@@ -676,15 +849,19 @@ export class ModpackInstaller {
           if (selectedOnly || file.env === ModpackEnv.REQUIRED) this.addMissing_(session, file, (e as Error).message);
         }
         done++;
-        this.phase_(req, 'resolving', '正在解析 CurseForge 精确文件', done, session.plan.files.length);
+        this.phase_(req, 'resolving', '正在解析 CurseForge 精确文件', done, todo.length);
       }
     };
-    let workers: Promise<void>[] = [];
-    // 工人各自捕获普通文件错误；取消也必须等全部在途元数据查询退出，不能提前销毁服务。
-    for (let i = 0; i < Math.min(8, session.plan.files.length); i++) workers.push(worker().catch((): void => {}));
+    const workers: Promise<void>[] = [];
+    const faults: Error[] = [];
+    // 单件来源错误已记录为缺失。调度异常不能吞掉，取消也须等全部正在执行的查询退出。
+    for (let i = 0; i < Math.min(8, todo.length); i++) {
+      workers.push(worker().catch((error: Error): void => { faults.push(error); }));
+    }
     await Promise.all(workers);
+    if (faults.length > 0) throw faults[0];
     this.checkCancelled_();
-    saveModpackSession(req.filesDir, session);
+    await persistModpack(req.filesDir, session);
   }
 
   private selected_(session: ModpackInstallSession, file: ModpackFile): boolean {
@@ -727,15 +904,29 @@ export class ModpackInstaller {
     }
   }
 
-  /** 批量下载到独占 staging，逐文件校验/激活；已安装内容和用户改动在补齐时不被覆盖。 */
-  private async downloadFiles_(req: ModpackInstallRequest, session: ModpackInstallSession, versionDir: string): Promise<void> {
-    let stage = modpackWorkDir(req.filesDir, session.id) + '/files';
+  /** 只规划和写入安装私有缓存。目标文件仍由后继激活阶段复核；这里不向实例写入。 */
+  private async stageFiles_(req: ModpackInstallRequest, session: ModpackInstallSession, versionDir: string,
+    chosen: ModpackFile[], pending: ModpackFile[], report: ReportStage): Promise<void> {
+    const stage = modpackWorkDir(req.filesDir, session.id) + '/files';
     ensureDirSync(stage);
-    let pending: ModpackFile[] = [];
-    let specs: DownloadFileSpec[] = [];
-    let paths = new Set<string>();
-    for (let file of session.plan.files) {
-      if (!this.selected_(session, file)) continue;
+    const paths = new Set<string>();
+    const installed = new Set<string>(session.installedFiles);
+    const covered = new Set<string>(session.overrideFiles);
+    // 在检查目标时顺手分两组。大文件先领传输机会，作者声明的顺序只用于最终交付。
+    const large: ModpackFile[] = [], ordinary: ModpackFile[] = [];
+    const order = new Map<string, number>();
+    let targets: PackTarget[] = [];
+    const window = 128;
+    for (let i = 0; i < chosen.length; i++) {
+      const file = chosen[i];
+      this.checkCancelled_();
+      if (i % window === 0) {
+        report({ phase: 'files', progress: 0, speedBps: 0, message: '正在检查整合包内容 ' + i + ' / ' + chosen.length });
+        targets = await inspectPackTargets(versionDir, chosen.slice(i, i + window).map((entry: ModpackFile): string => entry.path),
+          session.plan.source === 'curseforge', this.control_);
+        this.checkCancelled_();
+      }
+      const targetInfo = targets[i % window];
       if (file.path.length === 0 || safeRelPath(file.path) !== file.path) {
         let reason = '未解析出安全的文件路径';
         // CF 精确文件元数据失败时路径仍为空。仅在同一项目和文件 ID 上保留此前的真实错误，
@@ -750,48 +941,149 @@ export class ModpackInstaller {
       }
       if (paths.has(file.path)) throw new Error('整合包文件目标重复：' + file.path);
       paths.add(file.path);
-      if (session.overrideFiles.indexOf(file.path) >= 0) continue;
-      let target = versionDir + '/' + file.path;
-      const disabled = disabledModTarget(file.path, target);
-      if (disabled.length > 0) {
-        await this.preserveDisabled_(session, file, target, disabled);
+      if (covered.has(file.path)) continue;
+      const target = versionDir + '/' + file.path;
+      if (targetInfo.disabled.length > 0) {
+        await this.preserveDisabled_(session, file, target, targetInfo.disabled);
         continue;
       }
-      if (session.installedFiles.indexOf(file.path) >= 0
-        && (fileExists(target) || (file.path.startsWith('saves/') && dirExists(target.substring(0, target.length - 4))))) continue;
-      if (await this.matches_(target, file)) {
-        if (session.installedFiles.indexOf(file.path) < 0) session.installedFiles.push(file.path);
+      if (installed.has(file.path) && (targetInfo.regular || targetInfo.world)) continue;
+      if (targetInfo.present) {
+        if (await this.matches_(target, file)) {
+          if (!installed.has(file.path)) session.installedFiles.push(file.path);
+        } else this.addMissing_(session, file, '目标已存在不同内容，保留用户文件；请移走后再补齐');
         continue;
       }
-      if (pathExists(target)) { this.addMissing_(session, file, '目标已存在不同内容，保留用户文件；请移走后再补齐'); continue; }
       if (file.urls.length === 0) { this.addMissing_(session, file, '没有可用下载地址'); continue; }
-      // 每次 Native 提交都约束来源：旧 session 可保留带镜像的精确计划，恢复不能因此
-      // 绕过用户的官方选择。保持来源元数据和强哈希原样，不写坏持久计划来迎合当前设置。
-      let urls = buildModpackDownloadUrls(file.urls, session.plan.source === 'modrinth',
-        req.officialFilesOnly === true || session.officialFilesOnly === true);
-      if (urls.length === 0) { this.addMissing_(session, file, '仅源站模式下没有可用的官方文件地址'); continue; }
-      let local = stage + '/' + file.path;
-      ensureDirSync(local.substring(0, local.lastIndexOf('/')));
-      let spec: DownloadFileSpec = { localPath: local, allowedRoot: stage, urls: urls,
-        check: { sha1: file.sha1, size: file.size } };
-      pending.push(file); specs.push(spec);
+      order.set(file.path, i);
+      if (file.size >= 8 * 1024 * 1024) large.push(file);
+      else ordinary.push(file);
     }
     this.checkCancelled_();
-    if (specs.length > 0) {
-      let spec: DownloadTaskSpec = { name: 'modpack-files:' + session.id, files: specs, activityId: this.activityId };
+    const needed = large.concat(ordinary);
+    // 两个有界批次可交错准备和传输；窗口合计最多 192 件，由原引擎统一限制实际连接。
+    // 每个物理 ID 单独归还，不能等待正在并行安装的基础游戏或其他批次。
+    const total = needed.reduce((sum: number, file: ModpackFile): number => sum + Math.max(0, file.size), 0);
+    const known = needed.every((file: ModpackFile): boolean => file.size > 0) && Number.isSafeInteger(total);
+    let cursor = 0;
+    let finished = 0;
+    let doneBytes = 0;
+    let received = 0;
+    let cached = 0;
+    const failures: Error[] = [];
+    const active = new Map<number, DownloadTaskView>();
+    const publish = (): void => {
+      let count = finished, bytes = doneBytes, speed = 0, wire = received, local = cached;
+      let current = '';
+      active.forEach((v: DownloadTaskView): void => {
+        if (!current && !v.finished && v.currentFiles?.length) current = v.currentFiles[0];
+        count += v.filesDone;
+        bytes += Math.max(0, v.bytesDone);
+        speed += Math.max(0, v.speedBps);
+        wire += v.receivedBytes ?? 0;
+        local += v.cachedBytes ?? 0;
+      });
+      report({ phase: 'files', current: count, total: needed.length, bytesDone: bytes, bytesTotal: known ? total : 0,
+        progress: known && total > 0 ? bytes / total : needed.length ? count / needed.length : 1,
+        speedBps: speed, receivedBytes: wire, cachedBytes: local, progressEstimated: !known, fileName: current,
+        message: needed.length ? '正在下载整合包内容' : '没有需要重新下载的内容' });
+    };
+    publish();
+    const lane = async (): Promise<void> => {
       try {
-        await DownloadManager.instance().createAndWait(spec, (view: DownloadTaskView): void => {
-          this.remember_(view.taskId);
-          this.phase_(req, 'files', '正在下载整合包内容', view.filesDone, view.filesTotal, view);
-        });
-      } catch (e) {
-        this.checkCancelled_();
-        new ActivityLogger(this.activityId).warn(TAG, '部分文件下载未完成', e as Error, LOG_DOMAIN_DOWNLOAD);
+        while (cursor < needed.length && !failures.length) {
+          this.checkCancelled_();
+          const first = cursor;
+          cursor += 96;
+          const batch = needed.slice(first, cursor);
+          const compiled = await prepareModpackFiles(stage, batch, session.plan.source === 'modrinth',
+            req.officialFilesOnly === true || session.officialFilesOnly === true, this.control_);
+          this.checkCancelled_();
+          if (failures.length) return;
+          const specs: DownloadFileSpec[] = [];
+          for (let i = 0; i < batch.length; i++) {
+            if (!compiled[i].urls.length) {
+              this.addMissing_(session, batch[i], '仅源站模式下没有可用的官方文件地址');
+              finished++;
+            } else {
+              pending.push(batch[i]);
+              specs.push(compiled[i]);
+            }
+          }
+          if (!specs.length) continue;
+          const spec: DownloadTaskSpec = { name: 'modpack-files:' + session.id + ':' + first, files: specs, activityId: this.activityId };
+          let id = 0;
+          let accepting = true;
+          try {
+            await DownloadManager.instance().createAndWait(spec, (view: DownloadTaskView): void => {
+              if (!accepting) return;
+              id = view.taskId;
+              if (failures.length > 0) {
+                try { DownloadManager.instance().cancel(id); } catch (_) { /* 在 finally 等执行退出。 */ }
+              }
+              this.remember_(id);
+              active.set(first, view);
+              publish();
+            });
+          } catch (error) {
+            this.checkCancelled_();
+            // 单个源不可达时仍须核对暂存，允许已下载的文件交付并保留确切缺件。
+            new ActivityLogger(this.activityId).warn(TAG, '部分文件下载未完成', error as Error, LOG_DOMAIN_DOWNLOAD);
+          } finally {
+            accepting = false;
+            const last = active.get(first);
+            finished += specs.length;
+            doneBytes += last?.verifiedBytes ?? last?.bytesDone ?? 0;
+            received += last?.receivedBytes ?? 0;
+            cached += last?.cachedBytes ?? 0;
+            active.delete(first);
+            if (id > 0) await this.releaseFile_(id);
+          }
+          publish();
+        }
+      } catch (error) {
+        if (failures.length === 0) {
+          const reason = error instanceof Error ? error : new Error(String(error));
+          failures.push(reason);
+          // 本分支内部的等待只取消同组下载，交由 PhaseRunner 发布首错后再停止基础游戏。
+          this.control_.cancel();
+          for (const v of Array.from(active.values())) {
+            try { DownloadManager.instance().cancel(v.taskId); } catch (_) { /* 仍须等待真实归还。 */ }
+          }
+        }
       }
-      await this.settleNativeOwners();
-    }
+    };
+    await Promise.all([lane(), lane()]);
+    if (failures.length > 0) throw failures[0];
+    this.checkCancelled_();
+    // 原清单决定冲突与交付顺序，不受大文件优先或并发批次完成顺序影响。
+    pending.sort((left: ModpackFile, right: ModpackFile): number => (order.get(left.path) ?? 0) - (order.get(right.path) ?? 0));
+  }
+
+  private async releaseFile_(id: number): Promise<void> {
+    const dm = DownloadManager.instance();
+    if (!dm.purgeTask(id)) await dm.awaitTaskReleased(id, true);
+    this.dmIds_ = this.dmIds_.filter((value: number): boolean => value !== id);
+  }
+
+  /** 激活只消费已经彻底停止写入的私有文件。断电后缺失的收据由目标内容校验重新认领。 */
+  private async activateFiles_(req: ModpackInstallRequest, session: ModpackInstallSession, versionDir: string,
+    pending: ModpackFile[], delivered: DeliveredContent, report: ReportStage): Promise<void> {
+    const stage = modpackWorkDir(req.filesDir, session.id) + '/files';
+    const installed = new Set<string>(session.installedFiles);
+    let count = 0;
+    const publish = (): void => {
+      // 传输结束后大文件校验仍可能耗时，沿用同一阶段分母，空批次不显示 0 / 0。
+      const message = '正在校验并安装内容' + (pending.length ? ' ' + count + ' / ' + pending.length : '');
+      report({ phase: 'activate', message: message, speedBps: 0, current: count, total: pending.length,
+        progress: pending.length ? count / pending.length : 1, verifiedBytes: delivered.bytes, verifiedFiles: delivered.count() });
+    };
     for (let file of pending) {
       this.checkCancelled_();
+      if (count % 16 === 0) publish();
+      if (count > 0 && count % 64 === 0) await persistModpack(req.filesDir, session);
+      this.checkCancelled_();
+      count++;
       let local = stage + '/' + file.path;
       if (!await this.matches_(local, file)) { this.addMissing_(session, file, '文件未下载完成或大小/哈希不符'); continue; }
       let target = versionDir + '/' + file.path;
@@ -799,7 +1091,8 @@ export class ModpackInstaller {
       if (pathExists(target)) { this.addMissing_(session, file, '目标在下载期间已被创建，已保留现有内容'); continue; }
       ensureInstanceParent(versionDir, file.path);
       this.assertOwner_(versionDir, session.id);
-      if (file.path.startsWith('saves/') && file.path.toLowerCase().endsWith('.zip')) {
+      // 只有 CurseForge 目录解析出的顶层地图才展开。mrpack 指定的世界内数据包必须保留原路径与字节。
+      if (session.plan.source === 'curseforge' && /^saves\/[^/]+\.zip$/i.test(file.path)) {
         // 地图解压进入实例 saves 的独占子目录，不覆盖已有世界；底层 Promise 收敛后再处理取消。
         let worldName = safeBaseName(file.path.substring(6, file.path.length - 4));
         let worldDir = versionDir + '/saves/' + worldName;
@@ -842,9 +1135,13 @@ export class ModpackInstaller {
         }
         fs.renameSync(staged, target);
       }
-      if (session.installedFiles.indexOf(file.path) < 0) session.installedFiles.push(file.path);
-      saveModpackSession(req.filesDir, session);
+      if (!installed.has(file.path)) { session.installedFiles.push(file.path); installed.add(file.path); }
+      delivered.add(file.path, file.size > 0 ? file.size : fs.statSync(local).size);
+      // 世界发布不是普通文件，恢复无法仅凭目录名识别内容，必须单独提交其收据。
+      if (session.plan.source === 'curseforge' && /^saves\/[^/]+\.zip$/i.test(file.path)) await persistModpack(req.filesDir, session);
     }
+    publish();
+    await persistModpack(req.filesDir, session);
   }
 
   /**
@@ -869,135 +1166,142 @@ export class ModpackInstaller {
       || await computeFileSha1(staged) !== digest) {
       throw new Error('安装暂存复制校验失败：' + relative);
     }
-    let copied = fs.openSync(staged, fs.OpenMode.READ_WRITE);
-    try { fs.fsyncSync(copied.fd); } finally { fs.closeSync(copied); }
+    await flushModpackPaths([staged], false);
+    this.checkCancelled_();
     ensureInstanceParent(versionDir, relative);
     this.assertOwner_(versionDir, session.id);
     return staged;
   }
 
-  /** 覆盖复制逐文件可取消。目录/链接/控制元数据不允许被包内容改写，恢复不覆盖用户新文件。 */
+  /** 每个写前批次保存一次完整意图。上一批的完成位一并写入下一批意图，末批由本层单独收口。
+   * 批内的每个小组都等工作线程真实停写和刷盘，任何一步中断都能按原始/目标摘要恢复。 */
   private async copyOverrides_(req: ModpackInstallRequest, session: ModpackInstallSession,
-    srcDir: string, versionDir: string, prefix: string, layer: string): Promise<void> {
-    let stat = fs.lstatSync(srcDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('覆盖源不是普通目录');
-    for (let name of fs.listFileSync(srcDir)) {
+    plan: OverrideLayer, versionDir: string, offset: number, total: number, delivered: DeliveredContent,
+    report: ReportStage): Promise<void> {
+    const records = session.overrideReceipts ?? [];
+    session.overrideReceipts = records;
+    const bySource = new Map<string, ModpackOverrideReceipt>();
+    const byPath = new Map<string, ModpackOverrideReceipt>();
+    for (const record of records) { bySource.set(record.source, record); byPath.set(record.path, record); }
+    const covered = new Set<string>(session.overrideFiles);
+    const installed = new Set<string>(session.installedFiles);
+    const declared = new Map<string, ModpackFile>();
+    for (const file of session.plan.files) declared.set(file.path, file);
+    const files = plan.files, layer = plan.layer;
+    let done = offset;
+    const completed = (rel: string, size: number): void => {
+      if (!covered.has(rel)) { session.overrideFiles.push(rel); covered.add(rel); }
+      delivered.add(rel, size);
+      done++;
+    };
+    const publish = (): void => {
+      report({ phase: 'overrides', current: done, total: total, progress: done / total, speedBps: 0,
+        message: '正在应用覆盖文件 ' + done + ' / ' + total, verifiedBytes: delivered.bytes, verifiedFiles: delivered.count() });
+    };
+    publish();
+    const window = 128;
+    let dirty = false;
+    for (let start = 0; start < files.length; start += window) {
       this.checkCancelled_();
-      if (safeBaseName(name) !== name) throw new Error('覆盖文件名不安全');
-      let rel = prefix.length > 0 ? prefix + '/' + name : name;
-      // 根覆盖层只复制实例内容；附带的清单、启动器、账号和 PC 运行层均不激活。
-      if ((session.plan.contentOnly === true || layer === '.' || layer.endsWith('/.minecraft'))
-        && !isInstanceContentPath(rel, session.plan.instanceVersionId)) continue;
-      // 额外 .minecraft 包装层具有不同的 gameDir 语义，不能原样错放后提交完成收据。
-      if (prefix.length === 0 && name === '.minecraft')
-        throw new Error('覆盖目录额外包含 .minecraft 游戏根，请选择完整实例或正确的覆盖内容根');
-      if (safeRelPath(rel) !== rel || rel.startsWith('.amcl-')
-        || rel === session.versionName + '.json' || rel === session.versionName + '.jar') {
-        throw new Error('覆盖文件试图改写启动器实例元数据：' + rel);
-      }
-      let src = srcDir + '/' + name;
-      let dst = versionDir + '/' + rel;
-      let entry = fs.lstatSync(src);
-      if (entry.isSymbolicLink()) throw new Error('拒绝覆盖符号链接');
-      if (entry.isDirectory()) {
-        ensureDirSync(dst);
-        let targetDir = fs.lstatSync(dst);
-        if (!targetDir.isDirectory() || targetDir.isSymbolicLink()) throw new Error('覆盖目标不是普通目录');
-        await this.copyOverrides_(req, session, src, versionDir, rel, layer);
-      } else if (entry.isFile()) {
-        ensureInstanceParent(versionDir, rel);
-        if (pathExists(dst)) {
-          let old = fs.lstatSync(dst);
-          if (!old.isFile() || old.isSymbolicLink()) throw new Error('覆盖目标不是普通文件：' + rel);
-        }
-        // 作者覆盖也跟随玩家实际使用的文件名，原有内容校验和覆盖层顺序照常执行。
-        const activePath = dst;
-        const disabled = disabledModTarget(rel, activePath);
-        if (disabled.length > 0) {
-          if (pathExists(activePath)) throw new Error('启用和禁用模组同时存在，已保留：' + rel);
-          dst = disabled;
-        }
-        let digest = await computeFileSha1(src);
-        let actual = fileExists(dst) ? await computeFileSha1(dst) : '';
-        if (!new RegExp('^[a-f0-9]{40}$').test(digest)
-          || (fileExists(dst) && !new RegExp('^[a-f0-9]{40}$').test(actual))) throw new Error('覆盖内容摘要读取失败：' + rel);
-        let records = session.overrideReceipts ?? [];
-        session.overrideReceipts = records;
-        let source = (layer === '.' ? '__root__' : layer) + '/' + rel;
-        let record = records.find((item: ModpackOverrideReceipt): boolean => item.source === source);
-        let history = records.filter((item: ModpackOverrideReceipt): boolean => item.path === rel);
-        let latest = history.length > 0 ? history[history.length - 1] : undefined;
-        // 先验证最后一次激活/激活意图，防止重放早期覆盖层时回退 client-overrides，
-        // 也防止将用户在失败后改过的文件误当作“任务以前复制过，所以可以覆盖”。
-        if (latest !== undefined && actual !== latest.sha1
-          && (latest.committed || actual !== latest.previousSha1)) throw new Error('覆盖目标已有用户修改，已保留：' + rel);
-        if (record !== undefined) {
+      const batch: OverrideWrite[] = [];
+      const checks = await inspectOverrides(plan.root, versionDir, session.id, files.slice(start, start + window), this.control_);
+      this.checkCancelled_();
+      for (const check of checks) {
+        const rel = check.relative, digest = check.digest, actual = check.previous;
+        const dst = check.disabled || versionDir + '/' + rel;
+        const source = (layer === '.' ? '__root__' : layer) + '/' + rel;
+        let record = bySource.get(source);
+        const latest = byPath.get(rel);
+        if (latest && actual !== latest.sha1 && (latest.committed || actual !== latest.previousSha1))
+          throw new Error('覆盖目标已有用户修改，已保留：' + rel);
+        if (record) {
           if (record.sha1 !== digest) throw new Error('恢复覆盖来源发生变化：' + rel);
           if (record.committed || actual === record.sha1) {
+            if (!record.committed) dirty = true;
             record.committed = true;
-            if (session.overrideFiles.indexOf(rel) < 0) session.overrideFiles.push(rel);
-            saveModpackSession(req.filesDir, session);
+            completed(rel, check.size);
             continue;
           }
         } else {
-          if (latest === undefined && actual.length > 0 && actual !== digest) {
-            let downloaded = session.plan.files.find((file: ModpackFile): boolean => file.path === rel);
-            // 只有仍匹配精确下载清单的文件可以接受第一次作者覆盖；旧覆盖记录和
-            // 用户文件没有可证明的上一份摘要时拒绝覆盖，保留现场供用户处理。
-            if (session.installedFiles.indexOf(rel) < 0 || downloaded === undefined
-              || !await this.matches_(dst, downloaded)) throw new Error('覆盖目标已有用户文件，已保留：' + rel);
+          if (!latest && actual.length > 0 && actual !== digest) {
+            const downloaded = declared.get(rel);
+            if (!installed.has(rel) || !downloaded || !await this.matches_(dst, downloaded))
+              throw new Error('覆盖目标已有用户文件，已保留：' + rel);
           }
           record = { path: rel, source: source, previousSha1: actual, sha1: digest, committed: false };
           records.push(record);
-          saveModpackSession(req.filesDir, session);
+          bySource.set(source, record);
+          byPath.set(rel, record);
         }
+        batch.push({ disabled: check.disabled, size: check.size, record: record });
+      }
+      if (batch.length) {
+        await persistModpack(req.filesDir, session);
+        dirty = false;
+      }
+      // 不把大文件与后续小件捆在一个不可中断的子批里。子批上限只影响取消响应，不改变写前边界。
+      let cursor = 0;
+      while (cursor < batch.length) {
         this.checkCancelled_();
-        // 临时文件与目标同目录，成功复制后原子激活，取消不会留下半写入配置。
-        let staging = dst + '.amcl-copy-' + session.id;
-        await fs.copyFile(src, staging);
-        this.checkCancelled_();
-        if (fs.statSync(staging).size !== entry.size) throw new Error('覆盖文件复制不完整：' + rel);
-        if (await computeFileSha1(staging) !== digest) throw new Error('覆盖暂存校验失败：' + rel);
-        let copied = fs.openSync(staging, fs.OpenMode.READ_WRITE);
-        try { fs.fsyncSync(copied.fd); } finally { fs.closeSync(copied); }
-        // copyFile 是异步边界，再次检查目标内容，避免复制期间产生的用户修改被替换。
-        let beforeCommit = fileExists(dst) ? await computeFileSha1(dst) : '';
-        if (beforeCommit !== record.previousSha1) throw new Error('覆盖目标在复制期间发生变化，已保留：' + rel);
-        this.checkCancelled_();
-        ensureInstanceParent(versionDir, rel);
-        if (pathExists(dst) && (!fs.lstatSync(dst).isFile() || fs.lstatSync(dst).isSymbolicLink()))
-          throw new Error('覆盖目标在复制期间变成非普通文件：' + rel);
-        if (disabledModTarget(rel, activePath) !== disabled || (disabled.length > 0 && pathExists(activePath)))
-          throw new Error('复制期间模组启用状态发生变化，请重试：' + rel);
-        fs.renameSync(staging, dst);
-        let parent = fs.openSync(dst.substring(0, dst.lastIndexOf('/')), fs.OpenMode.READ_ONLY);
-        try { fs.fsyncSync(parent.fd); } finally { fs.closeSync(parent); }
-        record.committed = true;
-        if (session.overrideFiles.indexOf(rel) < 0) session.overrideFiles.push(rel);
-        saveModpackSession(req.filesDir, session);
-      } else { throw new Error('拒绝覆盖特殊文件：' + rel); }
+        const first = cursor;
+        let bytes = 0;
+        do { bytes += batch[cursor++].size; }
+        while (cursor < batch.length && cursor - first < 16 && bytes + batch[cursor].size <= 4 * 1024 * 1024);
+        const group = batch.slice(first, cursor);
+        await writeOverrides(plan.root, versionDir, session.id, group);
+        for (const item of group) { item.record.committed = true; completed(item.record.path, item.size); }
+        dirty = true;
+        publish();
+      }
+      if (!batch.length) publish();
+    }
+    if (dirty) await persistModpack(req.filesDir, session);
+  }
+
+  /** 仅持有这个图标的物理 ID。停止可选传输不能触发整包取消，也不能越过原生释放屏障。 */
+  private iconTask_: number = 0;
+  private completedIcon_: string = '';
+
+  private stopOptionalIcon_(): void {
+    if (this.iconTask_ <= 0) return;
+    try { DownloadManager.instance().cancel(this.iconTask_); }
+    catch (error) {
+      new ActivityLogger(this.activityId).warn(TAG, '停止可选图标请求失败，继续等待原任务退出', error as Error, LOG_DOMAIN_DOWNLOAD);
     }
   }
 
-  /** 图标仍沿用安装后展示能力；使用工作区 staging，不让失败图标污染版本元数据。 */
-  private async downloadIcon_(req: ModpackInstallRequest, session: ModpackInstallSession, versionDir: string): Promise<void> {
-    if (session.iconUrl.length === 0 || fileExists(versionDir + '/' + MODPACK_ICON_FILE)) return;
-    let work = modpackWorkDir(req.filesDir, session.id);
-    let path = work + '/icon.png';
+  private async stageIcon_(path: string, req: ModpackInstallRequest, session: ModpackInstallSession): Promise<void> {
+    const work = modpackWorkDir(req.filesDir, session.id);
+    let id = 0;
     try {
-      let spec: DownloadTaskSpec = { name: 'modpack-icon:' + session.id, activityId: this.activityId,
+      const spec: DownloadTaskSpec = { name: 'modpack-icon:' + session.id, activityId: this.activityId,
         files: [{ localPath: path, urls: [session.iconUrl], allowedRoot: work }] };
-      await DownloadManager.instance().createAndWait(spec, (view: DownloadTaskView): void => { this.remember_(view.taskId); });
-      await this.settleNativeOwners();
+      await DownloadManager.instance().createAndWait(spec, (view: DownloadTaskView): void => {
+        id = view.taskId; this.iconTask_ = id; this.remember_(id);
+      });
+      this.completedIcon_ = path;
+    } catch (error) {
       this.checkCancelled_();
-      ensureInstanceParent(versionDir, MODPACK_ICON_FILE);
-      let staged = await this.copyForActivation_(path, versionDir, MODPACK_ICON_FILE, session);
+      new ActivityLogger(this.activityId).warn(TAG, '整合包图标下载失败，不影响内容安装', error as Error, LOG_DOMAIN_DOWNLOAD);
+    } finally {
+      this.iconTask_ = 0;
+      if (id > 0) await this.releaseFile_(id);
+    }
+  }
+
+  /** 图标先下载到私有区，写入实例也遵循相同的交付顺序。 */
+  private async activateIcon_(session: ModpackInstallSession, versionDir: string, filesDir: string): Promise<void> {
+    if (!this.completedIcon_ || pathExists(versionDir + '/' + MODPACK_ICON_FILE)) return;
+    try {
+      this.checkCancelled_();
+      const path = modpackWorkDir(filesDir, session.id) + '/icon.png';
+      if (path !== this.completedIcon_) return;
+      const staged = await this.copyForActivation_(path, versionDir, MODPACK_ICON_FILE, session);
       if (!pathExists(versionDir + '/' + MODPACK_ICON_FILE)) fs.renameSync(staged, versionDir + '/' + MODPACK_ICON_FILE);
       else fs.unlinkSync(staged);
-    } catch (e) {
+    } catch (error) {
       this.checkCancelled_();
-      new ActivityLogger(this.activityId).warn(TAG, '整合包图标下载失败，不影响内容安装', e as Error, LOG_DOMAIN_DOWNLOAD);
-      await this.settleNativeOwners();
+      new ActivityLogger(this.activityId).warn(TAG, '图标未保存，保留整合包内容', error as Error, LOG_DOMAIN_DOWNLOAD);
     }
   }
 
@@ -1009,10 +1313,7 @@ export class ModpackInstaller {
     if (!session.overridesApplied || !this.purgeNativeOwners()) return;
     let work = modpackWorkDir(req.filesDir, session.id);
     try {
-      removeDirRecursive(work + '/extracted');
-      // 内包和完整实例的展开层同样只属于本安装；收据提交后补齐仅依赖持久计划。
-      removeDirRecursive(work + '/payloads');
-      if (session.missing.length === 0) removeDirRecursive(work + '/files');
+      await cleanModpack(work, session.missing.length === 0);
       if (req.archivePath !== undefined) await releaseLegacyModpackImport(req.filesDir, session.id, req.archivePath);
       try { fs.unlinkSync(work + '/archive.zip'); } catch (e) { /* 不存在或稍后清理 */ }
     } catch (e) {
@@ -1072,6 +1373,7 @@ export class ModpackInstaller {
   private phase_(req: ModpackInstallRequest, phase: string, message: string, current: number,
     total: number, view?: DownloadTaskView, inner?: number): void {
     let progress: ModpackProgress = { phase: phase, message: message, current: current, total: total,
+      received: view?.receivedBytes, cached: view?.cachedBytes,
       bytesDone: view?.bytesDone ?? 0, bytesTotal: view?.bytesTotal ?? 0, speedBps: view?.speedBps ?? 0,
       etaSeconds: view?.etaSeconds ?? -1,
       innerProgress: inner ?? (phase === 'pack' && view !== undefined && view.bytesTotal > 0
@@ -1245,33 +1547,6 @@ function pathExists(path: string): boolean {
   try { fs.lstatSync(path); return true; } catch (e) { return false; }
 }
 
-/** 未发现禁用文件才能按启用名发布。读取失败交给现有失败流程，避免重新启用玩家的模组。 */
-function disabledModTarget(relative: string, target: string): string {
-  if (!relative.startsWith('mods/') || !/\.(jar|zip)$/i.test(relative)) return '';
-  const disabled = disableFilename(target);
-  try {
-    const stat = fs.lstatSync(disabled);
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('禁用模组不是普通文件：' + relative);
-    return disabled;
-  } catch (error) {
-    const code = String((error as BusinessError).code);
-    if (code === '13900002' || code === 'ENOENT') return '';
-    throw error as Error;
-  }
-}
-
-/** 逐层拒绝目标父目录链接；只做字符串包含检查不足以阻止写入被重定向到实例外。 */
-function ensureInstanceParent(root: string, relative: string): void {
-  if (safeRelPath(relative) !== relative) throw new Error('实例文件路径不安全');
-  let current = root;
-  let parts = relative.split('/');
-  for (let index = 0; index < parts.length; index++) {
-    if (index > 0) current += '/' + parts[index - 1];
-    ensureDirSync(current);
-    let stat = fs.lstatSync(current);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('实例文件父目录不是普通目录');
-  }
-}
 function dirExists(path: string): boolean {
   try { let st = fs.lstatSync(path); return st.isDirectory() && !st.isSymbolicLink(); } catch (e) { return false; }
 }

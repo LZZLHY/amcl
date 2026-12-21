@@ -101,6 +101,7 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
     // 清单/主 jar 的回滚清单：重装期间被移进快照区，成功即清空、失败则在 finally 里移回。
     // 与 `preserved`（用户数据）分开管理 —— 用户数据无论成败都要还原，安装产物只在失败时还原。
     let installArtifacts: string[] = [];
+    let brokenClient = '';
     let failMsg = '';
     // 运行中不该显示可点的重试按钮；canCancel 保持 false（修复是原子操作，见构造函数）。
     this.view.errorMessage = '';
@@ -111,16 +112,17 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
       this.view.currentLabel = '保护存档 / 模组…';
       this.notify_();
       this.recoverStranded_(preserveDir, versionDir);
-      try { fs.mkdirSync(preserveDir, true); } catch (e) { /* */ }
-      try {
-        let children = fs.listFileSync(versionDir);
-        for (let c of children) {
-          if (c === this.versionName_ + '.json' || c === this.versionName_ + '.jar') continue;   // 清单/主 jar 单独处理
-          if (INSTALL_OWNED.indexOf(c) >= 0) continue;
-          try { fs.renameSync(versionDir + '/' + c, preserveDir + '/' + c); preserved.push(c); }
-          catch (e) { AppLogger.warn(TAG, `preserve ${c} failed`, e, LOG_DOMAIN_MODLOADER); }
+      // 任何一项保护失败都在重装开始前中止。不能留下未保护的目录再交给重装失败清理。
+      fs.mkdirSync(preserveDir, true);
+      if (!fs.lstatSync(preserveDir).isDirectory()) throw new Error('修复备份目录不可用');
+      if (fs.accessSync(versionDir)) {
+        if (!fs.lstatSync(versionDir).isDirectory()) throw new Error('版本目录无效');
+        for (const c of fs.listFileSync(versionDir)) {
+          if (c === this.versionName_ + '.json' || c === this.versionName_ + '.jar' || INSTALL_OWNED.includes(c)) continue;
+          fs.renameSync(versionDir + '/' + c, preserveDir + '/' + c);
+          preserved.push(c);
         }
-      } catch (e) { /* 版本目录可能不存在 */ }
+      }
       AppLogger.info(TAG, `preserved ${preserved.length} user-data items for ${this.versionName_}`, LOG_DOMAIN_MODLOADER);
 
       // ---- 2) 生成产物损坏/缺失 → 走「与全新安装完全相同的流水线」重装一次 ----
@@ -162,10 +164,14 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
         this.view.state = UnifiedTaskState.DOWNLOADING;
         this.view.currentLabel = '重装 Forge（生成产物缺失）…';
         this.notify_();
-        // 删掉损坏产物目录，避免安装器因「文件够大就算完整」而跳过重建
-        let forgeGenDir = this.mcDir_ + '/libraries/net/minecraftforge/forge/'
-          + this.gameVersion_ + '-' + this.loaderVersion_;
-        try { removeDirRecursive(forgeGenDir); } catch (e) { /* */ }
+        // 这个版本的 Maven 目录可能由其他实例共享。仅移开已确认损坏的生成件，保留同目录其它文件。
+        const coordinate = this.gameVersion_ + '-' + this.loaderVersion_;
+        const client = this.mcDir_ + '/libraries/net/minecraftforge/forge/' + coordinate + '/forge-' + coordinate + '-client.jar';
+        if (fs.accessSync(client)) {
+          if (!fs.lstatSync(client).isFile()) throw new Error('Forge 生成产物不是普通文件');
+          fs.renameSync(client, client + '.broken-' + this.repairOwner_);
+          brokenClient = client;
+        }
         // 把清单/主 jar 移进快照区，两个作用：
         //   ① DownloadTask 的前置检查 `isVersionInstalled`（jar+json 都在即算已装）会抛
         //      「版本 X 已存在」——移走 jar/json 正好让它判为未安装，重装得以进行；
@@ -174,10 +180,9 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
         // 同时显式清掉安装提交标记，表达"本版本正在重装"的意图，不依赖 ① 的副作用。
         removeVersionInstallCommit(this.mcDir_, this.versionName_);
         for (let a of [this.versionName_ + '.json', this.versionName_ + '.jar']) {
-          try {
-            fs.renameSync(versionDir + '/' + a, preserveDir + '/' + a);
-            installArtifacts.push(a);
-          } catch (e) { /* 不存在则无需回滚 */ }
+          if (!fs.accessSync(versionDir + '/' + a)) continue;
+          fs.renameSync(versionDir + '/' + a, preserveDir + '/' + a);
+          installArtifacts.push(a);
         }
         // ⚠️ O-02 修复（2026-07-29）保留：失败必须 throw 而非 return —— return 位于外层 try 内，
         //   finally 跑完会直接返回函数，把下面 `if (failMsg.length > 0)` 整段跳过，导致
@@ -185,6 +190,9 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
         //   view.id='repair:<name>' 被永久占用。
         try {
           await this.runFullReinstall_();
+          if (VersionFileVerifier.forgeClientArtifactBroken(this.mcDir_, this.gameVersion_, this.loaderVersion_)) {
+            throw new Error('重装后仍未得到完整的 Forge 客户端');
+          }
         } catch (e) {
           failMsg = 'Forge 重装失败：' + formatError(e);
           throw new Error(failMsg);
@@ -219,6 +227,7 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
         }
       } catch (e) {
         AppLogger.warn(TAG, 'post-merge lib/asset completion failed', e, LOG_DOMAIN_MODLOADER);
+        throw new Error('加载器已处理，依赖库或资源仍需补全：' + formatError(e));
       }
     } catch (e) {
       // O-02：try 内已设定的具体 failMsg 优先，避免被泛化前缀覆盖成
@@ -229,11 +238,19 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
       //   installArtifacts 非空 = 重装未成功收尾，把清单/主 jar 移回去，避免
       //   DownloadTask 失败时清掉 versions/<name>/ 让整个版本从列表里消失。
       //   两者共用 restoreUserData_ 的"逐项 rename 回去 + 删快照目录"逻辑。
-      this.restoreUserData_(preserveDir, versionDir, preserved.concat(installArtifacts));
+      if (brokenClient) {
+        const saved = brokenClient + '.broken-' + this.repairOwner_;
+        try {
+          if (!fs.accessSync(brokenClient)) fs.renameSync(saved, brokenClient);
+          else if (!VersionFileVerifier.forgeClientArtifactBroken(this.mcDir_, this.gameVersion_, this.loaderVersion_)) fs.unlinkSync(saved);
+        } catch (e) { AppLogger.warn(TAG, '损坏生成件保留在原目录备查', e, LOG_DOMAIN_MODLOADER); }
+      }
+      try { this.restoreUserData_(preserveDir, versionDir, preserved.concat(installArtifacts)); }
+      catch (error) { failMsg = '部分原件仍在修复备份目录，请保留现场：' + formatError(error); }
       try { removeDirRecursive(tmpDir); } catch (e) { /* */ }
     }
 
-    if (failMsg.length > 0) { this.fail_(failMsg + '\n（存档 / 模组已原样保留）'); return; }
+    if (failMsg.length > 0) { this.fail_(failMsg); return; }
     this.view.state = UnifiedTaskState.DONE;
     this.view.progress = 100;
     this.view.currentLabel = '修复完成（存档 / 模组已保留）';
@@ -290,12 +307,12 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
     let vanillaJar = tmpDir + '/' + realMcVersion + '.jar';
 
     // 合并 → 写出自包含的 versions/<id>/<id>.json + 复制 vanilla jar 为 <id>.jar
-    VersionJsonMerger.merge(vanillaJsonTmp, loaderJsonTmp, this.versionName_, versionDir, vanillaJar);
+    await VersionJsonMerger.merge(vanillaJsonTmp, loaderJsonTmp, this.versionName_, versionDir, vanillaJar);
     AppLogger.info(TAG, `remerge done for ${this.versionName_} (mc=${realMcVersion})`, LOG_DOMAIN_MODLOADER);  }
 
   /**
    * 跑一次完整重装：与用户手动下载该版本**同一条** DownloadTask 流水线
-   * （Prepare→Client→Libraries→Assets→ModloaderPhase「沙箱」→Merge）。
+   * （准备完成后并行下载，按加载器依赖进入沙箱，全部成功后合并）。
    *
    * 用沙箱是关键：processors 的 `{MINECRAFT_JAR}` 需要 `versions/<gameVersion>/<gameVersion>.jar`，
    * 只有 ModloaderPhase 会造出来（详见调用处注释）。进度映射到 0~65%，
@@ -335,28 +352,29 @@ export class ForgeRepairTask implements UnifiedDownloadAdapter {
   //  数据保护
   // ============================================================
   private recoverStranded_(preserveDir: string, versionDir: string): void {
-    let children: string[] = [];
-    try { children = fs.listFileSync(preserveDir); } catch (e) { return; }
-    if (children.length === 0) { try { removeDirRecursive(preserveDir); } catch (e) { /* */ } return; }
-    try { fs.mkdirSync(versionDir, true); } catch (e) { /* */ }
-    let recovered = 0;
-    for (let c of children) {
-      this.removePath_(versionDir + '/' + c);
-      try { fs.renameSync(preserveDir + '/' + c, versionDir + '/' + c); recovered++; }
-      catch (e) { AppLogger.error(TAG, `recoverStranded ${c} failed`, e, LOG_DOMAIN_MODLOADER); }
-    }
-    try { removeDirRecursive(preserveDir); } catch (e) { /* */ }
-    AppLogger.warn(TAG, `recovered ${recovered} stranded items from interrupted repair`, null, LOG_DOMAIN_MODLOADER);
+    // 遗留备份和现有数据发生同名冲突时保留两边，不能先删目标再尝试恢复。
+    if (!fs.accessSync(preserveDir)) return;
+    if (!fs.lstatSync(preserveDir).isDirectory()) throw new Error('修复备份身份不明');
+    this.restoreUserData_(preserveDir, versionDir, fs.listFileSync(preserveDir));
   }
 
   private restoreUserData_(preserveDir: string, versionDir: string, preserved: string[]): void {
-    try { fs.mkdirSync(versionDir, true); } catch (e) { /* */ }
-    for (let c of preserved) {
-      this.removePath_(versionDir + '/' + c);
-      try { fs.renameSync(preserveDir + '/' + c, versionDir + '/' + c); }
-      catch (e) { AppLogger.error(TAG, `restore ${c} failed`, e, LOG_DOMAIN_MODLOADER); }
+    if (!fs.accessSync(preserveDir)) return;
+    if (!fs.lstatSync(preserveDir).isDirectory()) throw new Error('修复备份路径已改变');
+    if (!fs.accessSync(versionDir)) fs.mkdirSync(versionDir, true);
+    if (!fs.lstatSync(versionDir).isDirectory()) throw new Error('版本路径已改变');
+    const blocked: string[] = [];
+    for (const c of preserved) {
+      try {
+        if (fs.accessSync(versionDir + '/' + c)) { blocked.push(c); continue; }
+        fs.renameSync(preserveDir + '/' + c, versionDir + '/' + c);
+      } catch (error) {
+        blocked.push(c);
+        AppLogger.error(TAG, '修复原件仍待恢复：' + c, error, LOG_DOMAIN_MODLOADER);
+      }
     }
-    try { removeDirRecursive(preserveDir); } catch (e) { /* */ }
+    if (blocked.length > 0 || fs.listFileSync(preserveDir).length > 0) throw new Error('仍有原件待恢复或发生同名冲突');
+    fs.rmdirSync(preserveDir);
   }
 
   private removePath_(path: string): void {

@@ -1,52 +1,22 @@
-/**
- * 呈现颜色遵循父层主题快照：操作文字与焦点独立于按钮填充，状态小字独立于进度填充。
- * 本域不读取主题偏好，不改变原事件、任务或账户生命周期；资源类别与第三方品牌保持独立。
- */
-/**
- * HomeTab.ets — 首页 Tab 组件（Phase R-2 重设计 2026-05-13）
- *
- * 设计稿：docs/design/download-page-redesign/05_app_home.png（Screen E）
- *
- * 重设计改动：
- *   - 删除原"3D 皮肤预览"40% 屏幕占位
- *   - 新增 AMCL Logo Header（左侧白色圆角 + 像素粉斧 icon + AMCL 标题，右侧 🔔 / ⚙）
- *   - Account Card 暴露令牌过期倒计时（占位文本）
- *   - **Hero Version Card 柔和主题卡**：超大 56sp 版本号 + Loader 副标题 + 3 个中性配置标签
- *   - 状态指示行：● 就绪 · JDK 17 已加载（沿用现有 props）
- *   - **64dp 大启动按钮**（胶囊形）
- *   - Quick Stats 三列：已装版本数 / 已装模组数（占位）/ 上次游戏（占位）
- *   - 最近活动卡（占位）
- */
-
-import { router } from '@kit.ArkUI';
+/** 浅湾首页。宿主保留业务、真实账号和导航，场景是独立、可随时释放的背景。 */
+import { fitPhoneSheet, phoneSheetCard, DeviceProfile } from 'commons';
+import { LauncherSheetLink, trackLauncherSheet } from '../../components/LauncherSheetMotion';
+import { launcherSheetBody } from '../../components/LauncherSheetSurface';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { ThemeColors } from 'commons';
-import { AppIconName } from 'commons';
-import { ActivityRecord, ActivityCategory, ActivityStatus } from 'feature_core';
+import { AppIconName, ThemeColors } from 'commons';
+import { ActivityRecord, ActivityStatus } from 'feature_core';
+import { getModpackIconPath, resolveInstalledGameId } from 'mods';
 import { canPerformStoreManagerAction } from '../../components/StoreManagerUiPolicy';
 import { activityCategoryLabel } from '../../components/ActivityUiModel';
-import { getModpackIconPath } from 'mods';
-// 一多适配（响应式）：设备形态 / 断点抽象，由 Index @Provide 下沉。
-import { Breakpoint, DeviceForm } from 'commons';
-import { AppIcon, loaderIconForVersion } from '../../components/AppIcon';
-import { ImmersiveTitleScaffold } from '../../components/ImmersiveTitleScaffold';
-import { AppTitleAction } from '../../components/AppTitleAction';
+import { AppIcon } from '../../components/AppIcon';
 import { getInstalledBadgeInfoResolved, resolveInstalledVersionCategory } from '../../components/LoaderCatalog';
-import { MarqueeText } from '../../components/MarqueeText';
 import { VersionBlockIcon } from '../../components/VersionBlockIcon';
 import { MinecraftHeadAvatar } from '../../components/MinecraftHeadAvatar';
-// 2026-05-23 语义色统一：账号验证 badge 走 SemanticColors，不再硬编码 #16A34A/#DCFCE7。
-import { accountVerifiedTone } from '../../components/SemanticColors';
-// 2026-05-24：FloatingDock 占高预留，让 Scroll 内容最后一项不被 dock 盖住
-import { floatingDockReserveHeight } from 'commons';
-import { MotionSection } from '../../components/MotionSection';
 import { StartupTargetRect } from '../../components/startup/StartupTypes';
-
-/**
- * 一多适配：宽屏（LG 断点 · 平板/2in1 横向）下首页内容收敛到的左栏定宽（vp）。
- * 右侧留白，供后续放新闻 / 自定义卡片。手机及窄窗口不使用此宽度（走整宽单列）。
- */
-const HOME_WIDE_COLUMN_WIDTH: number = 480
+import { ShoreInput, ShoreTouchLayer } from '../../components/shore/ShoreScene';
+import { ShoreControls } from '../../components/shore/ShoreControls';
+import { ShoreSidePanel } from '../../components/shore/ShoreSidePanel';
+import { ShoreLayout } from '../../components/shore/ShorePolicy';
 
 /** Hero状态块只接收单个直接对象字面量，遵循Builder按引用更新规则。
  * JDK/Xmx/隔离来自父组件的现有Prop；不能将其拆成多个按值参数后冻结首次显示。
@@ -58,13 +28,19 @@ interface HeroChipState {
 
 @Component
 export struct HomeTab {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private overviewMotion_: LauncherSheetLink = {};
+  @StorageProp('screenWidthVp') private sheetWindowWidth_: number = 0;
+  @StorageProp('screenHeightVp') private sheetWindowHeight_: number = 0;
+  @StorageProp('phoneSheetHeightPercent') private phoneSheetHeightPercent_: number = 80;
   // 状态（只读，由父组件传入）
   @Prop theme: ThemeColors = {} as ThemeColors
-  @Prop topSafeHeight: number = 0
-  /** home indicator 安全区高度。用于算 Scroll 内容的 padding.bottom，避开底部悬浮 dock。 */
-  @Prop bottomSafeHeight: number = 0
-  /** 手机横屏：true 时整页可滚动（垂直空间小，避免启动按钮被挤出够不到）。 */
+  @Prop @Watch('resize_') topSafeHeight: number = 0
+  /** 卡片和底栏一同避让系统指示条。 */
+  @Prop @Watch('resize_') bottomSafeHeight: number = 0
+  /** 仅概览在横屏使用整页滚动。 */
   @Prop isLandscape: boolean = false
+  @Prop @Watch('resize_') phone: boolean = false
   @Prop mcVersion: string = ''
   /** .minecraft 根目录（用于按 version.json 内容判定当前版本的 loader）。 */
   @Prop mcDir: string = ''
@@ -89,14 +65,6 @@ export struct HomeTab {
   // M2 Phase B：账户信息
   @Prop accountUsername: string = '未登录'
   @Prop accountTypeLabel: string = '点击登录以验证游戏资格'
-  /**
-   * 当前账户的 Minecraft UUID（含连字符的 36 位标准格式）。
-   * - 微软正版：从 profile 拿到，36 位有效字符串
-   * - 未选择账户：无玩家档案 → 走首字母 fallback
-   *
-   * AccountCard 把它喂给 MinecraftHeadAvatar.uuid。Avatar 组件内部按 uuid 长度
-   * 决定是否 fetch（< 36 位不发请求），同时 @Watch uuid 切换账户自动 reload。
-   */
   @Prop accountUuid: string = ''
   /** 当前账户皮肤 URL（textures.minecraft.net）；头像优先从皮肤本地裁头，比第三方头像服务可靠。 */
   @Prop accountSkinUrl: string = ''
@@ -105,7 +73,7 @@ export struct HomeTab {
   @Prop installedModsCount: number = 0
   /** 上次成功启动 MC 的 wall-clock 时间戳（ms），0 = 从未玩过 */
   @Prop lastPlayedAt: number = 0
-  /** 有可用更新时在右上 ⚙ 设置入口显示红点。 */
+  /** 新版本提示仍由原宿主持有。 */
   @Prop showUpdateDot: boolean = false
   /**
    * 铃铛未读角标文案（M4）：空串 = 不显示，'99+' = 超上限。
@@ -115,38 +83,21 @@ export struct HomeTab {
   /** 最近活动记录（由 Index 传入，最新在前，已截到前几条）。 */
   @Prop recentActivities: ActivityRecord[] = []
   /**
-   * 开屏开始交接首页时由宿主置为 true。在这之前卡片保持初始位置，
-   * 不会在开屏下面提前消耗入场动画；默认 true 保持其他调用方原有行为。
-   */
-  @Prop startupRevealed: boolean = true
-  /**
    * 开屏仍持有品牌斧头时，只把首页 30 vp 图像置为透明，保留 36 vp 白底和全部布局。
    * 宿主收到开屏完成回调后再置为 false，保证同一时刻只有一把可见斧头。
    */
   @Prop startupHandoffPending: boolean = false
 
-  // ==================== 一多适配（响应式）====================
-  // 由 Index @Provide 下沉：appBreakpoint=随窗口宽度变化的断点；deviceForm=出厂形态。
-  // 宽屏（平板/2in1 横向）下首页走"左栏定宽 + 右侧留白"，手机/窄窗口维持整宽单列。
-  @Consume('appBreakpoint') appBreakpoint: Breakpoint
-  @Consume('deviceForm') deviceForm: DeviceForm
-
   // 回调
   onLaunch: () => void = () => {}
   onManagerAction: () => void = () => {}
   onReturnGame: () => void = () => {}
-  /** 无已装版本时点大按钮「去下载」：跳「下载-版本」页。 */
   onGoDownload: () => void = () => {}
-  onSelectVersion: (ver: string) => void = () => {}
+  onSelectVersion: (ver: string) => Promise<boolean> = () => Promise.resolve(false)
   onDeleteVersion: (ver: string) => void = () => {}
   onOpenVersionManager: () => void = () => {}
   onOpenAccountList: () => void = () => {}
-  /** 点击"已装模组" Quick Stats 卡 → 打开当前版本已装模组管理 sheet */
   onOpenInstalledMods: () => void = () => {}
-  /**
-   * 点击 PageHeader 右上角的 ⚙ 按钮 → 切到设置 Tab（index=2）。
-   * 父组件 Index 持有 HdsTabsController，通过 changeIndex 完成切换。
-   */
   onOpenSettings: () => void = () => {}
   /** 点铃铛 → 打开消息中心（M4）。 */
   onOpenMessages: () => void = () => {}
@@ -179,76 +130,462 @@ export struct HomeTab {
   }
 
 
-  /** 标题动作只携带数据；消息数字与更新提示由原父层状态继续提供。 */
-  private homeTitleActions_(): AppTitleAction[] {
-    return [
-      { id: 'home-messages', label: '消息', icon: AppIconName.Notification, badge: this.unreadBadge },
-      { id: 'home-settings', label: this.showUpdateDot ? '设置，有可用更新' : '设置',
-        icon: AppIconName.Settings, badge: this.showUpdateDot ? '•' : '' },
-    ];
+  // 视口与安全区变化才重新构造布局。渲染时钟、姿态与鱼游动全部留在 Native。
+  @Link watchScene: boolean
+  @Link sideFolded: boolean
+  @Prop @Watch('resize_') floatingDock: boolean = true
+  @State private selecting_: boolean = false
+  @Link overview: boolean
+  input: ShoreInput = new ShoreInput()
+  @State private layout: ShoreLayout = new ShoreLayout()
+  // 主题与时段只从 Index 确认后的偏好快照读取，底栏和右侧业务面板保持原持有关系。
+  @Prop boat: boolean = false
+  @Prop plain: boolean = false
+  @Prop automatic: boolean = true
+  @Prop light: number = 0
+  onSceneChoice: (choice: string) => void = () => {}
+  @Link still: boolean
+  @Link willow: boolean
+  @Link baseOnly: boolean
+  @Prop unavailable: boolean = false
+  onOpenAppearance: () => void = () => {}
+  onOpenVersionDetail: () => void = () => {}
+
+  aboutToAppear(): void {
+    this.resize_()
+  }
+
+  private resize_(): void {
+    this.layout = new ShoreLayout(this.layout.width, this.layout.height, this.topSafeHeight, this.bottomSafeHeight, this.phone, this.floatingDock)
+  }
+
+  private panelColor_(): ResourceColor {
+    return this.plain ? this.theme.bgCard : (this.theme.isDark ? '#F523252A' : '#F9FCFCF9')
   }
 
   build() {
-    Column() {
-      ImmersiveTitleScaffold({ title: 'AMCL', theme: this.theme, topSafeHeight: this.topSafeHeight,
-        surfaceColor: this.theme.bgPrimary, showBack: false, menuActions: this.homeTitleActions_(),
-        brandWidth: 36, headerBrand: (): void => { this.PageHeader() },
-        onMenuAction: (id: string): void => {
-          if (id === 'home-messages') this.onOpenMessages();
-          else if (id === 'home-settings') this.onOpenSettings();
-        },
-        content: (): void => { this.ImmersiveTitleContent1_(); }
-      })
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 此页只承载控件与手势。浮层、标题和页面更新不触碰壁纸节点。
+      if (!this.plain && !this.unavailable) {
+        ShoreTouchLayer({ input: this.input, watch: this.watchScene, still: this.still })
+      }
+      if (this.watchScene && !this.plain && !this.unavailable) {
+        Row() {
+          AppIcon({ name: AppIconName.Close, iconSize: 19, color: this.theme.textPrimary })
+        }.id('shore-leave-view').width(44).height(44).borderRadius(22)
+        .justifyContent(FlexAlign.Center).backgroundColor(this.panelColor_())
+        .position({ x: this.layout.width - this.layout.headerInset - 44, y: this.layout.top })
+        .accessibilityText('退出观景').focusable(true).onClick(() => { this.watchScene = false })
+      } else {
+        this.Header_()
+        if (this.layout.sidePanel) {
+          ShoreSidePanel({
+            layout: this.layout, folded: $sideFolded, surface: this.panelColor_(), grip: this.theme.textHint,
+            theme: this.theme, player: this.accountUsername, accountLabel: this.accountTypeLabel,
+            instance: this.heroVersionText(), description: this.statusDetailText(), canPick: !this.selecting_,
+            actionIcon: this.primaryIcon_(), actionEnabled: this.primaryEnabled_(), store: this.storeManager,
+            actionLabel: this.storeManager ? this.managerLabel : this.launchButtonText(),
+            avatar: () => { this.Avatar_() }, tools: () => { this.SideTools_() },
+            arrows: () => { this.SideArrows_() }, cover: () => { this.VersionImage_() },
+            metadata: () => { this.SideMetadata_() }, extra: () => { this.SideExtra_() },
+            onAccount: () => { this.onOpenAccountList() }, onPick: () => { this.onOpenVersionManager() },
+            onPrimary: () => { this.primaryClick_() }
+          })
+        } else {
+          this.Panel_()
+        }
+        // 纯色模式仍留一个背景入口，可在首页直接切回场景。其余模型相关操作全部收起。
+        ShoreControls({
+          layout: this.layout, theme: this.theme, boat: this.boat, plain: this.plain,
+          light: this.light, automatic: this.automatic, unavailable: this.unavailable,
+          onSceneChoice: this.onSceneChoice, still: $still,
+          watchScene: $watchScene, willow: $willow, baseOnly: $baseOnly
+        }).position({ x: this.layout.toolInset, y: this.layout.toolY })
+      }
+      Column().width(0).height(0)
+        .bindSheet($$this.overview,
+          launcherSheetBody({ motion: this.overviewMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.Overview_() } }),
+          trackLauncherSheet(this.overviewMotion_, fitPhoneSheet({
+            height: '76%', width: Math.min(540, this.layout.width), showClose: false, dragBar: false,
+            preferType: this.layout.width >= 600 ? SheetType.CENTER : SheetType.BOTTOM,
+            backgroundColor: this.theme.bgPrimary
+          }, phoneSheetCard(DeviceProfile.form(), this.sheetWindowWidth_, this.sheetWindowHeight_,
+            this.topSafeHeight, this.bottomSafeHeight, this.phoneSheetHeightPercent_))))
     }
-    .width('100%')
-    .height('100%')
-    .alignItems(HorizontalAlign.Start)
+    .width('100%').height('100%').clip(true).backgroundColor(Color.Transparent)
+    .onSizeChange((_old: SizeOptions, next: SizeOptions) => {
+      const width = Number(next.width)
+      const height = Number(next.height)
+      if (width > 0 && height > 0 && (width !== this.layout.width || height !== this.layout.height)) {
+        this.layout = new ShoreLayout(width, height, this.topSafeHeight, this.bottomSafeHeight, this.phone, this.floatingDock)
+      }
+    })
   }
 
-  /** 首页主体内容（竖/横屏共用）。横屏时被外层 Scroll 包裹故不吃 layoutWeight。 */
+  /** 版本与历史统计从首屏收进概览。只在展开时构造活动列表，仍由现有管理页处理操作。 */
   @Builder
-  HomeContent() {
-    Column({ space: 14 }) {
-      // ============ Account Card（精简版 + 令牌过期占位） ============
-      // 开屏自己承担首页整体淡入；交接时卡片直接落到最终位置，避免再叠一轮慢错峰。
-      MotionSection({ order: 0, entranceEnabled: this.startupRevealed,
-        animateEntrance: !this.startupHandoffPending }) { this.AccountCard() }
-
-      // ============ Hero Version Card（柔和强调底承载当前实例） ============
-      MotionSection({ order: 1, entranceEnabled: this.startupRevealed,
-        animateEntrance: !this.startupHandoffPending }) { this.HeroVersionCard() }
-
-      // ============ 状态指示行（绿色脉冲点 + 详细状态文字） ============
-      this.StatusRow()
-
-      // ============ 大启动按钮（64 dp 胶囊形） ============
-      this.LaunchButton()
-
-      // ============ Quick Stats 三列 ============
-      MotionSection({ order: 2, entranceEnabled: this.startupRevealed,
-        animateEntrance: !this.startupHandoffPending }) { this.QuickStatsRow() }
-
-      // ============ 最近活动卡（竖屏吃剩余高度内部滚动；横屏随整页滚动） ============
-      this.RecentActivityCard()
+  private Overview_() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('首页概览').fontSize(23).fontWeight(700).fontColor(this.theme.textPrimary).layoutWeight(1)
+        Row() {
+          AppIcon({ name: AppIconName.Close, iconSize: 18, color: this.theme.textPrimary })
+        }.width(42).height(42).borderRadius(21).justifyContent(FlexAlign.Center)
+        .backgroundColor(this.theme.bgCard).accessibilityText('关闭概览').onClick(() => { this.overview = false })
+      }.width('100%')
+      if (!this.noVersionInstalled() && !this.isLandscape && (!this.storeManager || this.canRunGame)) {
+        Text('JDK ' + this.effectiveJdkVersion + '  ·  ' + this.memoryText_() + '  ·  ' +
+          (this.versionIsolation ? '版本隔离' : '共享存档'))
+          .fontSize(13).fontColor(this.theme.textSecondary).width('100%')
+      }
+      if (this.isLandscape) {
+        Scroll() {
+          Column({ space: 12 }) {
+            this.QuickStatsRow()
+            this.RecentActivityCard()
+          }.width('100%')
+        }.layoutWeight(1).scrollBar(BarState.Off)
+      } else {
+        this.QuickStatsRow()
+        this.RecentActivityCard()
+      }
     }
-    .width(this.isWideLayout() ? HOME_WIDE_COLUMN_WIDTH : '100%')
-    // 竖屏吃满父高度；横屏在 Scroll 内按内容高度排布（layoutWeight 0 = 不撑高）
-    .layoutWeight(this.isLandscape ? 0 : 1)
-    // 竖屏固定主体铺到 dock 下方，尾部避让放在最近活动的内层 Scroll；横屏留白随整页滚动。
-    .padding({ left: 20, right: 20, top: 8,
-      bottom: this.isLandscape ? floatingDockReserveHeight(this.bottomSafeHeight) : 0 })
-    .alignItems(HorizontalAlign.Start)
+    .width('100%').height('100%').backgroundColor(this.theme.bgPrimary)
+    .padding({ left: 18, right: 18, top: 16, bottom: this.bottomSafeHeight + 12 })
   }
 
-  // ============================================================
-  //  Builders
-  // ============================================================
+  /** 品牌始终保留原有的开屏归位终点。横屏侧栏接管右侧账号区，更新提示仍可从品牌旁打开。 */
+  @Builder
+  private Header_() {
+    Row() {
+      Row({ space: 9 }) {
+        this.PageHeader()
+        if (this.layout.width > 290) {
+          // 字标跟随所在底色。没有天空时使用应用正文色，忽略之前保存的光照。
+          Image($r('app.media.shore_word')).width(this.layout.compact ? 84 : 90).height(23)
+            .objectFit(ImageFit.Contain).fillColor(this.plain ? this.theme.textPrimary :
+              (this.light === 3 ? '#F4F9FF' : '#103343'))
+        }
+      }.height(this.layout.header).accessibilityGroup(true).accessibilityText('AMCL，首页概览')
+      .focusable(true).onClick(() => { this.overview = true })
+      if (!this.layout.sidePanel) {
+        Blank()
+        this.Messages_()
+      }
+      if (this.showUpdateDot && this.layout.width > 350) {
+        Row() {
+          AppIcon({ name: AppIconName.ArrowUpRight, iconSize: 16, color: this.theme.actionText })
+        }.height(34).width(34).borderRadius(17).justifyContent(FlexAlign.Center).backgroundColor(this.theme.bgCard)
+        .accessibilityText('发现新版本，前往设置').onClick(() => { this.onOpenSettings() })
+      }
+      if (!this.layout.sidePanel) {
+        this.Appearance_()
+        Row({ space: 9 }) {
+          this.Avatar_()
+          if (!this.layout.portrait && !this.layout.compact) {
+            Text(this.accountUsername).fontSize(15).fontWeight(650).fontColor(this.theme.textPrimary)
+              .constraintSize({ maxWidth: 145 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            AppIcon({ name: AppIconName.ChevronDown, iconSize: 12, color: this.theme.textSecondary })
+          }
+        }
+        .id('shore-account').padding({ left: 3, right: this.layout.portrait || this.layout.compact ? 3 : 14 })
+        .height(40).borderRadius(21).backgroundColor(this.panelColor_()).margin({ left: 6 })
+        .accessibilityGroup(true).accessibilityText('账号，' + this.accountUsername + '，' + this.accountTypeLabel)
+        .focusable(true).onClick(() => { this.onOpenAccountList() })
+      }
+    }
+    .width(this.layout.sidePanel ? 'auto' : '100%').height(this.layout.header)
+    .padding({ left: this.layout.headerInset, right: this.layout.headerInset })
+    .position({ x: 0, y: this.layout.top })
+  }
 
-  /** 真实30vp品牌图像进入共同标题装饰槽，保留测量／透明交接所需的Image节点。 */
+  @Builder
+  private Avatar_() {
+    MinecraftHeadAvatar({ uuid: this.accountUuid, skinUrl: this.accountSkinUrl, diameter: 34,
+      fallbackLetter: this.avatarLetter(), bgColor: this.theme.actionPrimary, letterColor: this.theme.textOnPrimary })
+  }
+
+  @Builder
+  private Messages_() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Row() {
+        AppIcon({ name: AppIconName.Notification, iconSize: 20, color: this.layout.sidePanel || this.plain ?
+          this.theme.textPrimary : (this.light === 3 ? '#F4F9FF' : '#103343') })
+      }.width(42).height(42).justifyContent(FlexAlign.Center)
+      if (this.unreadBadge.length > 0) {
+        Row().width(8).height(8).borderRadius(4).backgroundColor(this.theme.actionPrimary).margin({ top: 7, right: 5 })
+      }
+    }.width(42).height(42).id('home-messages').accessibilityText('消息 ' + this.unreadBadge)
+    .focusable(true).onClick(() => { this.onOpenMessages() })
+  }
+
+  @Builder
+  private Appearance_() {
+    Row() {
+      if (this.layout.sidePanel || this.plain ? this.theme.isDark : this.light === 3) {
+        // 只提亮现有 SVG 的线条。fillColor 会连原本透明的衣身一起填实。
+        Image($r('app.media.shore_shirt')).width(21).height(21)
+          .colorFilter(new ColorFilter([0, 0, 0, 0, 232, 0, 0, 0, 0, 239, 0, 0, 0, 0, 243, 0, 0, 0, 1, 0]))
+      } else {
+        Image($r('app.media.shore_shirt')).width(21).height(21)
+      }
+    }.width(42).height(42).justifyContent(FlexAlign.Center)
+    .id('shore-appearance').accessibilityText('玩家外观').focusable(true)
+    .onClick(() => { this.onOpenAppearance() })
+  }
+
+  /** 仅切换真实库存，不保存临时版本名。等待现有偏好写入确认后，宿主统一刷新版本和 JDK。 */
+  private async stepVersion_(direction: number): Promise<void> {
+    const count = this.availableVersions.length
+    const current = this.availableVersions.indexOf(this.mcVersion)
+    if (count < 2 || current < 0 || this.selecting_ || this.isRunning || this.mcDownloading) return
+    this.selecting_ = true
+    try {
+      await this.onSelectVersion(this.availableVersions[(current + direction + count) % count])
+    } finally {
+      this.selecting_ = false
+    }
+  }
+
+  @Builder
+  private VersionArrow_(direction: number) {
+    Row() {
+      AppIcon({ name: direction < 0 ? AppIconName.ChevronLeft : AppIconName.ChevronRight,
+        iconSize: 15, color: this.theme.textSecondary })
+    }.width(42).height(44).justifyContent(FlexAlign.Center)
+    .id(direction < 0 ? 'shore-previous' : 'shore-next').accessibilityText(direction < 0 ? '上一个实例' : '下一个实例')
+    .focusable(true).enabled(!this.selecting_ && !this.isRunning && !this.mcDownloading)
+    .onClick(() => { this.stepVersion_(direction) })
+  }
+
+  /** 侧栏只负责几何和动效。图标、账号、选版和原生 Sheet 始终沿用首页的现有业务入口。 */
+  @Builder
+  private SideTools_() {
+    this.Appearance_()
+    this.Messages_()
+  }
+
+  @Builder
+  private SideArrows_() {
+    if (this.availableVersions.length > 1 && this.availableVersions.includes(this.mcVersion)) {
+      this.VersionArrow_(-1)
+      this.VersionArrow_(1)
+    }
+  }
+
+  @Builder
+  private SideMetadata_() {
+    Text(this.summary_()).minFontSize(10).maxFontSize(this.layout.tight ? 12 : 13).maxLines(1)
+      .fontColor(this.theme.textSecondary).textOverflow({ overflow: TextOverflow.Ellipsis })
+      .constraintSize({ maxWidth: this.layout.panel - 2 * this.layout.pad - (this.noVersionInstalled() ? 0 : 45) })
+    if (this.mcVersion.length > 0 && !this.noVersionInstalled()) {
+      Divider().vertical(true).height(15).color(this.theme.divider).margin({ left: 7 })
+      this.VersionDetail_()
+    }
+  }
+
+  @Builder
+  private SideExtra_() {
+    if (this.managerStatus) {
+      Text(this.managerStatus).fontSize(12).width('100%').fontColor(this.theme.textSecondary)
+    }
+    this.StoreExtra_()
+  }
+
+  @Builder
+  private Panel_() {
+    // 仅极矮的分屏和商店附加操作需要卡片内滚动。面板外透明部分允许点水面。
+    Stack({ alignContent: this.layout.centerPanel ? Alignment.Center : Alignment.Bottom }) {
+      Scroll() {
+        Column({ space: this.layout.tight || this.layout.phoneLandscape ? 8 : 12 }) {
+          if (this.layout.strip && !this.storeManager) {
+            Row({ space: 7 }) {
+              Row() { this.Version_() }.layoutWeight(1)
+              Row() { this.LaunchButton() }.width(this.layout.panel > 424 ? 143 : 104)
+            }.width('100%')
+          } else {
+            this.Version_()
+            if (!this.layout.portrait && !this.layout.compact && !this.noVersionInstalled()) {
+              Divider().color(this.theme.divider)
+              Row() {
+                if (!this.storeManager || this.canRunGame) {
+                  this.HeroChip({ icon: AppIconName.Java, label: 'JDK ' + this.effectiveJdkVersion })
+                  this.HeroChip({ icon: AppIconName.Memory, label: this.memoryText_() })
+                }
+                this.HeroChip({ icon: this.versionIsolation ? AppIconName.IsolateOn : AppIconName.IsolateOff,
+                  label: this.versionIsolation ? '版本隔离' : '共享存档' })
+              }.width('100%').justifyContent(FlexAlign.SpaceBetween).height(23)
+            }
+            if (this.storeManager && this.managerStatus) {
+              Text(this.managerStatus).fontSize(12).fontColor(this.theme.textSecondary).width('100%')
+            }
+            Row({ space: 9 }) {
+              if (this.layout.showLibrary) {
+                Row({ space: 5 }) {
+                  AppIcon({ name: AppIconName.Layers, iconSize: 18, color: this.theme.actionText })
+                  if (!this.layout.compact && this.layout.panel >= 288) {
+                    Text('版本库').fontSize(13).fontWeight(600).fontColor(this.theme.actionText)
+                  }
+                }
+                .id('shore-library').height(this.layout.launch).justifyContent(FlexAlign.Center)
+                .width(this.layout.compact || this.layout.panel < 288 ? this.layout.launch : 85)
+                .borderRadius(16).backgroundColor(this.theme.primaryLight).accessibilityText('版本库')
+                .focusable(true).onClick(() => { this.onOpenVersionManager() })
+              }
+              Row() { this.LaunchButton() }.layoutWeight(1)
+            }.width('100%')
+            this.StoreExtra_()
+          }
+        }.width('100%').padding(this.layout.pad)
+      }
+      .id('shore-panel').width('100%').constraintSize({ maxHeight: this.layout.panelMax })
+      .scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None).backgroundColor(this.panelColor_())
+      .borderRadius(this.layout.tight ? 19 : 24).clip(true)
+      .shadow({ radius: 24, color: '#26123947', offsetY: 6 })
+    }
+    .width(this.layout.panel).height(this.layout.panelMax)
+    .position({ x: this.layout.width - this.layout.panelEnd - this.layout.panel,
+      y: this.layout.centerPanel ? this.layout.top + this.layout.header :
+        this.layout.height - this.layout.panelBottom - this.layout.panelMax })
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  private StoreExtra_() {
+    if (this.storeManager && this.hasExistingGame && this.managerAction !== 'session') {
+      Button('返回现有游戏 / 退出').width('100%').height(44).fontSize(14)
+        .backgroundColor(this.theme.primaryLight).fontColor(this.theme.actionText).onClick(() => { this.onReturnGame() })
+    } else if (this.storeManager && this.canRunGame && !this.noVersionInstalled()) {
+      Button('运行调试').width('100%').height(44).fontSize(14)
+        .backgroundColor(this.theme.primaryLight).fontColor(this.theme.actionText)
+        .enabled(!this.selecting_ && this.canLaunch()).onClick(() => { this.onLaunch() })
+    }
+  }
+
+  @Builder
+  private VersionImage_() {
+    VersionBlockIcon({
+      versionId: this.mcVersion, category: resolveInstalledVersionCategory(this.mcDir, this.mcVersion),
+      iconIdPrefix: 'home-version-icon', cornerRadius: 4,
+      iconSize: this.layout.sidePanel ? this.layout.icon :
+        this.layout.phoneLandscape ? 32 : this.layout.tight ? 30 : 41,
+      overrideImagePath: this.mcVersion ? getModpackIconPath(this.mcDir, this.mcVersion) : ''
+    })
+  }
+
+  @Builder
+  private VersionDetail_() {
+    Row() {
+      SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(18).fontColor([this.theme.textSecondary])
+    }.id('shore-version-detail').width(this.layout.phoneLandscape ? 36 : this.layout.tight ? 34 : 40)
+    .height(this.layout.sidePanel ? (this.layout.tight ? 34 : 40) : 44).justifyContent(FlexAlign.Center)
+    .accessibilityText('当前实例设置，' + this.mcVersion).focusable(true)
+    .enabled(!this.selecting_).onClick(() => { this.onOpenVersionDetail() })
+  }
+
+  private memoryText_(): string {
+    return this.mcXmx <= 0 ? '自动' : this.mcXmx % 1024 === 0 ? this.mcXmx / 1024 + ' GB' : this.mcXmx + ' MB'
+  }
+
+  private summary_(): string {
+    if (this.noVersionInstalled()) return this.storeManager ? '版本文件待检查' : '从下载页添加版本'
+    if (this.isRunning || this.mcDownloading) return this.statusMsg || this.launchButtonText()
+    if (!this.jdkReady && !this.storeManager) return 'JDK ' + this.effectiveJdkVersion + ' 待安装'
+    // 与版本详情共用缓存的快照和清单解析。实例名保持原样，副标题独立显示底层游戏和加载器。
+    const gameId = resolveInstalledGameId(this.mcDir, this.mcVersion)
+    const loader = this.heroLoaderText()
+    const identity = gameId ? gameId + ' · ' + loader : loader
+    const unit = this.layout.phoneLandscape ? '个模组' : ' 个模组'
+    return identity + (this.installedModsCount > 0 ? ' · ' + this.installedModsCount + unit : '')
+  }
+
+  @Builder
+  private Version_() {
+    Row({ space: 4 }) {
+      // 短面板保留版本选择和详情两个独立目标，先让出装饰图标，不挤占按钮或隐藏版本入口。
+      Row({ space: this.layout.tight || this.layout.phoneLandscape ? 6 : 11 }) {
+        if (this.layout.phoneLandscape ? this.layout.panel - 2 * this.layout.pad >=
+          (this.installedModsCount >= 100 ? 208 : 176) :
+          !this.layout.tight || this.layout.panel >= 350) {
+          this.VersionImage_()
+        }
+        Column({ space: 2 }) {
+          // 实例名常是连续的加载器和版本号。允许按字符换行，给足两行高度后再由系统缩字和尾部省略。
+          Text(this.heroVersionText()).fontWeight(FontWeight.Bold).fontColor(this.theme.textPrimary)
+            .minFontSize(12).maxFontSize(this.layout.phoneLandscape ? 21 : this.layout.tight ? 20 : 26)
+            .width('100%').constraintSize({ maxHeight: this.layout.tight || this.layout.phoneLandscape ? 36 : 44 })
+            .maxLines(2).wordBreak(WordBreak.BREAK_ALL).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.layout.phoneLandscape) {
+            Text(this.summary_()).minFontSize(10).maxFontSize(12).height(16)
+              .fontWeight(500).fontColor(this.theme.textSecondary)
+              .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          } else {
+            Text(this.summary_()).fontSize(this.layout.tight ? 11 : 12).fontWeight(500).fontColor(this.theme.textSecondary)
+              .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        AppIcon({ name: AppIconName.ChevronDown, iconSize: 12, color: this.theme.textSecondary })
+      }.id('shore-version').layoutWeight(1)
+      .constraintSize({ minHeight: this.layout.phoneLandscape ? 46 : this.layout.tight ? 45 : 54 })
+      .accessibilityGroup(true).accessibilityText('切换版本，' + this.heroVersionText() + '，' + this.statusDetailText())
+      .focusable(true).onClick(() => { this.onOpenVersionManager() })
+      if (this.mcVersion.length > 0 && !this.noVersionInstalled() && (this.layout.phoneLandscape || this.layout.panel >= 210)) {
+        this.VersionDetail_()
+      }
+    }.width('100%')
+  }
+
+  @Builder
+  HeroChip(state: HeroChipState) {
+    Row({ space: 4 }) {
+      AppIcon({ name: state.icon, iconSize: 13, color: this.theme.textSecondary })
+      Text(state.label).fontSize(this.layout.panel < 304 ? 10 : 12).fontColor(this.theme.textSecondary)
+        .fontWeight(500).maxLines(1)
+    }
+  }
+
+  private primaryEnabled_(): boolean {
+    if (this.selecting_) return false
+    return this.storeManager ? canPerformStoreManagerAction(this.managerAction) : this.launchButtonActive()
+  }
+
+  /** 仍经版本管理、商店准入或启动前自检。缺少 JDK 时由自检提供安装，首页不另设拦截。 */
+  private primaryClick_(): void {
+    if (this.selecting_) return
+    if (this.storeManager) {
+      if (canPerformStoreManagerAction(this.managerAction)) this.onManagerAction()
+    } else if (this.noVersionInstalled()) {
+      this.onGoDownload()
+    } else if (this.canLaunch()) {
+      this.onLaunch()
+    }
+  }
+
+  /** 入口状态由同一判断派生，下载、等待和商店动作在不同屏幕上保持一致。 */
+  private primaryIcon_(): AppIconName {
+    return this.storeManager ? AppIconName.Export : this.noVersionInstalled() ? AppIconName.Download :
+      this.isRunning || this.mcDownloading ? AppIconName.Hourglass : AppIconName.Play
+  }
+
+  @Builder
+  LaunchButton() {
+    Row({ space: this.layout.tight ? 5 : 9 }) {
+      AppIcon({ name: this.primaryIcon_(), iconSize: this.layout.tight ? 14 : 17,
+        color: this.primaryEnabled_() ? this.theme.textOnPrimary : this.theme.disabledText })
+      Text(this.storeManager ? this.managerLabel : this.launchButtonText()).fontSize(this.layout.tight ? 14 : 17)
+        .fontWeight(700).fontColor(this.primaryEnabled_() ? this.theme.textOnPrimary : this.theme.disabledText)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .id('shore-launch').width('100%').height(this.layout.launch).justifyContent(FlexAlign.Center).borderRadius(16)
+    .accessibilityText(this.storeManager ? this.managerLabel : this.launchButtonText())
+    .backgroundColor(this.primaryEnabled_() ? this.theme.actionPrimary : this.theme.disabledBg)
+    .accessibilityGroup(true).focusable(true).enabled(this.primaryEnabled_()).onClick(() => { this.primaryClick_() })
+  }
+
   @Builder
   PageHeader() {
     Row() {
-      // 标题和按钮由宿主负责，这里只保留品牌底板与原图片。
       // 2026-05-25：品牌图标改为"圆角白底 + 像素粉斧"——与桌面 launcher icon
       // 一致（参见 entry/.../media/amcl_axe.png + startIcon.png 的合成方式）。
       // 用 syncLoad 防止 Scroll 首帧空白闪烁；ImageInterpolation.None 保留像素锐利。
@@ -276,246 +613,9 @@ export struct HomeTab {
       .layoutWeight(1)
       .alignItems(VerticalAlign.Center)
 
-    }.width(36).height(56).alignItems(VerticalAlign.Center)
+    }.width(36).height(42).alignItems(VerticalAlign.Center)
   }
 
-  /** 账户卡片 —— 头像 + 用户名 + 类型徽章 + 令牌过期提示 */
-  @Builder
-  AccountCard() {
-    Row({ space: 10 }) {
-      // 头像：MinecraftHeadAvatar 内部底层是主题色底 + 首字母（fallback），uuid 拉到
-      // Crafatar 头像后会盖一层 Image(pixelMap) 上去。
-      // - 未选择账户：传 uuid='' → 内部不发请求 → 只显示首字母
-      // - 微软正版：传 uuid=acc.uuid → 内部走 RemoteImageCache 拉 + 解码 → 显示玩家头像
-      //
-      // 不再用 `Image(httpsUrl)` —— OpenHarmony 5 / API 14 那条路径有"静默不发请求"
-      // 的 quirk（见 RemoteImage.ets / RemoteImageCache.ets 顶部考古注释）。
-      MinecraftHeadAvatar({
-        uuid: this.shouldFetchAvatar() ? this.accountUuid : '',
-        skinUrl: this.accountSkinUrl,
-        diameter: 36,
-        // 圆角方形（cornerRadius=8）—— 方形 Minecraft 头像不被圆形裁角，hat overlay 边
-        // 缘和发型轮廓都能完整看到。比起列表行的圆形头像，首页这一格更"产品 logo 感"。
-        cornerRadius: 8,
-        fallbackLetter: this.avatarLetter(),
-        bgColor: this.theme.actionPrimary,
-        letterColor: this.theme.textOnPrimary,
-      })
-
-      Column({ space: 4 }) {
-        Text(this.accountUsername)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.theme.textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Row({ space: 6 }) {
-          Text(this.accountTypeLabel)
-            .fontSize(9)
-            .fontWeight(700)
-            .fontColor(this.accountTypeColor())
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(4)
-            .backgroundColor(this.accountTypeBg())
-          // P3 占位：令牌过期倒计时（Microsoft 账户场景）
-          Text(this.tokenExpiryHint())
-            .fontSize(10)
-            .fontColor(this.theme.textHint)
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-
-      AppIcon({
-        name: AppIconName.ChevronRight,
-        iconSize: 18,
-        color: this.theme.textHint,
-      })
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-    .backgroundColor(this.theme.bgCard)
-    .borderRadius(14)
-    .alignItems(VerticalAlign.Center)
-    .shadow({ radius: this.theme.cardShadowRadius, color: this.theme.cardShadowColor })
-    .onClick(() => { this.onOpenAccountList() })
-  }
-
-  /** 柔和强调底承载当前实例，正文保持中性色；首页唯一大面积实色交给下方主操作。 */
-  @Builder
-  HeroVersionCard() {
-    Column({ space: 12 }) {
-      // 当前选择不是成功状态；提示、切换入口和配置标签都消费当前主题的前景角色。
-      Row() {
-        Row({ space: 6 }) {
-          Row().width(8).height(8).borderRadius(4).backgroundColor(this.theme.actionText)
-          Text('当前选中')
-            .fontSize(11)
-            .fontWeight(600)
-            .fontColor(this.theme.textSecondary)
-        }
-        .alignItems(VerticalAlign.Center)
-        .layoutWeight(1)
-
-        Row({ space: 4 }) {
-          Text('切换版本').fontSize(11).fontWeight(600).fontColor(this.theme.actionText)
-          AppIcon({ name: AppIconName.ChevronDown, iconSize: 11, color: this.theme.actionText })
-        }
-        .height(28)
-        .padding({ left: 12, right: 12 })
-        .borderRadius(14)
-        .backgroundColor(this.theme.bgElevated)
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => { this.onOpenVersionManager() })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      // 超大版本号 —— 长版本名（如 fabric-loader-0.18.6-1.20.4）会自动来回滚动；
-      // 用户可手动左右拖；松手 2s 后恢复自动滚。短到能塞下时与普通 Text 视觉等价。
-      MarqueeText({
-        content: this.heroVersionText(),
-        fontSize: 56,
-        fontWeight: 700,
-        fontColor: this.theme.textPrimary,
-      })
-
-      // Loader 副标题
-      if (this.heroLoaderText().length > 0) {
-        Row({ space: 6 }) {
-          // 与版本管理 sheet / 下载页一致：用 3D 方块图标（草方块 / 铁砧 / Fabric / ...）
-          // 18dp 比文字 14sp 略大，在柔和强调底上保留内容图标的识别细节；
-          // 14dp 跟字号同宽时立体感细节会糊
-          VersionBlockIcon({
-            versionId: this.mcVersion,
-            category: resolveInstalledVersionCategory(this.mcDir, this.mcVersion),
-            iconIdPrefix: 'home-version-icon',
-            iconSize: 18,
-            cornerRadius: 0,
-            overrideImagePath: getModpackIconPath(this.mcDir, this.mcVersion),
-          })
-          Text(this.heroLoaderText())
-            .fontSize(14)
-            .fontWeight(500)
-            .fontColor(this.theme.textPrimary)
-        }
-        .alignItems(VerticalAlign.Center)
-      }
-
-      // 三个配置标签使用提升表面和普通说明字，不再保留固定深蓝子块。
-      Row({ space: 6 }) {
-        if (!this.storeManager || this.canRunGame) {
-          this.HeroChip({ icon: AppIconName.Java, label: 'JDK ' + this.effectiveJdkVersion })
-          this.HeroChip({ icon: AppIconName.Memory, label: this.mcXmx > 0 ? this.mcXmx + ' MB' : '自动' })
-        }
-        this.HeroChip({
-          icon: this.versionIsolation ? AppIconName.IsolateOn : AppIconName.IsolateOff,
-          label: this.versionIsolation ? '版本隔离' : '共享存档',
-        })
-      }
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding({ left: 20, right: 20, top: 20, bottom: 20 })
-    .backgroundColor(this.theme.primaryLight)
-    .borderRadius(24)
-  }
-
-  @Builder
-  HeroChip(state: HeroChipState) {
-    Row({ space: 4 }) {
-      // 对象参数保持 ArkUI Builder 状态联动，颜色沿用当前主题语义。
-      AppIcon({ name: state.icon, iconSize: 11, color: this.theme.actionText })
-      Text(state.label)
-        .fontSize(10)
-        .fontWeight(500)
-        .fontColor(this.theme.textSecondary)
-    }
-    .height(24)
-    .padding({ left: 10, right: 10 })
-    .borderRadius(12)
-    .backgroundColor(this.theme.bgElevated)
-    .alignItems(VerticalAlign.Center)
-  }
-
-  /** 状态指示行 —— ● + 详细状态文字 */
-  @Builder
-  StatusRow() {
-    Row({ space: 8 }) {
-      Circle({ width: 8, height: 8 })
-        .fill(this.statusColor())
-      Text(this.statusDetailText())
-        .fontSize(11)
-        .fontWeight(500)
-        .fontColor(this.statusColor())
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .width('100%')
-    .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-    .alignItems(VerticalAlign.Center)
-  }
-
-  /** 64 dp 大启动按钮 */
-  @Builder
-  LaunchButton() {
-    Column({ space: 8 }) {
-    Row({ space: 10 }) {
-      AppIcon({
-        name: this.storeManager ? AppIconName.Export : (this.noVersionInstalled() ? AppIconName.Download : (this.isRunning ? AppIconName.Hourglass : AppIconName.Play)),
-        iconSize: 22,
-        color: (this.storeManager ? canPerformStoreManagerAction(this.managerAction) : this.launchButtonActive())
-          ? this.theme.textOnPrimary : this.theme.disabledText,
-        weight: FontWeight.Bold,
-      })
-      Text(this.storeManager ? this.managerLabel : this.launchButtonText())
-        .fontSize(19)
-        .fontWeight(700)
-        .fontColor((this.storeManager ? canPerformStoreManagerAction(this.managerAction) : this.launchButtonActive())
-          ? this.theme.textOnPrimary : this.theme.disabledText)
-    }
-    .width('100%')
-    .height(64)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(VerticalAlign.Center)
-    .borderRadius(32)
-    // 禁用态只改呈现，不放开下面既有点击分支；浅深主题都使用配套的禁用字与底。
-    .backgroundColor((this.storeManager ? canPerformStoreManagerAction(this.managerAction) : this.launchButtonActive())
-      ? this.theme.actionPrimary : this.theme.disabledBg)
-    .onClick(() => {
-      if (this.storeManager) {
-        if (canPerformStoreManagerAction(this.managerAction)) this.onManagerAction()
-      } else if (this.noVersionInstalled()) {
-        this.onGoDownload()          // 无版本：去「下载-版本」页
-      } else if (this.canLaunch()) {
-        this.onLaunch()              // 有版本：进启动前自检（无 JDK 也放行，由自检内联下载）
-      }
-    })
-    if (this.storeManager && this.hasExistingGame && this.managerAction !== 'session') {
-      Button('返回现有游戏 / 退出').width('100%').height(48).fontSize(14)
-        .backgroundColor(this.theme.bgCard).fontColor(this.theme.actionText).onClick(() => { this.onReturnGame() })
-    } else if (this.storeManager && this.canRunGame && !this.noVersionInstalled()) {
-      Button('运行调试').width('100%').height(48).fontSize(14)
-        .backgroundColor(this.theme.bgCard).fontColor(this.theme.actionText)
-        .enabled(this.canLaunch()).onClick(() => { this.onLaunch() })
-    }
-    }.width('100%')
-  }
-
-  /**
-   * Quick Stats 三列。
-   *
-   * 全部 inline 渲染 —— **不抽 @Builder StatCard(icon, value, label, ...)**。
-   * 历史教训（与 VersionManagerSheet.DetailResourcesCard / DownloadTab 4 chip 同款）：
-   * ArkUI 对 @Builder 函数的 primitive 参数（string / number / boolean）脏标记
-   * 会漏报，外层 @Prop installedModsCount 改了之后 StatCard 内 value: string
-   * 还停在初次构建时的快照值，UI 看起来"不变"。切换版本后 quick stats 数字
-   * 永远停在打开 app 时刷上的那个值，必须杀进程重启才更新 = 这个 quirk。
-   *
-   * 唯一稳定的写法是直接在容器节点里读 this.xxx，不经过任何 @Builder 函数参数。
-   * 因此把 3 张卡片 inline 写出来，多了 ~30 行重复 UI 代码，换正确性。
-   */
   @Builder
   QuickStatsRow() {
     Row({ space: 10 }) {
@@ -532,7 +632,7 @@ export struct HomeTab {
       .layoutWeight(1).alignItems(HorizontalAlign.Start).padding(12)
       .backgroundColor(this.theme.bgCard).borderRadius(14)
       .shadow({ radius: this.theme.cardShadowRadius, color: this.theme.cardShadowColor })
-      .onClick(() => { this.onOpenVersionManager() })
+      .onClick(() => { this.overview = false; this.onOpenVersionManager() })
 
       // ===== 已装模组 =====
       Column({ space: 4 }) {
@@ -547,7 +647,7 @@ export struct HomeTab {
       .layoutWeight(1).alignItems(HorizontalAlign.Start).padding(12)
       .backgroundColor(this.theme.bgCard).borderRadius(14)
       .shadow({ radius: this.theme.cardShadowRadius, color: this.theme.cardShadowColor })
-      .onClick(() => { this.onOpenInstalledMods() })
+      .onClick(() => { this.overview = false; this.onOpenInstalledMods() })
 
       // ===== 上次游戏 =====
       Column({ space: 4 }) {
@@ -656,8 +756,7 @@ export struct HomeTab {
         }
         .width('100%').alignItems(VerticalAlign.Center)
       } else {
-        // 竖屏：列表内部滚动（内容超出只滚卡内，首页本身不滚动）
-        // 横屏：整页已可滚，活动卡按内容自然排布（不再内部滚动，避免嵌套同向滚动冲突）
+        // 竖屏概览只滚动列表。横屏整页可滚，活动卡按内容排布。
         if (this.isLandscape) {
           Column({ space: 10 }) {
             ForEach(this.recentActivities, (rec: ActivityRecord) => {
@@ -674,8 +773,7 @@ export struct HomeTab {
               }, (rec: ActivityRecord, idx: number) => rec.startedAt.toString() + '_' + rec.status + '_' + idx.toString())
             }
             .width('100%')
-            // 只增加可滚动内容尾部，不改变卡片/视口高度；最后一条可滚到浮栏上方。
-            .padding({ bottom: floatingDockReserveHeight(this.bottomSafeHeight) })
+            .padding({ bottom: 8 })
           }
           .layoutWeight(1)
           .width('100%')
@@ -732,55 +830,9 @@ export struct HomeTab {
     .alignItems(VerticalAlign.Center)
   }
 
-  // ============================================================
-  //  helpers
-  // ============================================================
-
-  /**
-   * 一多：是否走宽屏左栏布局。
-   * 条件：① 出厂形态非手机（平板 / 2in1，避免手机横屏误触发）；② 当前窗口宽度达 LG 断点
-   * （≥840vp，平板横屏 / 2in1 / 宽窗口）。两者皆满足才收敛为左栏 + 右侧留白；
-   * 否则（手机、平板竖屏、分屏窄窗口）维持整宽单列。
-   */
-  private isWideLayout(): boolean {
-    return this.deviceForm !== DeviceForm.PHONE && this.appBreakpoint === Breakpoint.LG
-  }
-
   private avatarLetter(): string {
     if (!this.accountUsername || this.accountUsername.length === 0) return '?'
     return this.accountUsername.charAt(0).toUpperCase()
-  }
-
-  /**
-   * 是否应该让 MinecraftHeadAvatar 真正去拉 Crafatar 头像。
-   *
-   * 微软账户的 uuid 早期版本存的是 32 位无连字符 hex，新版本走 formatCanonicalUuid
-   * 之后是 36 位 dash 格式。Crafatar 两种都接受，所以这里两种长度都放行。
-   */
-  private shouldFetchAvatar(): boolean {
-    if (!this.isAccountVerified()) return false
-    return this.accountUuid.length === 32 || this.accountUuid.length === 36
-  }
-
-  /** 账号是否正版（微软）。独立出 helper 是为了 SemanticColors 调用点同源。 */
-  private isAccountVerified(): boolean {
-    return this.accountTypeLabel.indexOf('微软') >= 0
-  }
-
-  private accountTypeColor(): ResourceColor {
-    return accountVerifiedTone(this.isAccountVerified(), this.theme).color
-  }
-
-  private accountTypeBg(): ResourceColor {
-    return accountVerifiedTone(this.isAccountVerified(), this.theme).bg
-  }
-
-  /** P3 占位：Microsoft 账户的 token 过期倒计时。M2 之后由 AccountManager 提供 */
-  private tokenExpiryHint(): string {
-    if (this.accountTypeLabel.indexOf('微软') >= 0) {
-      return '启动时联网验证'  // TODO: 接 AccountManager.getTokenExpiresIn() 后改为 "2h 56m 后到期"
-    }
-    return '请先登录'
   }
 
   private heroVersionText(): string {
@@ -796,20 +848,12 @@ export struct HomeTab {
     return label === '原版' ? '原版 Vanilla' : label
   }
 
-  private statusColor(): ResourceColor {
-    if (this.storeManager) return this.managerAction === 'export' ? this.theme.successText : this.theme.warningText
-    if (this.availableVersions.length === 0) return this.theme.warningText
-    if (!this.jdkReady) return this.theme.warningText
-    if (this.mcDownloading) return this.theme.warningText
-    return this.theme.successText
-  }
-
   private statusDetailText(): string {
     if (this.storeManager) return this.managerStatus
     if (this.availableVersions.length === 0) return '未安装任何版本 · 点「去下载」新建'
     if (this.mcDownloading) return '版本下载中，启动按钮已禁用'
     if (!this.jdkReady) return 'JDK 未安装 · 启动时可一键下载并安装'
-    return '就绪 · JDK ' + this.effectiveJdkVersion + ' 已加载 · ' + this.heroLoaderText() + ' 完整性验证通过'
+    return '就绪 · JDK ' + this.effectiveJdkVersion + ' 已加载 · ' + this.heroLoaderText()
   }
 
   private launchButtonText(): string {
@@ -877,22 +921,4 @@ export struct HomeTab {
     }
   }
 
-  /** 保留原正文的父组件状态与业务回调；具名content只转调此真正@Builder，避免this漂移。 */
-  @Builder
-  private ImmersiveTitleContent1_() {
-      // 竖屏：首页【绝不整页滚动】，固定区 + 最近活动卡（卡内部自己滚动）。
-      // 横屏：垂直空间小，整页用 Scroll 包起来可滚，否则启动按钮被挤出够不到。
-      if (this.isLandscape) {
-        Scroll() {
-          this.HomeContent()
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .align(Alignment.TopStart)
-      } else {
-        this.HomeContent()
-      }
-      }
 }

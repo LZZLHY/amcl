@@ -93,6 +93,9 @@ export class MobileGameWindowCoordinator {
     return this.restorePromise
   }
 
+  /** 输入与画面几何借用相同窗口对象，页面恢复后由新协调器重新登记。 */
+  inputWindow(): window.Window | undefined { return this.activeWindow }
+
   snapshot(): GameWindowSnapshot {
     if (this.activeWindow !== undefined) {
       this.lastSnapshot = MobileGameWindowCoordinator.readSnapshot(

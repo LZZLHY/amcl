@@ -11,7 +11,7 @@
  *   - 编辑器 router.back() → 自动回到本页
  *   - 本页再返回 → 回设置页
  */
-import { router, window, promptAction } from '@kit.ArkUI'
+import { promptAction } from '@kit.ArkUI'
 import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { PreferenceManager } from 'feature_system'
 import { applyNativeTheme } from '../components/AppTheme'
@@ -45,6 +45,9 @@ struct LayoutListPage {
   @StorageProp('currentColorMode') @Watch('applyToolTheme_') private colorMode_: number = 0
   @StorageProp('appThemeRevision') @Watch('applyToolTheme_') private appThemeRevision_: number = 0
   @StorageProp('topRectHeight') private topSafeHeight: number = 0
+  @StorageProp('bottomRectHeight') private bottomSafeHeight: number = 0
+  @StorageProp('leftRectWidth') private leftSafeWidth: number = 0
+  @StorageProp('rightRectWidth') private rightSafeWidth: number = 0
   @State profileNames: string[] = []
   /** 大库只绘制一页卡片，全部目录仍可连续翻页或直接定位活动方案。 */
   @State profilePage: number = 0
@@ -157,13 +160,6 @@ struct LayoutListPage {
       const page=this.getUIContext().getRouter().getState().name;
       return this.importPageMounted && GameRunAdmission.isAllowed() && (page==='LayoutListPage' || page==='pages/LayoutListPage');
     });
-    // 不强制方向：手机竖屏 / 平板横屏都自然显示
-    try {
-      let win = await window.getLastWindow(context)
-      if (!ProductInputProfile.selection().desktopWindow) win.setPreferredOrientation(window.Orientation.UNSPECIFIED)
-      win.setWindowLayoutFullScreen(false)
-      try { if (!ProductInputProfile.selection().desktopWindow) win.setWindowSystemBarEnable(['status', 'navigation']) } catch (e) { /* ignore */ }
-    } catch (e) { /* ignore */ }
     // 「打开方式」跳入：带 importUri 则走导入流程（分析→设备/合法性检测→导入）。
     const rp = this.getUIContext().getRouter().getParams()
     if (rp) {
@@ -310,12 +306,14 @@ struct LayoutListPage {
           else if (id === 'import-layout') this.doImport();
         },
         content: (): void => { this.ImmersiveTitleContent1_(); }
+      }).onAreaChange((_old: Area, newVal: Area) => {
+        // 以避让后的实际宽度排卡片；挖孔数据迟于旋转到达时也能重新选择列数。
+        this.pageWidth = newVal.width as number
       })
     }
+    // 沿用启动器的方向和沉浸布局。背景铺满窗口，标题自行留顶，内容避开挖孔与手势条。
     .width('100%').height('100%').backgroundColor(this.titleTheme.bgPrimary)
-    .onAreaChange((_old: Area, newVal: Area) => {
-      this.pageWidth = newVal.width as number
-    })
+    .padding({ left: this.leftSafeWidth, right: this.rightSafeWidth, bottom: this.bottomSafeHeight })
 
       // 改名浮层（点击卡片标题旁铅笔进入）
       if (this.renameTarget.length > 0) {

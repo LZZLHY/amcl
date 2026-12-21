@@ -52,6 +52,16 @@ interface V2Pending extends GameLease {
   changesDigest: string
   activeProfileId: string
 }
+interface RetiredLayout { schema: number; snapshotId: string; rootDigest: string }
+interface AppliedLayout {
+  schema: number
+  snapshotId: string
+  activityId: number
+  gamePid: number
+  rootDigest: string
+  digest: string
+  clean: boolean
+}
 export interface V2LayoutImportReport { imported: number; pending: number; deferred: boolean; conflicts: string[] }
 
 /** 对象白名单和整数验证同时拒绝未知版本与多余授权字段，不能按形状猜协议。 */
@@ -379,6 +389,76 @@ export class GameLayoutTransportV2 {
     installGameSessionLayoutRepository(repository)
   }
 
+  /** 只收尾已撤销的同一张票据、未编辑的离线子进程或已完成无冲突合并的会话。 */
+  static retire(context: common.Context, id: string, discardedDigest: string = ''): void {
+    try {
+      if (ProcessPreferences.isGameProcess() || testNapi.desktopGameProcessState(context.filesDir, 0) !== 0) return
+      const dir = directory(context, id)
+      const tickets = context.filesDir + '/desktop-launch'
+      if (!fs.lstatSync(tickets).isDirectory() || fs.listFileSync(tickets).includes(id + '.json')) return
+      const names = fs.listFileSync(dir)
+      if (names.includes('pending.json') || !names.includes('root.json')) return
+      const root = readRoot(context, id)
+      const rootDigest = evidenceFileDigestSync(dir + '/root.json')
+      const edited: boolean = names.some((name: string): boolean => name.startsWith('change_') || name.startsWith('changes_'))
+      const applied: boolean = names.includes('applied.json')
+      if (names.includes('retired.json')) {
+        // 已发布收尾凭据但目录改名失败时，下次只沿同一冻结根继续，不能以新凭据覆盖未知文件。
+        const receipt = JSON.parse(readText(dir + '/retired.json', ROOT_BYTES)) as RetiredLayout
+        onlyKeys(receipt, ['schema', 'snapshotId', 'rootDigest'])
+        if (receipt.schema !== 2 || receipt.snapshotId !== id || receipt.rootDigest !== rootDigest) return
+        if (!names.includes('lease.json')) discardedDigest = receipt.rootDigest
+      }
+      if (discardedDigest.length > 0) {
+        if (rootDigest !== discardedDigest || names.includes('lease.json') || edited || applied) return
+      } else {
+        if (!names.includes('lease.json')) return
+        const lease = JSON.parse(readText(dir + '/lease.json', ROOT_BYTES)) as GameLease
+        onlyKeys(lease, ['schema', 'snapshotId', 'activityId', 'parentPid', 'gamePid', 'rootDigest'])
+        if (lease.schema !== 2 || lease.snapshotId !== id || root.parentPid !== lease.parentPid ||
+          root.activityId !== lease.activityId || lease.rootDigest !== rootDigest || !positive(lease.gamePid) ||
+          lease.gamePid === root.parentPid || testNapi.desktopProcessAlive(lease.gamePid) !== 0) return
+        if (applied) {
+          const receipt = JSON.parse(readText(dir + '/applied.json', ROOT_BYTES)) as AppliedLayout
+          onlyKeys(receipt, ['schema', 'snapshotId', 'activityId', 'gamePid', 'rootDigest', 'digest', 'clean'])
+          if (receipt.schema !== 2 || receipt.snapshotId !== id || receipt.activityId !== root.activityId ||
+            receipt.gamePid !== lease.gamePid || receipt.rootDigest !== rootDigest || receipt.clean !== true || !digest(receipt.digest)) return
+        } else if (edited) return
+      }
+      // 先核整目录再动第一个文件。失败提交的孤立变更、旧回执、未知文件和链接均不递归清理。
+      if (!GameLayoutTransportV2.retirableFiles_(dir, names) || testNapi.desktopGameProcessState(context.filesDir, 0) !== 0) return
+      const retired = context.filesDir + '/game-layout-v2/retired-' + id
+      if (fs.accessSync(retired)) return
+      // 单独的收尾凭据最后删除。进程在改名与逐项回收之间中断，下一次仍可继续。
+      const proof: RetiredLayout = { schema: 2, snapshotId: id, rootDigest }
+      if (!names.includes('retired.json')) writeText(dir + '/retired.json', JSON.stringify(proof), ROOT_BYTES)
+      fs.renameSync(dir, retired)
+      GameLayoutTransportV2.finishRetired_(retired, id)
+    } catch (_) { /* 维护故障不撤销已有布局的持久化结果，也不触碰身份未知的原件。 */ }
+  }
+
+  private static retirableFiles_(dir: string, names: string[]): boolean {
+    const allowed = /^(?:(?:root|lease|applied|retired|catalog_\d+|source_pack_\d+|base_\d+|changes?_\d+_\d+)\.json|(?:base_\d+|change_\d+_\d+)_\d+\.chunk)$/
+    for (const name of names) {
+      if (!allowed.test(name) || !fs.lstatSync(dir + '/' + name).isFile()) return false
+    }
+    return true
+  }
+
+  /** 改名是收尾提交点。意外中断后只处理保留了相同收尾凭据的专用目录。 */
+  private static finishRetired_(dir: string, id: string): void {
+    if (!fs.lstatSync(dir).isDirectory()) return
+    const names = fs.listFileSync(dir)
+    if (!GameLayoutTransportV2.retirableFiles_(dir, names)) return
+    const proof = JSON.parse(readText(dir + '/retired.json', ROOT_BYTES)) as RetiredLayout
+    onlyKeys(proof, ['schema', 'snapshotId', 'rootDigest'])
+    if (proof.schema !== 2 || proof.snapshotId !== id || !digest(proof.rootDigest)) return
+    if (names.includes('root.json') && evidenceFileDigestSync(dir + '/root.json') !== proof.rootDigest) return
+    for (const name of names) if (name !== 'retired.json') fs.unlinkSync(dir + '/' + name)
+    fs.unlinkSync(dir + '/retired.json')
+    if (fs.listFileSync(dir).length === 0) fs.rmdirSync(dir)
+  }
+
   /** 游戏锁/编辑租约允许时现读 owner，已确认标记与布局同属 owner提交，外部回执只能后写。 */
   static async importPending(context: common.UIAbilityContext): Promise<V2LayoutImportReport> {
     const report: V2LayoutImportReport = { imported: 0, pending: 0, deferred: false, conflicts: [] }
@@ -389,14 +469,26 @@ export class GameLayoutTransportV2 {
       if (fs.accessSync(parent) && !fs.lstatSync(parent).isDirectory()) throw new Error('V2 layout parent directory is linked or not ordinary')
     }
     let ids: string[] = []
-    try { ids = fs.listFileSync(baseDir).filter((name: string): boolean => uuid(name)) }
+    try {
+      for (const name of fs.listFileSync(baseDir)) {
+        if (uuid(name)) ids.push(name)
+        else if (name.startsWith('retired-') && uuid(name.substring(8))) {
+          try { GameLayoutTransportV2.finishRetired_(baseDir + '/' + name, name.substring(8)) }
+          catch (_) { /* 保留未能安全回收的目录和收尾凭据。 */ }
+        }
+      }
+    }
     catch (error) { if ((error as BusinessError).code === 13900002) return report; throw error as Error }
     const store = getLayoutStore()
     await store.init(context)
     for (const id of ids.sort()) {
       const dir: string = directory(context, id)
       if (!fs.lstatSync(dir).isDirectory()) throw new Error('Invalid V2 session directory')
-      if (!fs.accessSync(dir + '/pending.json')) continue
+      if (!fs.accessSync(dir + '/pending.json')) {
+        // 上一轮无误完成合并后再收尾，回执写失败则一直保留 pending 及其完整基线。
+        if (!store.isEditorActive()) GameLayoutTransportV2.retire(context, id)
+        continue
+      }
       report.pending++
       if (store.isEditorActive() || testNapi.desktopGameProcessState(context.filesDir, 0) !== 0) { report.deferred = true; continue }
       const root: FrozenRoot = readRoot(context, id)
@@ -447,7 +539,8 @@ export class GameLayoutTransportV2 {
       if (result.deferred) { report.deferred = true; continue }
       // 原文及冻结材料保留到 owner与回执确认；不以 child PID消失单独决定删除。
       writeText(dir + '/applied.json', JSON.stringify({ schema: 2, snapshotId: id, activityId: pending.activityId,
-        gamePid: pending.gamePid, rootDigest: rootDigest, digest: journalDigest }), ROOT_BYTES)
+        gamePid: pending.gamePid, rootDigest: rootDigest, digest: journalDigest,
+        clean: result.conflicts.length === 0 && result.replayed !== true } as AppliedLayout), ROOT_BYTES)
       fs.unlinkSync(dir + '/pending.json')
       report.pending--; report.imported++; report.conflicts.push(...result.conflicts)
     }

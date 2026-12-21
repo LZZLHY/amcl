@@ -1366,7 +1366,7 @@ check('green patch fixture passes every rule', patchReport.ok,
 
 // 生产补丁的 Cocoa 上下文会在多行注释的中间结束。完整 SDL_video.c 应保住后面的创建标志函数；
 // 即便其他函数和注释还含相同属性，撤掉该函数对 FLAGS_NUMBER 的真实读取也必须让本规则失败。
-const current = loadPatchSeries(fileURLToPath(new URL('../prebuilt/sdl3/patches/series', import.meta.url)));
+const current = loadPatchSeries(fileURLToPath(new URL('../prebuilt/sdl3/upstream/series', import.meta.url)));
 const videoPath = 'src/video/SDL_video.c';
 const video = current.files.get(videoPath);
 check('production patch series keeps full locked SDL_video.c context', !video.includes('#error AMCL_UNAVAILABLE_PATCH_CONTEXT'));
@@ -1377,6 +1377,16 @@ check('mutated the live flags read in the locked helper', missingRead !== video)
 const missingFlags = new Map(current.files).set(videoPath, missingRead);
 check('production patch series rejects missing flags read despite comment decoy',
   failedIds(analyzeFiles(missingFlags, current)).includes('requested-flags'));
+
+// 交换返回成功时也可能没有呈现。实际生产函数必须比较交换前后的 provider 序号。
+const observed = [...current.files].find(([, source]) => source.includes('data->amcl_last_swap_presented = verify ? after_present > before_present : result;'));
+check('production provider sequence comparison is present', Boolean(observed));
+if (observed) {
+  const [file, source] = observed;
+  const stale = source.replace('verify ? after_present > before_present : result', 'verify ? after_present >= before_present : result');
+  check('unadvanced provider sequence cannot count as a new frame',
+    failedIds(analyzeFiles(new Map(current.files).set(file, stale), current)).includes('role-aware-swap'));
+}
 
 // 稀疏重放只覆盖声明范围，不把非相邻 hunk 当成相邻函数；偏移必须完整精确且唯一。
 const sparsePath = 'src/video/openharmony/SDL_fixture.c';

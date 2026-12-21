@@ -27,4 +27,4 @@ export interface LauncherManagementAccess {
 }
 
 /** 首页捕获实际根与原目录身份，确认时必须仍是同一实例。 */
-export type VersionRenameConfirmation = (from: string, to: string) => boolean;
+export type VersionRenameConfirmation = (from: string, to: string) => Promise<boolean>;

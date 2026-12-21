@@ -93,24 +93,28 @@ export function lineIsJavaThrowableTopLine(line: string): boolean {
   return JAVA_THROWABLE_TOP_LINE.test(t);
 }
 
-/**
- * 崩溃强信号的常量表。
- *
- * 暴露出来是为了让 `SessionMarker.looksLikeNormalExit` 能用同一组字面量做
- * `lastIndexOf` 比位置（它要的是「关闭标记与崩溃标记谁更靠后」，不是布尔），
- * 从而不必再抄一份。抄一份的代价是两处会分别演化 —— 本模块建立之前就已经是那样了。
- */
+/** 保留诊断词表供已有消费者列示；终态判定还须验证整行语法。 */
 export function listCrashMarkers(): string[] {
   return CRASH_MARKERS;
 }
 
-/** 这一行是否是崩溃强信号。 */
+// 只识别事件头，绝不把 [CHAT]、任意模组标签或正文中的第二个级别当成事件起点。
+const CLIENT_STOP = /^(?:\[\d[^\]\r\n]{0,48}\]\s*)?(?:\[(?:(?:render thread|client thread|main)\/)?info\](?:\s*\[(?:net\.minecraft\.client\.minecraft|minecraft\/minecraft)\/?\])?\s*:?\s*)?stopping!$/i;
+const CRASH_HEADER = /^(?:\[\d[^\]\r\n]{0,48}\]\s*)?\[(?:[^\]\r\n]{1,96}\/)?(?:error|fatal)\]\s*:?\s*/i;
+
+/** 仅客户端关闭表示本局结束。集成服务器和工作线程停止时玩家仍可能停留在菜单。 */
+export function lineIsClientStop(line: string): boolean {
+  const text: string = line.trim();
+  return CLIENT_STOP.test(text) || /^<(?:log4j:)?Message><!\[CDATA\[Stopping!\]\]><\/(?:log4j:)?Message>$/i.test(text);
+}
+
+/** 崩溃报告标题和 JVM / 系统信号必须占据事件起点。聊天、讨论和普通 INFO 引用不作裁决。 */
 export function lineIsCrashMarker(line: string): boolean {
-  let low = line.toLowerCase();
-  for (let i = 0; i < CRASH_MARKERS.length; i++) {
-    if (low.indexOf(CRASH_MARKERS[i]) >= 0) return true;
-  }
-  return false;
+  const body: string = line.trim().replace(CRASH_HEADER, '').toLowerCase();
+  return body === CRASH_MARKERS[0]
+    || /^# a fatal error has been detected(?: by the java runtime environment)?[:.]?$/.test(body)
+    || /^(?:#\s*|(?:reason:\s*)?signal:\s*)?sigsegv(?:$|\s*\(|\s+at\b|[, :]+(?:code|fault|addr)\b)/.test(body)
+    || /^fatal signal 11 \(sigsegv\)(?:,|\s|$)/.test(body);
 }
 
 /**

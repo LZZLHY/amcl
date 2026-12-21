@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { loader } from './mod-install-test-runtime.mjs';
+import { loader, fileIo, cryptoFramework } from './mod-install-test-runtime.mjs';
 import { workspaceTempRoot } from './lib/workspace-paths.mjs';
 
 const cases = [];
@@ -108,6 +108,8 @@ function legacyHarness(options = {}) {
     OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, CREATE: fs.constants.O_CREAT, TRUNC: fs.constants.O_TRUNC },
     statSync: name => fs.statSync(inside(name)), lstatSync: name => fs.lstatSync(inside(name)),
     listFileSync: name => fs.readdirSync(inside(name)), readTextSync: name => fs.readFileSync(inside(name), 'utf8'),
+    // 生产 Maven 摘要现在异步分块。仍限定为本次独占夹具，交给同一真实文件端口读取和关闭。
+    open: (name, flags) => fileIo.open(inside(name), flags), read: fileIo.read,
     openSync: (name, flags) => ({ fd: fs.openSync(inside(name), flags) }),
     closeSync: file => fs.closeSync(typeof file === 'number' ? file : file.fd),
     readSync: (fd, buffer, opt = {}) => fs.readSync(fd, new Uint8Array(buffer), 0, opt.length ?? buffer.byteLength, opt.offset ?? null),
@@ -164,10 +166,7 @@ function legacyHarness(options = {}) {
       for (const [name, bytes] of Object.entries(entries)) put(destination + '/' + name, bytes);
       callback(null);
     } } },
-    '@kit.CryptoArchitectureKit': { cryptoFramework: { createMd(algorithm) {
-      const state = createHash(algorithm.toLowerCase());
-      return { updateSync: blob => state.update(blob.data), digestSync: () => ({ data: new Uint8Array(state.digest()) }) };
-    } } },
+    '@kit.CryptoArchitectureKit': { cryptoFramework },
     '../download/DownloadManager': { DownloadManager: { instance: () => dm } },
     './DownloadManager': { DownloadManager: { instance: () => dm } },
     './ForgelikeInstaller': {},

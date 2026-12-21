@@ -50,6 +50,8 @@ export interface LaunchContractInput {
   jvmArgs: string[];
   /** 选中的 JDK 主版本，如 `'8'` / `'17'` / `'25'`。 */
   jdkMajor: string;
+  /** 特定快照已选的原生 Vulkan 恢复组件对实装 Loader 的要求。 */
+  vulkanRecoveryError?: string;
 }
 
 export enum LaunchContractSeverity {
@@ -127,6 +129,9 @@ export const LOADER_GENERATION_ARG_KEY: string = '-Damcl.loaderGeneration=';
  */
 export function evaluateLaunchContract(i: LaunchContractInput): LaunchContractVerdict {
   const v: LaunchContractViolation[] = [];
+  if (i.vulkanRecoveryError) {
+    v.push({ code: 'vulkan-recovery-loader', severity: LaunchContractSeverity.Fail, message: i.vulkanRecoveryError });
+  }
   const c: LoaderGenerationContract = i.contract;
 
   // ── C1 ⚖️ 弱：delivery 与契约一致 ───────────────────────────────────

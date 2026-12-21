@@ -92,6 +92,12 @@ public class ForgeHelperTest {
         String content = Files.readString(toml.toPath());
         assertTrue("other section preserved", content.contains("[other]"));
         assertTrue("customKey preserved", content.contains("customKey = 123"));
+        // 子表中的同名键属于玩家，不能随顶层四项一起清掉。
+        String nested = content + "earlyWindowControl = true\n";
+        String again = ForgeHelper.patchContent(nested);
+        assertTrue("all four keys before section", again.indexOf("earlyWindowLogHelpMessage = false") < again.indexOf("[other]"));
+        assertTrue("child key unchanged", again.endsWith("earlyWindowControl = true\n"));
+        assertTrue("idempotent top level", again.equals(ForgeHelper.patchContent(again)));
     }
 
     static void testFmlClientSection() throws Exception {

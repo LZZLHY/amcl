@@ -1431,9 +1431,8 @@ static std::atomic<int64_t> s_arktsRelativeMotionLastNs(0);
 extern "C" void ohos_note_arkts_relative_motion(void) {
     s_arktsRelativeMotionLastNs.store(nowMonotonicNs(),
                                       std::memory_order_release);
-    // 同一个"非零相对样本"事实也是光标锁钉住模式看门狗的唯一输入：钉住之后如果
-    // 一个相对样本都不来，说明这台设备钉住后连 rawDelta 也停了，必须降级回跟随模式，
-    // 否则视角会完全消失。调用方已保证只在位移非零时进来。
+    // 只有路由确认接受的非零增量能结束一次无有效输入的观察期。
+    amcl::input::census::Bump(amcl::input::census::Channel::LookRelativeAccepted);
     amcl_cursor_lock_note_relative_sample();
 }
 
@@ -4917,6 +4916,7 @@ extern "C" void ohos_cancel_all_input(int reason) {
         case AMCL_INPUT_CANCEL_WINDOW_RECREATE:
             resetReason = AMCL_INPUT_RESET_SESSION_CHANGED;
             break;
+        case AMCL_INPUT_CANCEL_WINDOW_FOCUS_LOST:
         case AMCL_INPUT_CANCEL_FOCUS_LOST:
             // Focus publication already emitted the typed focus-lost reset;
             // this explicit mapping keeps direct callers semantically correct,
@@ -4932,7 +4932,8 @@ extern "C" void ohos_cancel_all_input(int reason) {
     // Ingress suppresses duplicates and classifies resets after lifecycle closure as stale.
     amcl::input::PlatformInputRequestReset(resetReason);
     amcl::input::PlatformInputCapturePlatformChanged(false,
-        reason == AMCL_INPUT_CANCEL_FOCUS_LOST || reason == AMCL_INPUT_CANCEL_BACKGROUND
+        reason == AMCL_INPUT_CANCEL_FOCUS_LOST || reason == AMCL_INPUT_CANCEL_WINDOW_FOCUS_LOST ||
+            reason == AMCL_INPUT_CANCEL_BACKGROUND
             ? AMCL_INPUT_CAPTURE_REASON_FOCUS_LOST
             : amcl::input::InputCancelRetiresCaptureSurface(reason)
                 ? AMCL_INPUT_CAPTURE_REASON_SURFACE_LOST : AMCL_INPUT_CAPTURE_REASON_PLATFORM_LOST);

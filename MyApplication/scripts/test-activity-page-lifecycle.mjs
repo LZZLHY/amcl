@@ -14,18 +14,24 @@ function fixture() {
   assert.ok(start > 0 && end > start);
   const code = compiler.transpileModule('class Probe {\n' + source.slice(start, end)
     + '\n}\nmodule.exports = Probe;', { compilerOptions: { target: compiler.ScriptTarget.ES2022 } }).outputText;
-  const module = { exports: {} }; new Function('module', code)(module);
+  // 生命周期绑定业务总线。验证注册本身不会触发读盘，刷新次数仍由真实页面方法决定。
+  const bindings = new Map();
+  const bus = { bind(domain, page) { bindings.set(domain, page); }, unbind(domain, page) {
+    if (bindings.get(domain) === page) bindings.delete(domain);
+  } };
+  const module = { exports: {} }; new Function('module', 'LauncherSkillBus', code)(module, bus);
   const subject = new module.exports();
   let reads = 0, themes = 0;
   Object.assign(subject, { hostVisible: false, refreshGeneration_: 0, clearGeneration_: 0,
     // 离页必须执行真实策略reset；普通身份字段显式初始化，避免undefined自增隐藏夹具缺口。
     retreatPolicy_: new LayerRetreatPolicy(), retreatAnimationEpoch_: 0,
     applyTheme_() { themes++; }, refreshRecords() { reads++; return Promise.resolve(); } });
-  return { subject, reads: () => reads, themes: () => themes };
+  return { subject, bindings, reads: () => reads, themes: () => themes };
 }
 
 test('实际首次appear→show只有一轮记录刷新', async () => {
   const f = fixture(); f.subject.aboutToAppear();
+  assert.equal(f.bindings.get('history'), f.subject);
   assert.equal(f.themes(), 1); assert.equal(f.reads(), 0, 'appear只初始化主题，不提前读取');
   // 框架可能在两个生命周期间处理已就绪Promise，必须仍保持首次读取只有一轮。
   await Promise.resolve(); f.subject.onPageShow(); await Promise.resolve();

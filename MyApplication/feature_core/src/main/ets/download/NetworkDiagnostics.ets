@@ -257,7 +257,10 @@ function skipped(id: string, name: string): NetworkProbe {
 function buildReport(systemOnline: boolean, caReady: boolean, probes: NetworkProbe[]): NetworkReport {
   let baseline = probes.find((p) => p.id === 'baseline');
   let baselineOk = baseline !== undefined && baseline.status === ProbeStatus.OK;
-  let sources = probes.filter((p) => p.category === ProbeCategory.SOURCE);
+  // 官网健康页仅能佐证可联网。JDK 直连与镜像属于同一项能力，单一路径失败不等于 JDK 不可下载。
+  const serviceOk: boolean = probes.some((p: NetworkProbe): boolean => p.id === 'amcl' && p.status === ProbeStatus.OK);
+  const sources: NetworkProbe[] = probes.filter((p: NetworkProbe): boolean =>
+    p.category === ProbeCategory.SOURCE && p.id !== 'amcl');
   let sourceOk = sources.filter((p) => p.status === ProbeStatus.OK).length;
   let sourceTotal = sources.length;
 
@@ -276,7 +279,7 @@ function buildReport(systemOnline: boolean, caReady: boolean, probes: NetworkPro
     title = '安全证书未就绪';
     summary = '应用的 HTTPS 安全证书（CA）尚未初始化，所有联网下载都会失败。这通常是启动异常导致，重启应用即可恢复。';
     suggestions = ['完全关闭 AMCL 后台后重新打开', '若仍不行，请通过「设置 → 关于」反馈日志'];
-  } else if (!baselineOk && sourceOk === 0) {
+  } else if (!baselineOk && !serviceOk && sourceOk === 0) {
     verdict = NetworkVerdict.NO_INTERNET;
     title = '无法访问互联网';
     summary = '设备虽连接了网络，但无法访问任何公网站点。可能是网络需要登录认证、路由异常或被拦截。';
@@ -289,12 +292,20 @@ function buildReport(systemOnline: boolean, caReady: boolean, probes: NetworkPro
   } else if (sourceOk < sourceTotal) {
     verdict = NetworkVerdict.PARTIAL;
     title = '部分下载源不可用';
-    summary = '大部分功能可用，但有 ' + (sourceTotal - sourceOk) + ' 个下载源当前连接不上，相关下载可能变慢或失败，可稍后重试。';
+    const unavailable: string[] = [];
+    const reachable = (id: string): boolean =>
+      sources.some((p: NetworkProbe): boolean => p.id === id && p.status === ProbeStatus.OK);
+    if (!reachable('mojang')) unavailable.push('游戏版本清单');
+    if (!reachable('jdk') && !reachable('github')) unavailable.push('JDK 下载');
+    if (!reachable('mcim')) unavailable.push('模组搜索');
+    summary = '下载端点可达 ' + sourceOk + '/' + sourceTotal + '。' + (unavailable.length > 0
+      ? unavailable.join('、') + ' 可能不可用。' : 'JDK 仍有可用路径，下载速度可能受影响。');
     suggestions = ['稍后重试通常可恢复', '可在「设置 → 数据源」切换镜像偏好'];
   } else {
     verdict = NetworkVerdict.OK;
     title = '网络环境正常';
-    summary = '设备网络、公网连通性与全部下载源均正常。若仍遇到下载失败，请重试或反馈日志。';
+    summary = '本次检测的下载端点均可达。' + (serviceOk ? '' : 'AMCL 服务健康检查未通过。')
+      + (baselineOk ? '' : '基础公网检测未通过。');
     suggestions = [];
   }
 
@@ -312,7 +323,7 @@ function buildReport(systemOnline: boolean, caReady: boolean, probes: NetworkPro
  * 典型症状正是「浏览器能开网页，但连不上下载服务器」。故这里**只探测下载相关端点**
  * （走真实下载引擎），而不是打百度：
  *   - 无系统网络 / CA 未就绪 → 判异常（false）
- *   - 并行探测 AMCL 服务器 + Mojang 版本源，任一可达即视为正常（true）
+ *   - 并行探测 JDK 镜像 + Mojang 版本源，任一可达即视为正常（true）
  *   - 两者都不可达 → 判异常（false），点亮横幅引导用户做完整检测
  *
  * 用「任一可达」而非「全部可达」，避免单个服务器偶发抖动造成误报。
@@ -324,11 +335,11 @@ export async function quickConnectivityCheck(): Promise<boolean> {
 
   let dm = DownloadManager.instance();
   let rangeHeader: Record<string, string> = { 'Range': 'bytes=0-1023' };
-  let probeAmcl: Promise<boolean> = dm.fetchTextEx(URL_AMCL, [], 6)
+  let probeJdk: Promise<boolean> = dm.fetchTextEx(URL_JDK_MIRROR, [], 6)
     .then(() => true).catch(() => false);
   let probeMojang: Promise<boolean> = dm.fetchTextEx(URL_MOJANG, [], 6, rangeHeader)
     .then(() => true).catch(() => false);
-  let results = await Promise.all([probeAmcl, probeMojang]);
+  let results = await Promise.all([probeJdk, probeMojang]);
   for (let r of results) {
     if (r) return true;
   }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from './lib/ets-compiler.mjs';
+import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 import { evidenceRuntime } from './lib/evidence-test-runtime.mjs';
 import { checkCriticalLogging, criticalFiles } from './check-critical-logging.mjs';
 import { actionUiReceiver, loadActionComponent } from './lib/unified-actions-fixture.mjs';
@@ -152,6 +153,39 @@ test('message storage load retries and failed writes do not publish a false empt
     await assert.rejects(store.markRead('ai-1'), /保存失败/); assert.equal(store.unreadCount(), 1);
     failWrite = false; await store.clear(); assert.equal(store.size(), 0);
   } finally { f.close(); }
+});
+
+// 平台仅替换网络响应与前台存储。实际探测、汇总和横幅决定均由生产入口完成。
+test('仅官网健康页可达时，快速检测、完整检测和下载横幅结论一致', async () => {
+  for (const [mode, verdict, quick, banner] of [
+    ['all', 'ok', true, false], ['health', 'blocked', false, true], ['closed', 'no_internet', false, true],
+    ['mojang', 'partial', true, false], ['ca', 'ca_not_ready', false, true], ['offline', 'no_system_net', false, true],
+  ]) {
+    const storage = new Map();
+    const dm = { isCaBundleInitialized: () => mode !== 'ca', async fetchTextEx(url) {
+      if (mode === 'all' || (mode === 'health' && url.endsWith('/api/health'))
+        || (mode === 'mojang' && url.includes('piston-meta'))) return 'ok';
+      throw new Error('unreachable');
+    } };
+    const mod = makePureEtsLoader({
+      '@kit.NetworkKit': { connection: { getDefaultNetSync: () => ({ netId: mode === 'offline' ? 0 : 101 }) },
+        http: { RequestMethod: {}, HttpDataType: {}, createHttp: () => ({
+          request: async () => ({ responseCode: mode === 'closed' ? 503 : 200 }), destroy() {} }) } },
+      commons: { AppLogger: { info() {}, warn() {} }, LedgerState: { SUCCESS: 1 } },
+      './DownloadManager': { DownloadManager: { instance: () => dm } },
+      './TaskActivityOwner': { getTaskActivityOwner: () => ({ run: (_spec, work) => work({ event() {} }) }) },
+    })('feature_core/src/main/ets/download/NetworkDiagnostics.ets');
+    assert.equal(await mod.quickConnectivityCheck(), quick, mode);
+    const panel = page('components/NetworkDiagnosticsSheet.ets', ['runDiag_'], {
+      runNetworkDiagnostics: mod.runNetworkDiagnostics, NetworkVerdict: mod.NetworkVerdict,
+      AppStorage: { setOrCreate: (key, value) => storage.set(key, value) },
+    });
+    panel.runDiag_(); await tick();
+    assert.equal(panel.report?.verdict, verdict, mode);
+    assert.equal(storage.get('amcl_net_banner_visible'), banner, mode);
+    assert.doesNotMatch(panel.report.summary, /大部分功能可用/);
+    if (mode === 'mojang') assert.match(panel.report.summary, /JDK 下载、模组搜索/);
+  }
 });
 
 test('diagnosis and share-history failures are recoverable and never look like loaded empty data', async () => {

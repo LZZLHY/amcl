@@ -79,18 +79,23 @@ uint64_t WindowHostCore::publish(void* window, int width, int height, AmclWindow
 }
 
 uint64_t WindowHostCore::updateSize(void* expected, uint64_t generation, int width, int height,
-                                    bool* textDemandWithdrawn) {
+                                    bool* textDemandWithdrawn, uint64_t renewEglToken) {
     if (textDemandWithdrawn) *textDemandWithdrawn = false;
     std::unique_lock<std::shared_mutex> inputLock(inputPublicationMutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     if (!expected || !generation || expected != snapshot_.nativeWindow || generation != snapshot_.generation || generation == UINT64_MAX) return 0;
-    const bool continuous = ready() && width > 0 && height > 0;
+    // 换面与窗口身份、尺寸和呈现令牌在同一个临界区核对。只退休图形资源，
+    // NativeWindow 对象和现有强引用保持，直到原 owner 按既有协议提交新表面。
+    if (renewEglToken && (!ready() || objectEpoch_ != presentationObjectEpoch_ ||
+        presenter_.api() != 1u || presenter_.token() != renewEglToken || presenter_.generation() != generation ||
+        width != snapshot_.width || height != snapshot_.height)) return 0;
+    const bool continuous = !renewEglToken && ready() && width > 0 && height > 0;
     withdrawTextInputDemand(textDemandWithdrawn);
     snapshot_.width = width;
     snapshot_.height = height;
     ++snapshot_.generation;
     geometryEpoch_ = snapshot_.generation;
-    // 零尺寸暂停与恢复不提供连续性保证，避免消费者漏看暂停后错误沿用 surface。
+    // 零尺寸暂停和恢复、EGL 换面都不得走同指针的几何更新捷径。
     if (!continuous) resourceEpoch_ = snapshot_.generation;
     commit();
     return snapshot_.generation;

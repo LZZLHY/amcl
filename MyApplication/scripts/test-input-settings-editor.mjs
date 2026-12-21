@@ -243,9 +243,18 @@ console.log('PASS real settings and resolution frames share compact tablet dimen
     save(_context,value) {if(fail)throw Error('save failed');mode=value;for(const listener of listeners)listener(value);}
   };
   const monitor={connectedDevices:()=>devices,addDeviceListListener:f=>devicesListeners.add(f),removeDeviceListListener:f=>devicesListeners.delete(f)};
+  // 启动器直接渲染共享分段组件；保留实际宽度、选中状态和事件分派，局内仍走设备面板。
+  const Pill=loadActionComponent('entry/src/main/ets/components/AnimatedPillBar.ets','AnimatedPillBar',{
+    render:true,methods:['build','itemWidth_'],globals:{...ui.globals,Color:{Transparent:0},
+      ForEach:(items,build)=>items.forEach(build)},dependencies:{'@kit.ArkUI':{},commons:{},'./UiMotion':{}}
+  });
   const Panel=loadActionComponent('entry/src/main/ets/components/MobileInputSettings.ets','MobileInputSettings',{
     render:true,globals:{...ui.globals,Flex:ui.globals.Row,FlexWrap:{Wrap:1},alignItems:ui.globals.width},
     dependencies:{gamecontrol:{getInputDeviceMonitor:()=>monitor},'../runtime/MobileInputPreference':{MobileInputPreference:preference},
+      commons:{},'./AnimatedPillBar':{AnimatedPillBar:options=>{
+        const bar=Object.assign(new Pill(),{trackWidth:320,disabled:false,highlightX:0},options);
+        assert.equal(bar.itemWidth_(),104);bar.build();
+      }},
       './TouchEditorTheme':{EditorPalette:class {}}}
   });
   const panel=inGame=>{const view=new Panel();view.showDevices=inGame;view.getUIContext=()=>({getHostContext:()=>({})});view.aboutToAppear();return view;};
@@ -253,12 +262,17 @@ console.log('PASS real settings and resolution frames share compact tablet dimen
   const button=(view,value)=>draw(view).find(row=>row.modifiers.id?.[0]==='mobile-input-'+value);
   const labels=view=>draw(view).filter(row=>row.type==='Text').map(row=>row.args[0]);
   const launcher=panel(false), game=panel(true);
+  for (const value of ['auto','gamepad','kbm']) {
+    const segment=button(launcher,value);
+    assert.equal(segment.modifiers.layoutWeight[0],1);
+    assert.equal(segment.modifiers.height[0],48);
+  }
   assert.equal(devicesListeners.size,1);assert.ok(labels(game).includes('暂未检测到输入设备'));
   assert.ok(!labels(launcher).includes('已连接的输入设备'));
   button(launcher,'gamepad').modifiers.onClick[0]();
   assert.equal(button(game,'gamepad').modifiers.accessibilityText[0],'手柄优先，已选择');
   button(game,'kbm').modifiers.onClick[0]();
-  assert.equal(button(launcher,'kbm').modifiers.accessibilityText[0],'键鼠优先，已选择');
+  assert.equal(button(launcher,'kbm').modifiers.accessibilityText[0],'键鼠优先，已选中');
   fail=true;button(game,'auto').modifiers.onClick[0]();
   assert.equal(mode,'kbm');assert.ok(labels(game).includes('保存失败，请重试'));
   devices=[{id:7,name:'手柄 A',sources:['gamepad','joystick']},{id:8,name:'键盘 B',sources:['keyboard','touchpad']}];
@@ -280,16 +294,17 @@ console.log('PASS real settings and resolution frames share compact tablet dimen
     for(const value of ['auto','gamepad','kbm']) {
       const choice=button(recovering,value);
       assert.notEqual(choice.modifiers.enabled?.[0],false);
-      assert.ok(!choice.modifiers.accessibilityText[0].includes('已选择'));
+      assert.doesNotMatch(choice.modifiers.accessibilityText[0], /已选[中择]/);
     }
+    if (!inGame) assert.ok(draw(recovering).some(row=>row.modifiers.opacity?.[0]===0),'未知偏好不得点亮自动档');
     button(recovering,'kbm').modifiers.onClick[0]();
     assert.equal(mode,'corrupt');assert.ok(labels(recovering).includes('保存失败，请重试'));
     assert.equal(button(recovering,'kbm').modifiers.accessibilityText[0],'键鼠优先');
     fail=false;button(recovering,'kbm').modifiers.onClick[0]();
     assert.equal(mode,'kbm');assert.equal(listeners.size,1);
-    assert.equal(button(recovering,'kbm').modifiers.accessibilityText[0],'键鼠优先，已选择');
+    assert.equal(button(recovering,'kbm').modifiers.accessibilityText[0],inGame?'键鼠优先，已选择':'键鼠优先，已选中');
     preference.save({},'gamepad');
-    assert.equal(button(recovering,'gamepad').modifiers.accessibilityText[0],'手柄优先，已选择');
+    assert.equal(button(recovering,'gamepad').modifiers.accessibilityText[0],inGame?'手柄优先，已选择':'手柄优先，已选中');
     recovering.aboutToDisappear();
   }
   // 监听失败与磁盘不可读是两个边界。持续失败时显示真实回读值，监听恢复后能够在原界面重试挂接。
@@ -305,3 +320,17 @@ console.log('PASS real settings and resolution frames share compact tablet dimen
   unwatched.aboutToDisappear();assert.equal(listeners.size,0);assert.equal(devicesListeners.size,0);
 }
 console.log('PASS live mobile preference in both panels, connected device inventory, damaged preference recovery, watcher retry and cleanup');
+
+// 采用当前草稿的跟随开关，不复用之前会话的自动标签。显式手动和解除优先。
+{
+  const env=environment(),model={};
+  for(const name of ['GlfwKeys','TouchPreferences','TouchActionBindings'])Object.assign(model,env.load('gamecontrol/src/main/ets/'+name+'.ets'));
+  const Editor=loadActionComponent('entry/src/main/ets/components/TouchOptionsEditor.ets','TouchOptionsEditor',{
+    methods:['actionLabel'],dependencies:{gamecontrol:model}});
+  const value=new model.TouchConfiguration(),keys=model.defaultTouchActionKeys();keys[0]=73;
+  const editor=Object.assign(new Editor(),{value,resolvedActionKeys:keys});
+  value.followGameBindings=true;assert.equal(editor.actionLabel(0),'自动 · I');
+  value.followGameBindings=false;assert.equal(editor.actionLabel(0),'默认 · W');
+  value.actionOverrides[model.TOUCH_ACTION_NAMES[0]]=74;assert.equal(editor.actionLabel(0),'J');
+  value.actionOverrides[model.TOUCH_ACTION_NAMES[0]]=0;assert.equal(editor.actionLabel(0),'未绑定');
+}

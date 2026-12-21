@@ -51,6 +51,7 @@ struct SDL_Window {
     SDL_DisplayMode requested_fullscreen_mode, current_fullscreen_mode;
 };
 struct SDL_DisplayData { Sint64 native_id; };
+struct SDL_HDROutputProperties {};
 struct SDL_VideoDisplay {
     SDL_DisplayData *internal;
     SDL_Window *fullscreen_window = nullptr;
@@ -58,6 +59,7 @@ struct SDL_VideoDisplay {
     SDL_DisplayID id = 0;
     SDL_DisplayMode desktop_mode;
     const SDL_DisplayMode *current_mode = &desktop_mode;
+    SDL_HDROutputProperties HDR{};
 };
 struct SDL_VideoDevice {
     int num_displays = 2;
@@ -94,6 +96,12 @@ static Uint64 SDL_MS_TO_NS(Uint64 ms) { return ms * 1000000; }
 template<class... T> static bool SDL_SetError(const char*, T...) { ++errors; return false; }
 static SDL_Window *SDL_GetMouseFocus() { return mouse_focus; }
 static SDL_DisplayID SDL_GetDisplayForWindow(SDL_Window *window);
+// 宿主显示没有独立 HDR 事件。输出属性不改变此测试观测的全屏和跨屏状态。
+static bool SDL_DriverSendsHDRChanges(SDL_VideoDevice*) { return false; }
+static void SDL_SetWindowHDRProperties(SDL_Window*, const SDL_HDROutputProperties*, bool) {}
+static void SDL_PushError() {}
+static void SDL_PopError() {}
+
 static bool SDL_GetWindowPosition(SDL_Window *window, int *x, int *y)
 {
     const bool fullscreen = (window->flags & SDL_WINDOW_FULLSCREEN) != 0;

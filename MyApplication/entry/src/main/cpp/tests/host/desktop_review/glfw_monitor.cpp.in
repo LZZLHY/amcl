@@ -4,6 +4,7 @@
 #define AMCL_DESKTOP_FULLSCREEN 3
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"%d: %s\n",__LINE__,#x); return 1; } } while(0)
 struct GLFWwindow {};
+struct GLFWimage { int width, height; unsigned char* pixels; };
 struct GLFWmonitor {int64_t desktopId;};
 static bool nativeGl=true, available=true, accepted=true;
 static int calls=0, errors=0, requestedKind=0, requestedEnabled=0, requestedId=0, requestedWidth=0, requestedHeight=0;
@@ -20,11 +21,32 @@ namespace amcl::desktop {bool NativeGlRequested(){return nativeGl;}}
 @PRODUCTION@
 int main(){
     GLFWwindow window;GLFWmonitor monitor{7};
+    // 游戏启动仍在使用遇错即退出的回调。设置多张图标、覆盖或恢复默认都不能干扰建窗。
+    unsigned char pixel[] = {255, 128, 64, 255};
+    GLFWimage icons[] = {{1, 1, pixel}, {1, 1, pixel}};
+    for (int hostState = 0; hostState < 2; ++hostState) {
+        available = hostState != 0;
+        g_errorCallback = OnError;
+        glfwSetWindowIcon(&window, 2, icons);
+        glfwSetWindowIcon(&window, 1, icons);
+        glfwSetWindowIcon(&window, 0, nullptr);
+        CHECK(errors == 0 && calls == 0 && glfwGetError(nullptr) == 0);
+        // 不注册回调时也不得覆盖或消费此前尚未读走的真实错误。
+        g_errorCallback = nullptr;
+        const char* earlier = "previous platform error";
+        glfwOHOS_ReportError(GLFW_PLATFORM_ERROR, earlier);
+        glfwSetWindowIcon(&window, 1, icons);
+        const char* description = nullptr;
+        CHECK(glfwGetError(&description) == GLFW_PLATFORM_ERROR && description == earlier);
+        CHECK(glfwGetError(nullptr) == 0 && calls == 0);
+    }
+    g_errorCallback = OnError;
+    // 全屏请求的真实拒绝仍必须触发错误，不能通过屏蔽全局回调消除图标报错。
     CHECK(glfwOHOS_ApplyInitialMonitor(&window,nullptr,1280,720) && calls==0);
     CHECK(glfwOHOS_ApplyInitialMonitor(&window,&monitor,1280,720));
     CHECK(calls==1 && requestedKind==3 && requestedEnabled==1 && requestedId==7 && requestedWidth==1280 && requestedHeight==720);
     accepted=false;CHECK(!glfwOHOS_ApplyInitialMonitor(&window,&monitor,1280,720) && errors==1);
     available=false;CHECK(!glfwOHOS_ApplyInitialMonitor(&window,&monitor,1280,720) && errors==2);
     nativeGl=false;CHECK(glfwOHOS_ApplyInitialMonitor(&window,&monitor,1280,720) && calls==2);
-    std::puts("GLFW initial fullscreen dispatch, arguments, queue rejection and compatibility PASS");
+    std::puts("GLFW optional window icons, error isolation and initial fullscreen dispatch PASS");
 }

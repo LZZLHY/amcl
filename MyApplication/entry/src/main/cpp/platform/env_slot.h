@@ -29,6 +29,7 @@
 //     可注入的“musl 式”environ 与真实进程 environ 上分别验证。
 #pragma once
 
+#include "env_slot_wire.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -53,15 +54,15 @@
 namespace amcl::envslot {
 
 // ---- 线协议：跨 DSO 共享，只追加字段，不重排 ----
-// 预编译 SDL 的 C 侧镜像（补丁 0022）按同一字节布局解析；改动这里的任何字段都要同步重建 SDL。
-inline constexpr char kRegistryEnv[] = "AMCL_ENV_SLOT_REGISTRY_V1";
-inline constexpr uint64_t kWireMagic = 0x31564E454C434D41ULL;  // 小端字节序 "AMCLENV1"
-inline constexpr uint32_t kWireAbi = 1u;
+// SDL 和 AMCL 共同编译 env_slot_wire.h 中的 C 协议。
+inline constexpr char kRegistryEnv[] = AMCL_ENV_REGISTRY_NAME;
+inline constexpr uint64_t kWireMagic = AMCL_ENV_WIRE_MAGIC;  // 小端字节序 "AMCLENV1"
+inline constexpr uint32_t kWireAbi = AMCL_ENV_WIRE_ABI;
 
 // ---- 已知槽位名：登记方与写者共用同一拼写，门禁据此核对唯一发布点 ----
 // 窗口前台位、窗口尺寸与光标模式占位已随 SDL 0022 / LWJGL2 重建退役：前台位与尺寸改由窗口
 // 宿主 broker/快照提供，打包的原生库里不再有它们的读者或写者（门禁 RETIRED_NAMES 禁止复活）。
-inline constexpr char kRendererRestartEnv[] = "AMCL_RENDERER_REQUIRES_PROCESS_RESTART";
+inline constexpr char kRendererRestartEnv[] = AMCL_RENDERER_RESTART_NAME;
 inline constexpr char kSdlHostRuntimeEnv[] = "AMCL_SDL_HOST_RUNTIME";
 
 // 十进制槽位固定 10 位，覆盖 int32 正值全域；按 atoi/strtol 读取时前导零不改变数值。
@@ -79,23 +80,16 @@ enum Status : int {
     kSealed = -1,          // 已封存，拒绝新增名字
     kFull = -2,            // 槽位表已满
     kInvalidArgument = -3, // 名字/值不合法或超出容量
-    kConflict = -4,        // 同名已按不同形状登记，或本进程已有另一个 owner 登记表
-    kUnavailable = -5,     // 进程中没有可用登记表（跨映像写者）
+    kConflict = AMCL_ENV_CONFLICT,        // 同名已按不同形状登记，或本进程已有另一个 owner 登记表
+    kUnavailable = AMCL_ENV_UNAVAILABLE,     // 进程中没有可用登记表（跨映像写者）
     kDetached = -6,        // environ 已不再指向本槽位（被第三方 setenv/unsetenv 替换）
-    kWrongProcess = -7,    // fork 子进程继承到父进程的登记表
+    kWrongProcess = AMCL_ENV_WRONG_PROCESS,    // fork 子进程继承到父进程的登记表
     kUnregistered = -8,    // 名字从未登记
     kPutenvFailed = -9,    // 系统 putenv 失败或登记后回读不一致
 };
 
 // owner 映像发布给其他映像的只读表。store 在 owner 映像内执行，取得 owner 的锁。
-struct WireV1 {
-    uint64_t magic;
-    uint32_t abi;
-    uint32_t structSize;
-    uint64_t pid;
-    const WireV1* self;
-    int (*store)(const char* name, const char* value);
-};
+using WireV1 = AmclEnvWireV1;
 
 // 环境原语。POSIX 后端 put 必须是“保存指针”的 putenv 语义；inPlace=false 的后端
 // （Windows CRT）每次写入后需要重新 put 整条 entry。
@@ -135,27 +129,7 @@ inline Backend SystemBackend() {
 // 解析 "<十进制 pid>:<十六进制地址>" 并校验对端表。任何失败都返回 nullptr，调用方不缓存失败。
 // 地址来自本进程第一方代码写入的环境描述符，信任模型与窗口宿主 owner 描述符相同。
 inline const WireV1* ParseWire(const char* text, uint64_t currentPid, int* status) {
-    if (status) *status = kUnavailable;
-    if (!text || !*text) return nullptr;
-    char* end = nullptr;
-    const unsigned long long pid = std::strtoull(text, &end, 10);
-    if (end == text || !end || *end != ':') { if (status) *status = kConflict; return nullptr; }
-    const char* addressText = end + 1;
-    char* addressEnd = nullptr;
-    const unsigned long long address = std::strtoull(addressText, &addressEnd, 16);
-    if (addressEnd == addressText || !addressEnd || *addressEnd || address == 0ULL) {
-        if (status) *status = kConflict;
-        return nullptr;
-    }
-    if (pid != currentPid) { if (status) *status = kWrongProcess; return nullptr; }
-    const auto* wire = reinterpret_cast<const WireV1*>(static_cast<uintptr_t>(address));
-    if (wire->magic != kWireMagic || wire->abi != kWireAbi || wire->structSize < sizeof(WireV1) ||
-        wire->pid != currentPid || wire->self != wire || !wire->store) {
-        if (status) *status = kConflict;
-        return nullptr;
-    }
-    if (status) *status = kOk;
-    return wire;
+    return AmclParseEnvWire(text, currentPid, status);
 }
 
 // 登记表 owner：只应在 libentry（mc_launcher/xcomponent/jni_registry 所在映像）通过

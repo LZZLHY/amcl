@@ -17,7 +17,7 @@
  *
  * 视觉结构（Stack 三层）：
  *   1. 圆底（bgColor）
- *   2. 大写首字母（letter）—— pixelMap 还没好 / 加载失败都看到这层
+ *   2. 大写首字母（letter）—— 像素未就绪或加载失败时保留字母占位
  *   3. Image(pixelMap)（圆形，cover 模式）—— 解码成功后盖住前两层
  *
  * 切 uuid（账户切换）→ @Watch 重置 pixelMap，重新拉新账户的头像。
@@ -71,7 +71,7 @@ export struct MinecraftHeadAvatar {
    */
   @Prop letterFontSize: number = -1;
   /**
-   * **Fallback** 形状（vp 圆角半径）—— 仅作用于"未加载/失败/离线"时的字母色块兜底层。
+   * **Fallback** 形状（vp 圆角半径）—— 仅作用于"未加载/失败"时的字母色块兜底层。
    *
    * 加载到头像后 Image 一律以**方形**显示（mc-heads.net 返的是方形 PNG，含 helm
    * overlay 全套像素，不裁角才算"完整显示"）。
@@ -135,7 +135,7 @@ export struct MinecraftHeadAvatar {
             return;
           }
         }
-        // 本地纹理失败保留本地字母兜底，不向第三方服务发送旧记录的 UUID。
+        // 遇到已停用的本地纹理引用时保留字母占位，不向第三方服务发送 UUID。
         if (!isLocalAccountTexture(skin)) this.loadFromUuid_(epoch);
       }).catch((e: Error) => {
         if (!this.alive || this.loadEpoch !== epoch) return;

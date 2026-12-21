@@ -27,6 +27,7 @@ import {
 } from './ModLoaderTypes';
 import {
   downloadMavenLibraries,
+  stageFabricLibraries,
   selectFailedLibs,
   MavenLibEntry,
 } from './MavenUtils';
@@ -195,7 +196,8 @@ export class FabricService implements IModLoaderService {
     loaderVersion: string,
     mcDir: string,
     callback?: ModLoaderInstallCallback,
-    filesDirOverride?: string
+    filesDirOverride?: string,
+    sharedLibraryDir?: string
   ): Promise<ModLoaderInstallResult> {
     // filesDirOverride: Fabric 安装链路无 JDK 等用户级资源依赖, 无需消费此参数.
     void filesDirOverride;
@@ -232,6 +234,12 @@ export class FabricService implements IModLoaderService {
 
       // 自动档的候选耗尽已由 Native 收口，不再从 ArkTS 整轮重启。
       const orderedVersionDownload = useOrderedMcDownload();
+      if (sharedLibraryDir && sharedLibraryDir !== libDir) {
+        // 不跳过原批次。只把已验证的共享文件放入私有沙箱，Native 仍逐项检查后再认领。
+        const count = await stageFabricLibraries(libs, libDir, sharedLibraryDir, gameVersion, loaderVersion,
+          (): void => { this.reportProgress(callback, 'downloading_libraries', 1, 3, '核对已有 Fabric 依赖库'); });
+        AppLogger.info(TAG, 'Fabric sandbox verified copies=' + count + '/' + libs.length, LOG_DOMAIN_MODLOADER);
+      }
       let dlResult = await downloadMavenLibraries(libs, libDir,
         (done: number, total: number, name: string, fraction: number) => {
           // Fabric 的阶段进度是固定的 1/3，字节比例只用于文案（让"卡住"的观感有个真实读数）。

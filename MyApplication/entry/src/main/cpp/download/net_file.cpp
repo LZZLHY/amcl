@@ -282,7 +282,7 @@ HeadResult doHead(const std::string& url, int64_t deadline_ms, const std::atomic
         curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, probeProgressCb);
         curl_easy_setopt(easy, CURLOPT_XFERINFODATA, abort_token);
         curl_easy_setopt(easy, CURLOPT_FAILONERROR, 1L);
-        curl_easy_setopt(easy, CURLOPT_USERAGENT, "amcl/0.1 (OHOS; libcurl/8.10.1)");
+        curl_easy_setopt(easy, CURLOPT_USERAGENT, kDownloadUserAgent);
         // H-04：解析 Accept-Ranges 头，得到真实 Range 能力（而非硬编码 true）
         HeadHeaders head_headers;
         curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, headHeaderCb);
@@ -370,7 +370,7 @@ HeadResult doHead(const std::string& url, int64_t deadline_ms, const std::atomic
             curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, probeProgressCb);
             curl_easy_setopt(easy, CURLOPT_XFERINFODATA, abort_token);
             curl_easy_setopt(easy, CURLOPT_FAILONERROR, 0L);
-            curl_easy_setopt(easy, CURLOPT_USERAGENT, "amcl/0.1 (OHOS; libcurl/8.10.1)");
+            curl_easy_setopt(easy, CURLOPT_USERAGENT, kDownloadUserAgent);
             curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, probeWriteCb);
             curl_easy_setopt(easy, CURLOPT_WRITEDATA, &probe_headers);
             curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, probeHeaderCb);
@@ -480,78 +480,7 @@ bool fsyncDirectoryFd(int fd) {
     return rc == 0;
 }
 
-// ============================================================================
-//  长命 fd 治理：共享 allowedRoot 目录 fd + 把长命 fd 挪到 FD_SETSIZE 以上
-//
-//  背景（2026-08-04 P0 修复，真机实证 —— 这是"什么都下载不了"的真正根因）：
-//    随包的 libcurl 8.10.1 是 autotools 交叉编译产物（docker/build_curl_ohos.sh）。
-//    curl 的 poll 探测是**运行时**测试，交叉编译下跑不起来 → `HAVE_POLL_FINE` 未定义
-//    → `Curl_poll()` 编进了 select() 分支。curl 自己在该函数上方写明：
-//        Return values: -1 = system call error or fd >= FD_SETSIZE
-//    （select 分支开头就是 `VERIFY_SOCK(fd)`，越界直接 EINVAL 返回 -1。）
-//    llvm-objdump 反汇编本仓 entry/libs/arm64-v8a/libcurl.so 的 Curl_poll 已确认：
-//    它调用的是 select@plt + __fd_chk@plt，不是 poll@plt。
-//
-//    于是**进程内只要出现 fd >= 1024，libcurl 的整个事件循环就废了**：
-//      · curl_multi_poll   → CURLM_UNRECOVERABLE_POLL（"Unrecoverable error in select/poll"）
-//      · curl_easy_perform → CURLE_BAD_FUNCTION_ARGUMENT（easy_transfer 把任何非 OOM 的
-//                            CURLMcode 统一映射成它，即 "A libcurl function was given a
-//                            bad argument"）—— 所有元数据请求（版本清单 / version.json /
-//                            源探测）全部秒失败。
-//    而且**永不自愈**：fd 号不降回 1024 以下，之后每次 poll 都同样失败，用户表现就是
-//    「下载和重试全部立刻失败、点多少次都一样，必须杀进程重开」。
-//
-//  是怎么踩到的：
-//    `NetFile::start()`（2c79620 / 2026-07-16 "harden native engine core" 引入）为
-//    **每一个文件**打开一个常驻 allowedRoot 目录 fd，且只在 ~NetFile() 才关；而
-//    `DownloadEngine::startupBody_` 对任务内全部文件无节流地调 start()。一个 4750 对象
-//    的 assets 任务因此直接占掉约 4750 个常驻 fd。RLIMIT_NOFILE 是 32768，所以既不
-//    EMFILE 也没有任何报错，socket 只是被分配到 1024 以上 —— 然后上面的连锁就发生了。
-//    真机日志（_devicelog/20260804）01:27:21 journal 重放 4750 文件 assets 任务 →
-//    01:27:24 起 curl_multi_poll 报 Unrecoverable → 01:27:27 起所有 fetch 永久失败。
-//
-//  两道修复（互相独立，都要）：
-//    1. 同一个 allowedRoot 只开一个 fd，引用计数共享：4750 → 1。
-//       目录 fd 只用于 dup/openat/fstat，没有文件偏移状态，多线程共享是安全的。
-//    2. 所有**长命非 socket** fd 一律重定位到 FD_SETSIZE 以上，把 0..1023 这段低位号
-//       留给 libcurl 的 socket。这样即使以后又有人加了常驻 fd，也不会再把 libcurl 打死。
-//
-//  根治仍应在重编 libcurl 时补上 poll（见 docker/build_curl_ohos.sh 的 HAVE_POLL_FINE
-//  说明）；上面两条是纯源码侧、无需重编三方库、可立即生效的等价防护。
-// ============================================================================
-
-/** 与 glibc/musl 的 FD_SETSIZE 一致；libcurl 的 select 分支以此为硬上限。 */
-constexpr int kFdSetSizeGuard = 1024;
-
-/**
- * 把长命 fd 挪到 kFdSetSizeGuard 以上；成功则关掉原 fd 并返回新号。
- *
- * 这是纯优化，**绝不能成为新的失败点**：任何失败（fd 用满 / RLIMIT 本身就 <=1024 /
- * 内核不支持 F_DUPFD_CLOEXEC）都原样返回传入的 fd，调用方无需处理。
- */
-int relocateFdAboveFdSetSize(int fd) {
-    if (fd < 0 || fd >= kFdSetSizeGuard) return fd;
-#ifdef F_DUPFD_CLOEXEC
-    int high = ::fcntl(fd, F_DUPFD_CLOEXEC, kFdSetSizeGuard);
-#else
-    int high = ::fcntl(fd, F_DUPFD, kFdSetSizeGuard);
-#endif
-    if (high < 0) {
-        // 只在第一次失败时告警：反复打印没有信息量，而这条信息在诊断 fd 水位时很关键。
-        static std::atomic<bool> warned{false};
-        bool expected = false;
-        if (warned.compare_exchange_strong(expected, true)) {
-            AMCL_LOG_W(LOG_TAG,
-                "relocateFdAboveFdSetSize failed errno=%{public}d (fd=%{public}d); "
-                "low fd numbers stay in use — libcurl select() path may break if fd >= %{public}d",
-                errno, fd, kFdSetSizeGuard);
-        }
-        return fd;
-    }
-    ::close(fd);
-    return high;
-}
-
+// 目录描述符按可信根共享。新版 libcurl 使用 poll，文件与 socket 均由系统正常分配。
 /**
  * allowedRoot 目录 fd 的持有者。最后一个持有者析构时才真正 close。
  * 由 TrustedRootFdPool 按 allowedRoot 路径共享。
@@ -621,7 +550,7 @@ public:
             return nullptr;
         }
         auto holder = std::make_shared<TrustedRootFd>();
-        holder->fd  = relocateFdAboveFdSetSize(fd);
+        holder->fd  = fd;
         holder->dev = static_cast<uint64_t>(st.st_dev);
         holder->ino = static_cast<uint64_t>(st.st_ino);
         entries_[root] = holder;
@@ -696,7 +625,8 @@ NetFile::NetFile(Config cfg)
       // Engine 的 canonical path ownership 已保证同一路径单 owner；确定性名称使
       // taskId 重置后的新进程仍能找到同一 staging，与固定 meta 路径共同恢复。
       staging_path_(cfg_.local_path + ".amcl.part") {
-    if (cfg_.authorized_policy) authorized_deadline_ms_ = netThreadSteadyNowMs() + cfg_.authorized_valid_for_ms;
+    if (cfg_.authorized_policy) authorized_deadline_ms_ = cfg_.authorized_deadline_ms > 0
+        ? cfg_.authorized_deadline_ms : netThreadSteadyNowMs() + cfg_.authorized_valid_for_ms;
     sources_.reserve(cfg_.urls.size());
     for (size_t i = 0; i < cfg_.urls.size(); ++i) {
         sources_.push_back(std::make_shared<NetSource>(static_cast<int>(i), cfg_.urls[i]));
@@ -841,6 +771,70 @@ int NetFile::completedFasterSourceIndex(int current_source_id, int64_t current_g
     return best;
 }
 
+int NetFile::fastestRangeLocked(const NetThread& current, int64_t now, int64_t& fastest, int& sampled) const {
+    int best = -1;
+    fastest = 0;
+    sampled = 0;
+    for (const auto& peer : threads_) {
+        const auto status = peer->state();
+        if (peer.get() == &current || peer->isAborted() ||
+            (status != NetState::Downloading && status != NetState::Finished)) continue;
+        int id = -1;
+        const int64_t speed = peer->stableRangeBps(now, id);
+        if (speed <= 0 || id < 0 || static_cast<size_t>(id) >= sources_.size()) continue;
+        const auto& source = sources_[id];
+        if (!source || !source->isAvailable(now) || source->no_range_support.load(std::memory_order_acquire)) continue;
+        if (status == NetState::Downloading) ++sampled;
+        if (speed <= fastest || isMultiThreadUnfriendlyHost(source->url)) continue;
+        const auto host = extractHostFromUrl(source->url);
+        auto& engine = DownloadEngine::instance();
+        if (engine.isBadHost(host) || engine.hostRateLimitUntilMs(host) > now) continue;
+        fastest = speed;
+        best = id;
+    }
+    return best;
+}
+
+int NetFile::claimFasterRange(const NetThread& current, int64_t now, int64_t rate, int64_t remain,
+                              int64_t segment_peak) {
+    // 至少还要传八秒才值得再付握手代价。不同于全文件的峰值，比较的是每段
+    // 连续两个时间窗的有效正文，慢段取较快的一窗，快段取较慢的一窗。
+    if (remain < 2 * 1024 * 1024 || rate <= 0 || rate > remain / 8) return -1;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (range_handoffs_ >= 4 || (last_range_handoff_ms_ && now - last_range_handoff_ms_ < 1800) ||
+        abort_requested_.load(std::memory_order_acquire) || requiresSingleSourceRecheck() ||
+        state() != NetState::Downloading || current.isAborted()) return -1;
+    const int own = current.currentSourceId();
+    int64_t fastest = 0;
+    int sampled = 0;
+    int best = fastestRangeLocked(current, now, fastest, sampled);
+    if (best < 0 || own < 0 || static_cast<size_t>(own) >= sources_.size()) return -1;
+    // 同源不同连接可能落到不同线路，要求更大的差距。整组一起跌速时仅在本文件
+    // 已展示过更高吞吐、有多条低速连接且余量足够时，允许其中一条试一次新连接。
+    // 若重连后仍然慢，其余连接不能跟着轮换。没有增开 HTTP 并发名额。
+    const bool proven = fastest >= 384 * 1024 && fastest / (best == own ? 4 : 3) > rate;
+    if (!proven) {
+        if (range_handoffs_ != 0 || sampled < 2 ||
+            now - current.transferStartMs() < 12000 || remain < 4 * 1024 * 1024 ||
+            rate > 160 * 1024 || fastest > 192 * 1024 ||
+            (peak_speed_bps_.load(std::memory_order_relaxed) < 2 * 1024 * 1024 &&
+             (segment_peak < 384 * 1024 || segment_peak / 3 < rate))) return -1;
+        best = own;
+    }
+    const auto& source = sources_[best];
+    if (!source || !source->isAvailable(now) || source->no_range_support.load(std::memory_order_acquire) ||
+        isMultiThreadUnfriendlyHost(source->url)) return -1;
+    const auto host = extractHostFromUrl(source->url);
+    auto& engine = DownloadEngine::instance();
+    if (engine.isBadHost(host) || engine.hostRateLimitUntilMs(host) > now) return -1;
+    ++range_handoffs_;
+    last_range_handoff_ms_ = now;
+    AMCL_LOG_I(LOG_TAG, "live Range handoff: from=%{public}d to=%{public}d rate=%{public}lld peer=%{public}lld "
+        "remain=%{public}lld probe=%{public}d", own, best, (long long)rate, (long long)fastest,
+        (long long)remain, proven ? 0 : 1);
+    return best;
+}
+
 NetSourcePtr NetFile::pickBestSource(bool needs_range, int preferred_idx, int ordered_floor) {
     // Phase 8（2026-05-06）：改用综合评分选源（score = rtt/100 + 1MB/throughput + fail_count，越低越优）
     //   - NetSource::computeScore() 内含"无数据中性回退"：首次选源时所有源同分 → 按 id 稳定 → 与旧版
@@ -929,6 +923,34 @@ NetSourcePtr NetFile::pickBestSource(bool needs_range, int preferred_idx, int or
 // start()
 // ----------------------------------------------------------------------------
 
+void NetFile::recordReceived(int64_t bytes) {
+    if (owner_ && bytes > 0) owner_->recordReceived(bytes);
+}
+
+int64_t NetFile::verifiedLocalObject(const std::string& root, const std::string& path, const FileChecker& check) {
+    // 复用通用入口的根目录池、逐级 no-follow 以及 FileChecker，绝不从文件名推断命中。
+    int error = 0;
+    const auto trusted = TrustedRootFdPool::instance().acquire(root, error);
+    if (!trusted) return -1;
+    int parent = -1;
+    std::string leaf;
+    if (!openTrustedParentAt(trusted->fd, root, path, false, parent, leaf)) return -1;
+    struct Close { int fd; ~Close() { if (fd >= 0) ::close(fd); } } parent_guard{parent};
+    const int fd = ::openat(parent, leaf.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return -1;
+    Close guard{fd};
+    struct stat before{}, after{}, part{};
+    if (::fstat(fd, &before) != 0 || !S_ISREG(before.st_mode) || before.st_nlink != 1 ||
+        ::fstatat(parent, (leaf + ".amcl.part").c_str(), &part, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT ||
+        check.checkFd(fd)) return -1;
+    // 校验期间叶子可能被换代，已打开 fd 对应的内容不能替换成另一个同名工件。
+    if (::fstatat(parent, leaf.c_str(), &after, AT_SYMLINK_NOFOLLOW) != 0 ||
+        after.st_dev != before.st_dev || after.st_ino != before.st_ino || after.st_nlink != 1 ||
+        after.st_size != before.st_size || !S_ISREG(after.st_mode)) return -1;
+    guard.fd = -1;
+    return ::close(fd) == 0 ? static_cast<int64_t>(after.st_size) : -1;
+}
+
 DownloadExceptionPtr NetFile::preCheckExistingFile() {
     if (!cfg_.check.needsAnyCheck()) return nullptr;
     int parent_fd = -1;
@@ -950,8 +972,8 @@ DownloadExceptionPtr NetFile::preCheckExistingFile() {
     const bool close_ok = ::close(fd) == 0;
     if (!stat_ok || !close_ok) return makeException(ErrorKind::FileIoError, "precheck fstat/close failed");
     if (!ex) {
-        AMCL_LOG_I(LOG_TAG, "preCheckExistingFile: local file hit sha1, skip download: %{public}s",
-                    cfg_.local_path.c_str());
+        cached_locally_.store(true, std::memory_order_release);
+        // 批量预检由 startup 汇总命中数，避免数千次路径格式化与持久化；故障仍逐文件记录。
         state_.store(NetState::Finished, std::memory_order_release);
         file_size_.store(static_cast<int64_t>(st.st_size), std::memory_order_release);
         return nullptr;  // 不报错，但 state 已是 Finished，调用者看 state
@@ -1285,13 +1307,38 @@ int64_t NetFile::removeResumeMeta() {
     return freed;
 }
 
+DownloadMeta NetFile::resumeMeta(const MetaSnapshot& snapshot) const {
+    DownloadMeta meta;
+    meta.url_primary = sources_.empty() ? "" : sources_.front()->url;
+    for (const auto& source : sources_) meta.url_sources.push_back(source->url);
+    meta.file_size = snapshot.file_size;
+    meta.created_at = currentIso8601Utc();
+    meta.segments.reserve(snapshot.segments.size());
+    for (const auto& segment : snapshot.segments) {
+        meta.segments.push_back({segment.start, segment.end, segment.done});
+    }
+    meta.check = cfg_.check;
+    return meta;
+}
+
 bool NetFile::persistResumeMeta(const DownloadMeta& meta, uint64_t storage_generation) {
+    return persistResumeMetaImpl(meta, storage_generation, false);
+}
+
+bool NetFile::persistResumeMetaImpl(const DownloadMeta& meta, uint64_t storage_generation, bool stopping) {
     std::lock_guard<std::mutex> storage_lk(storage_mu_);
     const NetState state = state_.load(std::memory_order_acquire);
-    // ticker 的快照可能早于最后一个 segment；提交开始后不再写旧 meta，避免 final
-    // 已发布/旧任务已取消后又留下看似可恢复的新记录。
-    if ((state != NetState::Downloading && state != NetState::Connecting && state != NetState::Reading) ||
-        storage_generation != storage_generation_.load(std::memory_order_acquire)) return true;
+    // 周期快照可能早于最后一个分段。开始收尾后禁止写入旧快照，只有本轮最后一次
+    // 主动停止的文件收尾可在 FinalCheck 状态保存新快照。
+    if (storage_generation != storage_generation_.load(std::memory_order_acquire)) return true;
+    if (stopping) {
+        if (state != NetState::FinalCheck || !abort_requested_.load(std::memory_order_acquire)) return true;
+        // 已有写入身份且所有写句柄已释放，才允许重新打开原暂存核对身份并刷盘。
+        std::lock_guard<std::mutex> fd_lk(fd_init_mu_);
+        if (!staging_identity_set_ || fd_refcount_ != 0 || fd_ >= 0 || fd_error_ != 0) return true;
+    } else if (state != NetState::Downloading && state != NetState::Connecting && state != NetState::Reading) {
+        return true;
+    }
     if (int failure = syncStagingDurable(); failure != 0) { errno = failure; return false; }
     int parent_fd = -1;
     std::string leaf;
@@ -1304,6 +1351,12 @@ bool NetFile::persistResumeMeta(const DownloadMeta& meta, uint64_t storage_gener
         meta_identity_set_ = true;
         meta_device_ = identity.device;
         meta_inode_ = identity.inode;
+        if (stopping) {
+            int64_t saved = 0;
+            for (const auto& part : meta.segments) saved += part.done;
+            AMCL_LOG_I(LOG_TAG, "pause checkpoint saved=%{public}lld total=%{public}lld parts=%{public}zu",
+                        (long long)saved, (long long)meta.file_size, meta.segments.size());
+        }
     }
     errno = failure;
     return ok;
@@ -1643,11 +1696,15 @@ void NetFile::restoreFromMeta(const DownloadMeta& meta) {
 
 DownloadExceptionPtr NetFile::start() {
     FileOperationGuard operation(active_file_operations_);
+    cached_locally_.store(false, std::memory_order_release);
     terminal_reported_.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(mu_);
         completed_threads_.clear();
         threads_done_count_.store(0, std::memory_order_release);
+        last_range_handoff_ms_ = 0;
+        range_handoffs_ = 0;
+        peak_speed_bps_.store(0, std::memory_order_relaxed);
     }
     state_.store(NetState::CheckingLocal, std::memory_order_release);
 
@@ -1674,8 +1731,7 @@ DownloadExceptionPtr NetFile::start() {
         std::lock_guard<std::mutex> lk(fd_init_mu_);
         if (root_fd_ < 0) {
             // 2026-08-04 P0：改走进程级共享池。原实现每个文件独占一个常驻目录 fd，
-            // 4750 对象的 assets 任务就是 4750 个 fd，把 socket 号推到 FD_SETSIZE
-            // 之上、直接打死 libcurl 的 select 版 Curl_poll（详见本文件 fd 治理注释）。
+            // 4750 对象的 assets 任务会占用 4750 个 fd，增加不必要的进程资源压力。
             int open_errno = 0;
             auto root = TrustedRootFdPool::instance().acquire(cfg_.allowed_root, open_errno);
             if (!root) {
@@ -1828,9 +1884,6 @@ int NetFile::openAndTruncate() {
     int open_errno = errno;
     ::close(parent_fd);
     if (new_fd < 0) { errno = open_errno; return -1; }
-    // staging fd 会活到整段下载结束（跨多个 NetThread），属于长命 fd：挪到 FD_SETSIZE
-    // 以上，把低位号留给 libcurl 的 socket。详见本文件顶部 fd 治理注释。
-    new_fd = relocateFdAboveFdSetSize(new_fd);
     struct stat st{};
     if (::fstat(new_fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
         int saved = errno == 0 ? EMLINK : errno;
@@ -2059,6 +2112,29 @@ void NetFile::reportThreadFinishedImpl(NetThread* thr) {
     maybeGrowThreads();
 }
 
+// 最后一个传输离开时，可能比上次定时持久化又多写了数 MiB。只为可重新完整验收的
+// 普通大文件更新断点；不扩大授权文件、未知总长和小对象的原有保存范围。失败保留旧记录。
+void NetFile::saveStoppedPrefix() noexcept {
+    if (!owner_ || !owner_->isAbortRequested() || hasAuthorizationPolicy() ||
+        cfg_.check.expected_size < 1024 * 1024 || cfg_.check.expected_sha1.size() != 40) return;
+    try {
+        const auto snapshot = snapshotForMeta();
+        if (snapshot.file_size != cfg_.check.expected_size) return;
+        int64_t done = 0;
+        for (const auto& part : snapshot.segments) {
+            if (part.done < 0 || part.done > snapshot.file_size - done) return;
+            done += part.done;
+        }
+        if (done == 0) return;
+        if (!persistResumeMetaImpl(resumeMeta(snapshot), snapshot.storage_generation, true)) {
+            AMCL_LOG_W(LOG_TAG, "pause checkpoint failed errno=%{public}d", errno);
+        }
+    } catch (...) {
+        // 分配失败等异常不得阻止取消和回收。仍然只能按磁盘中确实读到并匹配的记录继续。
+        AMCL_LOG_W(LOG_TAG, "pause checkpoint unavailable; retaining prior recovery data");
+    }
+}
+
 void NetFile::onAllThreadsDone() {
     FileOperationGuard operation(active_file_operations_);
     // 收敛、重建分段和校验期间停止 ticker 持久化/补段；重试完成重新发布 Downloading。
@@ -2082,6 +2158,8 @@ void NetFile::onAllThreadsDone() {
     }
 
     if (any_aborted || abort_requested_.load(std::memory_order_acquire)) {
+        // 此时所有段的传输回调均已交还文件。仍持有文件执行屏障，直到断点落盘才允许重建任务。
+        if (!any_failed) saveStoppedPrefix();
         state_.store(NetState::Aborted, std::memory_order_release);
         reportTerminalOnce();
         return;
@@ -2833,6 +2911,17 @@ void NetFile::maybeGrowThreadsImpl() {
             submission.reserve(1);
             new_thread = std::make_shared<NetThread>(this, split_start, e, 0);
             if (ordered) new_thread->startOrderedSplitAt(ordered_worst_source_id);
+            else if (fsize >= 16 * 1024 * 1024 && sources_.size() > 1 && !hasAuthorizationPolicy() &&
+                !isHighParallel() && !requiresSingleSourceRecheck()) {
+                // 已决定切出的区间无需打断任何连接。用在途样本补足旧评分尚未收到的完成记录，
+                // 没有足够差距就保留原排序。入队后仍由实际 picker 重核来源和冷却。
+                int id = -1, sampled = 0;
+                const auto rate = worst->stableRangeBps(now_ms, id);
+                int64_t fastest = 0;
+                const int next = fastestRangeLocked(*worst, now_ms, fastest, sampled);
+                if (next >= 0 && next != id && rate > 0 && fastest / 2 > rate)
+                    new_thread->setPreferredSourceIdx(next);
+            }
             submission.push_back(new_thread);
         } catch (...) {
             AMCL_LOG_W(LOG_TAG, "adaptive growth skipped: allocation failed before boundary mutation");

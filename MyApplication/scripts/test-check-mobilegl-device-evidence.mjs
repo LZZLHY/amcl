@@ -32,5 +32,14 @@ const geometry = (width, height, transform = 'ROTATE_90') =>
 swapchainEvidence(geometry(320, 480) + geometry(2688, 1216));
 assert.throws(() => swapchainEvidence(geometry(2688, 1216) + geometry(1216, 2688) + geometry(2688, 1216) + geometry(1216, 2688)));
 swapchainEvidence(geometry(2688, 1216) + geometry(1216, 2688, 'IDENTITY'));
+// 来自横屏窗口切换呈现模式的单次转置。其他进程失败和本进程成功恢复分别验证。
+const once = geometry(1216, 2688) + geometry(2688, 1216);
+const mismatch = '09-06 17:00 42 43 I LOG [AMCL-RESOLUTION] observed request=1 generation=2 source=1 actual=1216x2688 phase=6 reason=drawable-size-mismatch\n';
+assert.throws(() => swapchainEvidence(once + mismatch), /drawable confirmation failed/);
+assert.throws(() => swapchainEvidence(once + '09-06 17:00 42 44 E LOG [AMCL-RESOLUTION] reason=geometry-confirmation-timeout\n'),
+  /drawable confirmation failed/);
+swapchainEvidence(once + mismatch.replace('42 43', '87 43'));
+swapchainEvidence(once + mismatch.replace('phase=6', 'phase=1') +
+  '09-06 17:00 42 43 I LOG [AMCL-RESOLUTION] observed generation=3 source=1 actual=2688x1216 phase=3\n');
 assert.throws(() => swapchainEvidence(''));
 console.log('MobileGL device evidence negative controls: PASS');

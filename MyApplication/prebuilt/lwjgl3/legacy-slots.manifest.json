@@ -53,7 +53,7 @@
       "deploymentDirectory": "lwjgl-ohos-2",
       "resourceDirectory": "lwjgl2",
       "prebuiltDirectory": "",
-      "manifestEntrySha256": "fa1dab12a7922887cf1dd0cb7a22d77031d533fa7e40dc406c0368a3c1bdb110",
+      "manifestEntrySha256": "8361dc629632b13f038fc3c42ec03252e2cef477db45b995260233fbf058cf1f",
       "nativeArtifact": {
         "file": "entry/libs/arm64-v8a/liblwjgl_v2.so",
         "size": 323216,
@@ -116,12 +116,12 @@
       "jars": [
         {
           "name": "lwjgl.jar",
-          "size": 1939641,
-          "sha256": "fe0fa781264e3ff98eee7a6e75291c5178bc82ac434b20a3938cc27c710e5981"
+          "size": 1939696,
+          "sha256": "4b5ea199e982bd87ed1c02785c980c010398c4b64b40f4ef34415f768c9d6fb3"
         }
       ],
       "javaSourceSha256Lf": {
-        "prebuilt/lwjgl2/patches/java/org/lwjgl/opengl/AMCLDisplay.java": "ac210b89c700d0314344ebf2126cca2a49227248edcc517c2803c6e01e24430d",
+        "prebuilt/lwjgl2/patches/java/org/lwjgl/opengl/AMCLDisplay.java": "efa405a51b5682c841af3cd3e6e9833d4c2e65e5707b86b25ebb6cbd4fe48a07",
           "prebuilt/lwjgl2/gamepad/DefaultControllerEnvironment.java": "fcce13d06f09f3c6d0c0482b977d8bb40829bc6a4b1ee8b181aa58d964f7a903",
           "prebuilt/lwjgl2/patches/gamepad-hotplug.patch": "6ba107fb8e057b55143ef73d4ac7bdcbd58857af85ecc284bc7e1399cef64221",
           "scripts/lib/lwjgl2_gamepad.py": "2b87ab068e41e65a6c36974baedab5b567cffa7c57a867d295e3593b76747d23",

@@ -1,7 +1,16 @@
+import { fitPhoneSheet, phoneSheetCard } from 'commons';
+import { LauncherSheetLink, trackLauncherSheet } from '../components/LauncherSheetMotion';
+import { launcherSheetBody } from '../components/LauncherSheetSurface';
 import { readConfirmedSetting } from '../launcherskill/ConfirmedSettings';
 import { ProductQaGame } from 'entry/ProductQaGame';
 import { LaunchAttemptObserver } from '../runtime/LaunchAttemptObserver';
 import { RuntimeAppDependency, RuntimeAppIntent, RuntimeAppIntentResult, RuntimeAppDelivery, RuntimeAppLegacy, JdkExpectedSelection } from 'launch';
+import { AnnouncementService } from '../announcements/AnnouncementService';
+import { MessageLifecycle } from '../announcements/MessageLifecycle';
+import { MessageRule, titleOf, bodyOf } from '../announcements/MessageRules';
+import { UpgradeDecision, matchesTarget } from '../announcements/UpgradePolicy';
+import { AnnouncementBanner, AnnouncementCard, takeAction } from '../announcements/AnnouncementCard';
+import { marketUpgrade } from '../announcements/AnnouncementTransport';
 import { LauncherStartupRuntime } from '../runtime/LauncherStartupRuntime';
 import { StartupSplash } from '../components/startup/StartupSplash';
 import { StartupTargetRect } from '../components/startup/StartupTypes';
@@ -38,6 +47,10 @@ import { router, mediaquery, window, promptAction, SymbolGlyphModifier } from '@
 // 文档：https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ui-design-hds-component-material
 import { HdsTabs, HdsTabsController } from '@kit.UIDesignKit';
 import { LauncherTabsStyle } from '../components/LauncherTabsStyle';
+import { LauncherDockBehavior } from '../components/LauncherDockBehavior';
+import { ShoreScene, ShoreInput } from '../components/shore/ShoreScene';
+import { launcherDockMargin, shoreMode, ShoreMode, ShoreLayout, ShoreOpening } from '../components/shore/ShorePolicy';
+import { MessageCenterContent } from '../components/MessageCenterContent';
 import { immersiveLightCapabilities, publishImmersiveLightPreferences,
   effectiveBottomLightMode, immersiveLightStatus } from '../components/ImmersiveLightRuntime';
 import { ImmersiveLightPreferences, copyImmersiveLightPreferences } from 'commons';
@@ -130,7 +143,7 @@ import { VersionConfigPanel } from '../components/VersionConfigPanel';
 import { VersionManagerSheet } from '../components/VersionManagerSheet';
 import { resolveModrinthSourcePreference, resolveCurseForgeFileSourcePreference } from 'mods';
 import { ResourceKind } from 'mods';
-import { removeDirRecursive, countFilesWithExtensions, renameVersion, validateVersionName } from 'commons';
+import { removeDirRecursive, countFilesWithExtensions, validateVersionName } from 'commons';
 import { resolveInstanceGameDir, isIsolatedModpackInstance } from 'commons';
 // v6.5：formatBytes 曾迁出 Index；2026-08-08 更新弹窗要显示 HAP 体积（update.json 的
 // sizeBytes），重新引入。格式化在宿主做，UpdateDialog 只收预格式化文案。
@@ -152,7 +165,7 @@ import { SettingsTab } from './tabs/SettingsTab';
 import { AccountListSheet } from '../components/AccountListSheet';
 // v6 (2026-05-19) — MC 异常退出错误信息 Sheet
 import { McErrorSheet } from '../components/McErrorSheet';
-import { PreLaunchCheckSheet } from '../components/PreLaunchCheckSheet';
+import { PreLaunchCheckSheet, VersionRepairRequest } from '../components/PreLaunchCheckSheet';
 import { NetworkDiagnosticsSheet } from '../components/NetworkDiagnosticsSheet';
 import { SideloadUpdateService } from '../sideload/SideloadUpdateService';
 import { UpdatePromptPresenter } from '../components/UpdatePromptPresenter';
@@ -188,18 +201,55 @@ const TAG = LogTags.PAGE_INDEX
 @Entry
 @Component
 struct Index {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private tasksSheetMotion_: LauncherSheetLink = {};
+  private versionConfigMotion_: LauncherSheetLink = {};
+  private versionManagerMotion_: LauncherSheetLink = {};
+  private messagesMotion_: LauncherSheetLink = {};
+  private accountListSheetMotion_: LauncherSheetLink = {};
+  private mcErrorSheetMotion_: LauncherSheetLink = {};
+  private netDiagSheetMotion_: LauncherSheetLink = {};
+  private preLaunchSheetMotion_: LauncherSheetLink = {};
+  private logDialogMotion_: LauncherSheetLink = {};
+  /** 只虚化卡片背后的页面，系统弹层中的标题、正文和操作保持清晰。 */
+  @StorageProp('launcherLandscapeSheetBlur') private landscapeSheetBlur_: number = 0;
   // ==================== Tab 状态 ====================
   @State @Watch('onHomeTabVisibilityChanged_') currentTab: number = 0
+  // 观景和首页概览不是路由。它们先消费返回，切到业务页时自动还原。
+  // 页签只持有入口。壁纸的生命期跟随启动器宿主，所有半模态都叠加在同一块纹理之上。
+  private shoreInput_: ShoreInput = new ShoreInput()
+  // 画廊和首页共用已确认的场景。切换背景保留账号、版本与手动选择的时段。
+  @State private shoreBoat_: boolean = false
+  @State private shoreLight_: number = 0
+  @State private shorePlain_: boolean = false
+  @State private shoreAutomatic_: boolean = true
+  @State private shoreSaving_: boolean = false
+  @State private shoreStill_: boolean = false
+  @State private shoreWillow_: boolean = false
+  @State private shoreBaseOnly_: boolean = false
+  @State private shoreUnavailable_: boolean = false
+  @State @Watch('syncDock_') private showMessages_: boolean = false
+  @State @Watch('syncDock_') private shoreWatch_: boolean = false
+  @State @Watch('syncDock_') private shoreOverview_: boolean = false
+  // 只共享吸附终态，便于下载悬浮球避让；不把拖动帧传给页签或场景。
+  @State private shoreFolded_: boolean = false
+  @State private accountSlim_: boolean = false
+  private showAppearanceFirst_: boolean = false
   /** 路由/应用隐藏时与当前Tab共同关闭下载页的自动层级动画，原查询和任务继续保留。 */
   @StorageProp('amclHostPageVisible') @Watch('onHomeTabVisibilityChanged_') private downloadHostVisible_: boolean = true
   /** 首页页签可见事实供本页自动滚动组件使用，避免下载/设置页仍运行首页动画。 */
   private onHomeTabVisibilityChanged_(): void {
+    if (this.currentTab !== 0) {
+      this.shoreWatch_ = false
+      this.shoreOverview_ = false
+    }
     AppStorage.setOrCreate<boolean>('amclHomeTabVisible', this.currentTab === 0 && this.startupFinished_
       && AppStorage.get<boolean>('amclHostPageVisible') !== false)
     AppStorage.setOrCreate<boolean>('amclSettingsTabVisible', this.currentTab === 2 && this.startupFinished_
       && AppStorage.get<boolean>('amclHostPageVisible') !== false)
     // 同一个可见性事实也收口加速状态订阅/采样，后台或进入游戏后不能留下轮询。
     this.syncRelayObservation_()
+    if (this.dockBehavior_) this.syncDock_()
   }
   /**
    * 下载页二级 Tab 受控导航命令：编码 = dlNavCounter_ × 10 + 目标子页序号。
@@ -210,6 +260,11 @@ struct Index {
   private dlNavCounter_: number = 0
   // 官方沉浸光感悬浮 dock 专用 controller（HdsTabs 要求同套 controller）
   private tabController: HdsTabsController = new HdsTabsController()
+  private dockBehavior_?: LauncherDockBehavior
+  // 只有原生控制器接受收展后才切换箭头和防误触层。各子页只上报自己的遮挡状态。
+  @State private dockCollapsed_: boolean = false
+  private downloadCovered_: boolean = false
+  private settingsCovered_: boolean = false
 
   // ==================== 设备形态 / 响应式（三层架构重构 · 建层）====================
   // 经 @Provide 下沉全应用：deviceForm=出厂形态（选触摸/键鼠范式、product 分支）；
@@ -219,7 +274,7 @@ struct Index {
   @Provide('appBreakpoint') appBreakpoint: Breakpoint = Breakpoint.SM
 
   /** 开屏隐私政策弹窗可见性（上架合规）：首次启动未同意 → true。 */
-  @State private showPrivacy: boolean = false
+  @State @Watch('syncDock_') private showPrivacy: boolean = false
   @State private savingPrivacy_: boolean = false;
 
   // ==================== MC 核心状态 ====================
@@ -228,12 +283,12 @@ struct Index {
   // JVM 最大内存滑块上限。默认 8192，aboutToAppear 时设为设备真实物理内存
   // （对齐 256MB），让用户最大可分配到全部物理内存（超 80% 时 UI 会弹风险确认）。
   @State xmxSliderMax: number = 8192
-  @State isRunning: boolean = false
+  @State @Watch('syncDock_') isRunning: boolean = false
   @State private canRunGame_: boolean = GameRunAdmission.isAllowed()
   @State private storeManagerAction_: string = 'checking'
   @State private storeManagerStatus_: string = '正在检查版本文件…'
   @State private storeReadyVersions_: string[] = []
-  @State private storeHasSession_: boolean = false
+  @State @Watch('syncDock_') private storeHasSession_: boolean = false
   private storeCheckGeneration_: number = 0
   private storeCheckSignature_: string = ''
   private storeScanError_: string = ''
@@ -267,7 +322,7 @@ struct Index {
   @State fabViewportWidth: number = 360
   @State fabViewportHeight: number = 800
   /** v6.5：统一任务 sheet 可见性 */
-  @State showTasksSheet: boolean = false
+  @State @Watch('syncDock_') showTasksSheet: boolean = false
   @State downloadTaskFocusId: string = ''
   /** v6.5：registry listener tick，每次 registry 变动 +1，driver FAB 计算 fn 重设 */
   @State private tasksRev: number = 0
@@ -297,9 +352,11 @@ struct Index {
   private themeRevisionPending_: boolean = false
   @StorageProp('appThemeRevision') @Watch('onThemeRevision_') appThemeRevision_: number = 0
   /** 全部 Sheet 宿主观察同一确认值；仅在偏好耐久保存成功后发布。 */
+  @StorageProp('screenWidthVp') private sheetWindowWidth_: number = 0;
+  @StorageProp('screenHeightVp') private sheetWindowHeight_: number = 0;
   @StorageProp('phoneSheetHeightPercent') private phoneSheetHeightPercent_: number = DEFAULT_PHONE_SHEET_HEIGHT_PERCENT
   /** 整组光感配置只发布已确认值；总关闭保留两模块及档位偏好。 */
-  @State private immersiveLight: ImmersiveLightPreferences = new ImmersiveLightPreferences()
+  @State @Watch('syncDock_') private immersiveLight: ImmersiveLightPreferences = new ImmersiveLightPreferences()
   @State private immersiveLightSaving: boolean = false
   @State private immersiveLightSaveError: string = ''
   private settingsSectionBack_: (() => boolean) | undefined = undefined
@@ -347,16 +404,16 @@ struct Index {
    */
   @State mcSource: string = 'auto'
   // ==================== Sheet 弹窗状态 ====================
-  @State showVersionConfig: boolean = false
+  @State @Watch('syncDock_') showVersionConfig: boolean = false
   @State configGameVersion: string = ''
   /**
    * 选中版本的子类别（从 DownloadTab manifest 推出），透传给 VersionConfigPanel。
    * '' = 未识别，让 VersionConfigPanel fallback 到按 versionId 推断。
    */
   @State configGameCategory: string = ''
-  @State showLogDialog: boolean = false
+  @State @Watch('syncDock_') showLogDialog: boolean = false
   @State launcherLog: string = ''
-  @State showVersionManager: boolean = false
+  @State @Watch('syncDock_') showVersionManager: boolean = false
   /**
    * 导出内容嵌入版本管理 Sheet 后，系统返回、下拉及遮罩关闭也必须经过草稿保护。
    * 回调只在导出组件存活期间注册；普通版本管理仍交给系统原有关闭行为。
@@ -364,7 +421,7 @@ struct Index {
    */
   private versionExportDismiss_: ((back?: boolean) => void) | undefined = undefined
   // M2 Phase B：账户管理 Sheet
-  @State showAccountListSheet: boolean = false
+  @State @Watch('syncDock_') showAccountListSheet: boolean = false
   @State accountUsername: string = '未登录'
   @State accountTypeLabel: string = '点击登录以验证游戏资格'
   /** 当前账户的 MC UUID（36 位 dash 格式）；HomeTab 拼 Crafatar 头像 URL 用。 */
@@ -387,7 +444,7 @@ struct Index {
 
   // ==================== 系统状态 ====================
   @StorageProp('currentColorMode') @Watch('onColorModeChange') currentColorMode: number = 0
-  @State isLandscape: boolean = false
+  @State @Watch('syncDock_') isLandscape: boolean = false
   @State theme: ThemeColors = resolveTheme(ThemeMode.SYSTEM, false)
   /** 上次下发给 ApplicationContext 的 colorMode，避免重复 setColorMode 触发多余配置更新。 */
   private lastAppliedColorMode_: number = -999
@@ -439,6 +496,31 @@ struct Index {
     return GraphicsRecoveryStore.preferenceHash(preferences.graphicsProfile + ':' + preferences.graphicsProfileExplicit
       + ':' + preferences.devRendererOverride + ':' + JSON.stringify(preferences.resolveLaunch(this.mcVersion)))
   }
+  /** 复用普通启动上下文，再核对真实游戏目录、有效内存及物理 JDK 槽。票据只保存摘要。 */
+  private graphicsLaunchStamp_(gameDir: string, jdk: string, xmx: number): string {
+    try {
+      const player = getAccountManager().getSelectedForLaunch()
+      const root = this.mcRoot()
+      const selected = this.getPrefManager_().resolveLaunch(this.mcVersion)
+      const resolvedJdk = this.getLaunchCoordinator_().resolveJdk(this.mcVersion, root, selected.jdkVersion, this.selectedJdkVersion)
+      if (selected.xmx !== xmx || resolvedJdk !== jdk || !player.id || !player.uuid ||
+        resolveInstanceGameDir(root, this.mcVersion, this.versionIsolation) !== gameDir ||
+        !ProductInputProfile.selection().isolatedGameProcess) return ''
+      const slot = this.getJdkManager_().installedSlotIdentity(resolvedJdk)
+      if (!slot) return ''
+      return GraphicsRecoveryStore.preferenceHash(JSON.stringify([this.launchScopeKey_(), player.id, player.uuid,
+        gameDir, resolvedJdk, slot, String(xmx)]))
+    } catch (_) { return '' }
+  }
+
+  /** 旧进程退出、同步布局和准备私有快照都可能让出执行权。任何一次重新核对失败都结束自动重试。 */
+  private assertGraphicsRetry_(retry: GraphicsRecoveryDispatch): void {
+    if (!retry.launchStamp || retry.launchStamp !== this.graphicsLaunchStamp_(
+      this.preLaunchGameDir, this.preLaunchJdkVersion, this.preLaunchXmx)) {
+      throw new Error('玩家、实例或启动设置已变化，请手动重新启动游戏')
+    }
+  }
+
   private onGraphicsRecoverySignal_(): void {
     this.recoverGraphics_().catch((error: Error) => {
       AppLogger.warn(TAG, 'Graphics recovery stopped; original attempt remains in history', error, LOG_DOMAIN_LAUNCH)
@@ -479,9 +561,15 @@ struct Index {
             `graphics_history_learned profile=${outcome.profile} scope=${outcome.scopeHash} status=${outcome.status}`, LOG_DOMAIN_LAUNCH)
         } catch (historyError) { AppLogger.warn(TAG, 'Optional graphics history persistence deferred', historyError, LOG_DOMAIN_LAUNCH) }
       }
-      if (failure === undefined) return
+      if (failure === undefined || id !== this.pendingGraphicsRecoveryId_) return
+      const stamp = this.graphicsLaunchStamp_(ticket.gameDir, ticket.jdk, ticket.xmx)
+      if (!stamp || stamp !== ticket.preferenceStamp || ticket.mcDir !== this.mcRoot() || ticket.version !== this.mcVersion) {
+        this.pendingGraphicsRecoveryId_ = ''
+        this.safeToast_('玩家、实例或启动设置已变化，请手动重新启动游戏')
+        return
+      }
       if (!graphicsRecoveryPermitted(ticket, failure, this.pendingGraphicsRecoveryId_, testNapi.desktopProcessId(),
-        state, alive, this.mcVersion, this.mcRoot(), this.graphicsPreferenceStamp_(), Date.now())) return
+        state, alive, this.mcVersion, this.mcRoot(), stamp, Date.now())) return
       if (!GraphicsRecoveryStore.claim(this.context.filesDir, id)) return
       this.pendingGraphicsRecoveryId_ = ''
       DesktopLaunchSnapshot.discard(this.context, this.pendingDesktopSnapshot)
@@ -490,7 +578,7 @@ struct Index {
       this.safeToast_('图形初始化失败，正在新进程尝试兼容后端')
       AppLogger.warn(TAG, `graphics_recovery_start root=${ticket.rootActivityId} previous=${ticket.activityId}`
         + ` failed=${failure.profile} candidate=${failure.nextProfile}`, undefined, LOG_DOMAIN_LAUNCH)
-      const retry: GraphicsRecoveryDispatch = { rootActivityId: ticket.rootActivityId, attempt: 1, profile: failure.nextProfile }
+      const retry: GraphicsRecoveryDispatch = { rootActivityId: ticket.rootActivityId, attempt: 1, profile: failure.nextProfile, launchStamp: stamp }
       if (failure.diagnosticInjected === true || ticket.diagnosticInjected === true) retry.diagnosticInjected = true
       await this.performLaunch(retry, admission)
     } finally { this.graphicsRecoveryPolling_ = false }
@@ -521,10 +609,13 @@ struct Index {
   /** 初始化、首页揭示与最终输入资格独立，避免 onFinish 被系统提前触发时越过准备。 */
   @State private launcherInitialized_: boolean = false;
   @State private startupRevealed_: boolean = false;
-  @State private startupFinished_: boolean = false;
+  @State @Watch('syncDock_') private startupFinished_: boolean = false;
   @State private startupTarget_: StartupTargetRect = new StartupTargetRect();
   @State private startupHomeLaidOut_: boolean = false;
-  @State private startupRouteVisible_: boolean = true;
+  // 账号尚未回读与确定无皮肤是两种状态。首帧信号只参与本次开场，不提前开放首页业务。
+  @State private startupAccountReady_: boolean = false;
+  @State private startupSceneReady_: boolean = false;
+  @State @Watch('syncDock_') private startupRouteVisible_: boolean = true;
   @State private startupReduced_: boolean = false;
   private startupAlive_: boolean = false;
   private launcherPreparationStarted_: boolean = false;
@@ -612,6 +703,8 @@ struct Index {
   /** 退场时显示首页但保留输入遮挡，header 图像由飞行斧占位。 */
   private revealStartupHome_(): void {
     if (!this.startupAlive_ || !this.launcherStartupReady_ || !this.startupHomeLaidOut_) return;
+    AppLogger.info(TAG, 'Launcher splash reveal; sceneReady=' + this.startupSceneReady_ +
+      ' unavailable=' + this.shoreUnavailable_, LOG_DOMAIN_UI);
     this.startupRevealed_ = true;
   }
 
@@ -636,21 +729,27 @@ struct Index {
     this.tryConsumeLayoutImport();
     this.drainUpdateDialogs_();
     this.showUpdateRecovery_();
+    this.remoteWake_();
     AppLogger.info(TAG, 'Launcher splash handoff completed; home input enabled', LOG_DOMAIN_UI);
   }
-  /** 启动失败保留准备页和原始证据；用户可重试，不能按“已经显示首页”掩盖未完成的恢复。 */
+  /** 基础启动失败保留准备页；历史诊断另行推进。 */
   @State private launcherStartupFailed_: boolean = false
   /** 只等待现有本地存储/账户初始化，联网更新与目录请求不阻止应用进入首页。 */
   private launcherStartupJobs_: Promise<void>[] = []
-  /** 恢复任务包括历史写入、展示回执和 finally 收尾；新前台批次会替换此身份。 */
-  private sessionRecoveryTask_: Promise<void> = Promise.resolve()
+  /** 上一次诊断恢复错误仅供单项重试与状态查询。 */
   private sessionRecoveryError_: Error | null = null
   /** 组件销毁或重试会推进代次，旧异步回调不能开放已退出的页面。 */
   private launcherStartupAttempt_: number = 0
 
   // v6.5: 统一任务 registry + listener
   private registry: DownloadTaskRegistry = getDownloadTaskRegistry();
-  private registryListener: RegistryListener = () => {
+  private registryListener: RegistryListener = (progressOnly?: boolean): void => {
+    // 进度不改变任务清单、版本和退出状态。保留浮钮百分比刷新，避免每帧触发业务扫描和商店准入检查。
+    if (progressOnly) {
+      if (this.launcherWorkVisible_ && this.launcherWorkForeground_) this.tasksRev++
+      else this.tasksProjectionDirty_ = true
+      return
+    }
     this.onRegistryChanged_();
   };
   /** 本页生命周期与Ability前台共同决定视觉/网络观察资格，不能仅凭组件尚存活。 */
@@ -670,11 +769,14 @@ struct Index {
   /** 前台或页面边沿停止自动网络复检，返回后合并刷新视觉投影，不补跑历史定时tick。 */
   private onLauncherWorkVisibilityChanged_(): void {
     if (!this.launcherInitialized_) return;
+    if (this.dockBehavior_) this.syncDock_()
     if (!this.launcherWorkVisible_ || !this.launcherWorkForeground_) {
+      this.remoteStop_();
       this.netCheckEpoch_++
       this.stopNetRecheck_()
       return
     }
+    this.remoteWake_();
     if (this.tasksProjectionDirty_) {
       this.tasksProjectionDirty_ = false
       this.tasksRev++
@@ -685,7 +787,7 @@ struct Index {
 
   /** 最近活动记录（活动时间线 · 阶段4）：传给 HomeTab 最近活动卡展示，最新在前。 */
   @State recentActivities: ActivityRecord[] = []
-  @State showMcErrorSheet: boolean = false
+  @State @Watch('syncDock_') showMcErrorSheet: boolean = false
 
   /** 当前 Sheet 展示的会话主键（= ActivityRecord.startedAt）；0 = 无。 */
   @State private mcErrorSessionKey: number = 0
@@ -716,12 +818,13 @@ struct Index {
   // 「打开方式」导入布局：EntryAbility 在冷/热启动收到 .json viewData Want 时写入本 key。
   // 冷启动由 onPageShow 消费（初值），热启动由 @Watch 消费（app 已在前台时点文件）。
   @StorageLink('pendingLayoutImportUri') @Watch('onPendingLayoutImport') pendingLayoutImportUri: string = ''
+  private layoutImportOpening_: boolean = false
 
   // 网络诊断（2026-07-04）：顶部「网络异常」横幅 + 网络环境检测 Sheet。
   // 横幅可见性/文案放 AppStorage，供任意页面（模组/版本/JDK 下载失败处）触发。
   @StorageLink('amcl_net_banner_visible') @Watch('onNetBannerChange') netBannerVisible: boolean = false
   @StorageLink('amcl_net_banner_text') netBannerText: string = '网络连接异常，部分功能可能不可用'
-  @State showNetDiagSheet: boolean = false
+  @State @Watch('syncDock_') showNetDiagSheet: boolean = false
   // 其它页面把此 nonce 置为时间戳即可请求打开诊断 Sheet（@Watch 触发）。
   @StorageLink('amcl_open_netdiag_nonce') @Watch('onOpenNetDiagReq') openNetDiagNonce: number = 0
   // 横幅显示时的周期性复检定时器（网络恢复后自动隐藏横幅）。-1 = 未运行。
@@ -733,7 +836,7 @@ struct Index {
 
   // 启动前硬校验 Sheet（JIT / 运行时环境 / 版本文件完整性）。
   // launchMC 点击后先弹此 Sheet 校验，三项全通过才 doLaunchAfterChecks 真正创建 JVM。
-  @State private showPreLaunchSheet: boolean = false
+  @State @Watch('syncDock_') private showPreLaunchSheet: boolean = false
   @State private preLaunchGameDir: string = ''
   @State private preLaunchJdkVersion: string = ''
   /**
@@ -752,6 +855,157 @@ struct Index {
    * 构造时固化），持有引用只为让实例活到弹窗关闭。
    */
   private exitPresentedUpdate: () => boolean = (): boolean => true
+  // 远程消息只属于真实可见的启动器首页。打开计数和持久规则由进程唯一服务持有。
+  private announcements_: AnnouncementService = AnnouncementService.shared();
+  private remoteOwner_:string='message-'+util.generateRandomUUID();
+  private remoteTimer_:number=-1;
+  private remoteRefreshAt_:number=0;
+  private shownUpdateKey_:string='';
+  private shownUpdateRequired_:boolean=false;
+  private remoteEligibleAt_:number=0;
+  private remoteQueued_:string='';
+  private remoteDialog_:CustomDialogController|null=null;
+  private remoteDecision_:UpgradeDecision|null=null;
+  private remoteDisplayed_:MessageRule|null=null;
+  @State private remoteBanner_:MessageRule|null=null;
+  private remoteBannerUntil_:number=0;
+
+  private readyForNotice_():boolean {
+    return this.startupAlive_ && this.startupFinished_ && this.startupRouteVisible_ && this.launcherWorkForeground_ &&
+      this.launcherWorkVisible_ && !this.showPrivacy && !this.isRunning && !this.storeHasSession_ && !this.desktopPreparing &&
+      !this.launchDispatching_ && existingGameSessionHost()?.isRunning()!==true;
+  }
+  private idleForNotice_():boolean {
+    return this.readyForNotice_() && this.versionActionBlock_()==='' && this.currentTab===0 && !this.shoreWatch_ &&
+      !this.shoreOverview_ && !this.recoveringSessions_ && !this.recoveryPresentationDeferred_ && !this.toastVisible &&
+      !this.pendingAppUpdate_ && !this.pendingRuntimePrompt_ && !this.showPreLaunchSheet && !this.showVerifyOverlay &&
+      !this.registry.listAll().some(view=>!isTerminalState(view.state));
+  }
+  private remoteStop_():void {
+    if(this.remoteTimer_>=0)clearTimeout(this.remoteTimer_);
+    this.remoteTimer_=-1;this.remoteEligibleAt_=0;this.remoteQueued_='';this.remoteBanner_=null;
+    // 打开独立消息页只停止首页展示，手动刷新仍可在前台执行。
+    this.announcements_.setPaused(this.isRunning || this.desktopPreparing || this.storeHasSession_ ||
+      this.launchDispatching_ || existingGameSessionHost()?.isRunning()===true);
+    this.closeRemote_();
+  }
+  private remoteWake_():void {
+    if(!this.readyForNotice_())return;
+    try{
+      const fresh=this.announcements_.enter(this.context,false);
+      if(fresh){this.remoteRefreshAt_=0;this.gameLaunchedThisSession=false;this.shownUpdateKey_='';this.shownUpdateRequired_=false;}
+      this.remoteLater_(350);
+    }catch(_){ /* 存储不可用不改变原本启动器的就绪条件。 */ }
+  }
+  private remoteLater_(delay:number):void {
+    if(this.remoteTimer_>=0)clearTimeout(this.remoteTimer_);
+    this.remoteTimer_=-1;
+    if(!this.readyForNotice_())return;
+    this.remoteTimer_=setTimeout(():void=>{
+      this.remoteTimer_=-1;
+      try{this.remoteStep_();}catch(_){this.remoteLater_(30000);}
+    },delay);
+  }
+  private remoteStep_():void {
+    if(!this.readyForNotice_()){this.remoteStop_();return;}
+    const now=Date.now();
+    if(now>=this.remoteRefreshAt_ || this.remoteRefreshAt_-now>60000){
+      this.remoteRefreshAt_=now+60000;
+      this.announcements_.refresh(false).catch(()=>{}).finally(():void=>{
+        if(this.readyForNotice_())this.remoteLater_(300);
+      });
+    }
+    if(this.remoteDialog_!==null){
+      if(this.remoteDecision_!==null&&!this.announcements_.upgrade.stillCurrent(this.remoteDecision_,now) ||
+        this.remoteDisplayed_!==null&&!this.announcements_.same(this.remoteDisplayed_))this.closeRemote_();
+      this.remoteLater_(3000);return;
+    }
+    if(!this.idleForNotice_()){
+      this.remoteEligibleAt_=0;this.remoteBanner_=null;this.remoteLater_(3000);return;
+    }
+    const upgrade=this.announcements_.upgrade;
+    const decision=upgrade.active(now);
+    if(decision&&decision.manifest)this.updateDot=true;
+    if(decision&&upgrade.shouldAlert(now)&&!this.gameLaunchedThisSession){
+      this.remoteBanner_=null;
+      // 即使更新检查先完成，匹配原件也不连弹两张发现卡。真正点击启动时仍强制核验。
+      if(decision.manifest&&this.shownUpdateKey_===UpdateChecker.targetKey(decision.manifest,ProductBuildProfile.product)&&
+        (!decision.required(now)||this.shownUpdateRequired_)){
+        upgrade.acknowledge(decision);
+      }else this.openUpgradeRequirement_(decision,decision.required(now));
+      this.remoteLater_(3000);return;
+    }
+    if(this.remoteBanner_){
+      if(now>=this.remoteBannerUntil_||!this.announcements_.same(this.remoteBanner_))this.remoteBanner_=null;
+      this.remoteLater_(this.remoteBanner_?1200:15000);return;
+    }
+    const item=this.announcements_.next();
+    if(!item||this.gameLaunchedThisSession){this.remoteLater_(15000);return;}
+    if(this.remoteQueued_!==item.id||!this.remoteEligibleAt_){
+      this.remoteQueued_=item.id;this.remoteEligibleAt_=now+item.delay*1000;
+    }
+    if(this.remoteEligibleAt_>now){this.remoteLater_(Math.min(this.remoteEligibleAt_-now,1000));return;}
+    if(item.style==='dialog')this.openRemote_(item,null,true);
+    else{this.remoteBanner_=item;this.remoteBannerUntil_=item.style==='toast'?now+6000:Number.MAX_SAFE_INTEGER;}
+    this.remoteLater_(1200);
+  }
+  /** 侧载产品直接复用原更新面板及其签名、安装、退出保护。商店只能交给市场。 */
+  private openUpgradeRequirement_(decision:UpgradeDecision,manual:boolean):void {
+    if(decision.manifest&&!ProductBuildProfile.storeChannel)this.showUpdateDialog(decision.manifest,manual);
+    else if(ProductBuildProfile.storeChannel)this.openRemote_(null,decision,!manual);
+  }
+  /** 页面和更新提示共用一个展示席位。只有实际出现的面板才消耗次数。 */
+  private openRemote_(item:MessageRule|null,decision:UpgradeDecision|null,automatic:boolean):void {
+    if(this.remoteDialog_!==null || (!item&&!decision) || !this.readyForNotice_() || this.updateDialogCtrl_!==null ||
+      !UpdatePromptPresenter.claim(this.remoteOwner_))return;
+    this.remoteDecision_=decision;this.remoteDisplayed_=item;this.remoteBanner_=null;
+    try{
+      const controller=new CustomDialogController({
+        builder:AnnouncementCard({item:item??new MessageRule(),upgrade:decision,theme:this.theme,en:this.announcements_.english(),
+          onChoice:(choice:string):void=>{this.remoteChoice_(choice);}}),
+        customStyle:true,alignment:DialogAlignment.Center,autoCancel:!decision?.required(Date.now()),
+        onWillDismiss:(event:DismissDialogAction):void=>{if(!decision?.required(Date.now()))event.dismiss();},
+        onWillAppear:():void=>{this.dockBehavior_?.dialog(true);},
+        onDidAppear:():void=>{
+          if(this.remoteDialog_!==controller)return;
+          try{
+            if(decision){this.announcements_.upgrade.acknowledge(decision);this.announcements_.suppress();}
+            if(item&&automatic&&!this.announcements_.visible(item))this.closeRemote_();
+          }catch(_){this.closeRemote_();}
+        },
+        onDidDisappear:():void=>{this.dockBehavior_?.dialog(false);if(this.remoteDialog_===controller)this.releaseRemote_();}
+      });
+      this.remoteDialog_=controller;controller.open();
+    }catch(_){this.releaseRemote_();}
+  }
+  private releaseRemote_():void {
+    this.remoteDialog_=null;this.remoteDecision_=null;this.remoteDisplayed_=null;
+    UpdatePromptPresenter.release(this.remoteOwner_);
+  }
+  private closeRemote_():void {
+    const controller=this.remoteDialog_;
+    if(!controller)return;
+    this.releaseRemote_();
+    try{controller.close();}catch(_){}
+  }
+  private async remoteChoice_(choice:string):Promise<void>{
+    const decision=this.remoteDecision_,item=this.remoteDisplayed_;
+    this.closeRemote_();
+    try{
+      if(decision&&choice==='primary'){
+        if(!this.announcements_.upgrade.stillCurrent(decision,Date.now())){this.safeToast_('更新要求已变化，请重新检查');return;}
+        if(ProductBuildProfile.storeChannel){
+          if(!await marketUpgrade(this.context,decision.rule.storeCode,true))this.safeToast_('应用市场暂无合适的更新');
+        }else if(decision.manifest && decision.channel===this.getPrefManager_().appUpdateChannel){
+          this.showUpdateDialog(decision.manifest,true);
+        }
+      }else if(item){
+        if(choice==='primary'&&!await takeAction(this.context,this.getUIContext(),item)){this.safeToast_('消息已失效或目标暂不可用');return;}
+        await this.announcements_.act(item,choice);
+      }
+    }catch(_){this.safeToast_('操作暂未完成，请在消息中心重试');}
+  }
+
   private updatePresenterOwner: string = 'index-' + util.generateRandomUUID()
   private updateDialogCtrl_: CustomDialogController | null = null
 
@@ -792,7 +1046,7 @@ struct Index {
   }
 
   // 版本文件全量校验（SHA1）覆盖层：版本详情手动触发，跑 VersionFileVerifier.verifyAll。
-  @State private showVerifyOverlay: boolean = false
+  @State @Watch('syncDock_') private showVerifyOverlay: boolean = false
   @State private verifyRunning: boolean = false       // true=校验中（显示进度），false=已出结果
   @State private verifyTitle: string = ''             // 校验的版本 id
   @State private verifyText: string = ''              // 进度文案 / 结果摘要
@@ -923,13 +1177,17 @@ struct Index {
 
   private async shellOperation_(method: string, args: SkillFields): Promise<SkillFields> {
     if (method === 'getLauncherState' || method === 'retryLauncherInitialization') {
-      if (method === 'retryLauncherInitialization' && this.launcherStartupFailed_ && !this.showPrivacy) this.retryStartup_();
+      if (method === 'retryLauncherInitialization' && !this.showPrivacy) {
+        if (this.launcherStartupFailed_) this.retryStartup_();
+        else if (this.sessionRecoveryError_ !== null) this.consumeLastSession();
+      }
       const consent = this.launcherInitializationComplete_ ? this.getPrefManager_().readPrivacyConsent() : undefined;
       const state: SkillFields = { 'state': this.showPrivacy ? 'needsUser' : (this.launcherStartupFailed_ ? 'failed' :
         (this.startupFinished_ && this.launcherInitializationComplete_ ? 'ready' : 'initializing')),
         'privacyPending': this.showPrivacy, 'privacyRequired': DistributionPolicy.requiresPrivacyConsent(),
         'privacyDecision': !DistributionPolicy.requiresPrivacyConsent() ? 'notRequired' : (consent === undefined ? 'unknown' : (consent ? 'agreed' : 'pending')),
         'initialized': this.launcherInitializationComplete_,
+        'recoveryState': this.recoveringSessions_ ? 'recovering' : (this.sessionRecoveryError_ === null ? 'idle' : 'deferred'),
         'product': ProductBuildProfile.product };
       if (consent !== undefined) state['privacyAgreed'] = consent;
       return state;
@@ -1012,6 +1270,7 @@ struct Index {
     this.theme = resolveTheme(this.themeMode, this.systemIsDark, this.themeAccent);
     applyNativeTheme(this.theme);
     this.startupReduced_ = UiMotion.reduced();
+    this.shoreStill_ = this.startupReduced_;
     this.onHomeTabVisibilityChanged_();
   }
 
@@ -1028,8 +1287,13 @@ struct Index {
         this.showPrivacy = true;
         return;
       }
+      this.announcements_.beforeStorage(this.context);
       await GameStorage.prepareStartupLocation(this.context, pref, (): boolean => this.startupAlive_,
         (location: StorageLocation): void => { this.storageLocation = location; });
+      if (!this.startupAlive_) return;
+      // 未完的改名先于首轮实例扫描恢复。无法判断时保留现场，不让无关实例丧失启动能力。
+      try { await pref.recoverInstanceRename(this.mcRoot()); }
+      catch (error) { AppLogger.warn(TAG, '实例改名仍待确认', error, LOG_DOMAIN_LAUNCH); this.safeToast_('存在尚未确认的实例改名，请检查原存储位置'); }
       if (!this.startupAlive_) return;
       this.launcherInitialized_ = true;
       this.initializeLauncher_();
@@ -1182,10 +1446,12 @@ struct Index {
     }).catch((e: Error) => {
       AppLogger.warn(TAG, 'AccountManager.init failed', e, LOG_DOMAIN_ACCOUNT)
       this.refreshCurrentAccount()
+    }).then((): void => {
+      if (this.startupAlive_) this.startupAccountReady_ = true
     })
 
     // 进程恢复owner已经拥有原件、终态提交和历史投影；页面仅消费持久待展示结果。
-    // 离页不取消owner，不确认尚未应用的结果。首次首页仍等待本地初始化及这轮展示确认。
+    // 离页不取消owner，不确认尚未应用的结果。首页只等待自身初始化，历史恢复独立完成。
     this.consumeLastSession()
     this.launcherStartupJobs_ = [historyReady, messagesReady, accountReady, versionsReady, runtimeReady]
     this.completeLauncherStartup_()
@@ -1198,7 +1464,7 @@ struct Index {
     this.sessionRecoveryError_ = null
     const revision: number = this.desktopSessionRevision
     const epoch: number = this.recoveryPresentationEpoch_
-    this.sessionRecoveryTask_ = this.consumeRecoveredSessions_(epoch).then((): void => {
+    this.consumeRecoveredSessions_(epoch).then((): void => {
       if (revision !== this.desktopSessionRevision || epoch !== this.recoveryPresentationEpoch_) this.lastSessionShown = false
     }).catch((error: Error) => {
       this.lastSessionShown = false
@@ -1219,7 +1485,7 @@ struct Index {
   /** 仅消费进程owner已经耐久提交并投影历史的结果；页面不再裁决/封账或扫描原件。 */
   private async consumeRecoveredSessions_(epoch: number): Promise<void> {
     await SessionRecoveryRuntime.wake(this.context, [], false)
-    // 启动仅等待 owner 的耐久恢复/历史投影。展示义务留到首页真实揭示后消费，
+    // 恢复独立于首页就绪。展示义务留到首页真实揭示后消费，
     // 不在动画下方打开系统 Sheet，也不等待退场而形成 ready/展示相互等待。
     if (!this.startupFinished_ || this.showPrivacy || this.showMcErrorSheet) {
       this.recoveryPresentationDeferred_ = true;
@@ -1242,6 +1508,9 @@ struct Index {
   /** 同结果版本只应用一次原错误Sheet和列表刷新，不拥有用户当前Tab的选择权。 */
   private async consumeRecoveredSession_(result: SessionRecoveryResult, epoch: number): Promise<void> {
     const session = result.session; const outcome = result.outcome
+    if(outcome.state===LedgerState.SUCCESS){
+      try{this.announcements_.finish(this.context,session.startedAt);}catch(_){ /* 消息计数不影响账本确认。 */ }
+    }
     this.refreshRecentActivities_()
     // 旧会话恢复不拥有当前Tab的选择权；用户已切到设置/下载时保持其实际导航，
     // 历史结果和原错误Sheet仍展示、确认，不重启父进程或复用已退出的JVM。
@@ -1252,35 +1521,20 @@ struct Index {
     await writeSessionRecoveryReceiptAsync(this.context.filesDir, session.startedAt, outcome)
   }
 
-  /**
-   * 首次首页等待本地初始化及本页实际消费的必要恢复/展示任务。ended历史迁移单独后台排队，
-   * 浏览ready不代表游戏已准入；所有真实新游戏派发仍await owner.trackLaunch的来源保护和发布互斥。
-   * 耗时准备已由进程owner
-   * 和异步文件边界承接，本页只在它们完成后发布可见事实；事件循环让步用于观察
-   * 追加批次，不能当成耗时工作已移出UI线程的证据。失败保留原批次，销毁代次失效。
-   */
+  /** 首页只等待本地初始化和真实布局，诊断恢复由进程所有者后台推进。 */
   private async completeLauncherStartup_(): Promise<void> {
     const attempt: number = ++this.launcherStartupAttempt_
     this.launcherStartupFailed_ = false
     try {
       await Promise.all(this.launcherStartupJobs_)
-      while (true) {
-        const recovery: Promise<void> = this.sessionRecoveryTask_
-        await recovery
-        // 最后一段文件/历史回调收尾后让渲染队列获得一轮机会，再检查是否有新批次。
-        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 0) })
-        if (attempt !== this.launcherStartupAttempt_) return
-        if (recovery !== this.sessionRecoveryTask_) continue
-        if (this.sessionRecoveryError_ !== null) throw this.sessionRecoveryError_
-        break
-      }
+      if (attempt !== this.launcherStartupAttempt_) return
       this.launcherStartupReady_ = true
       this.onHomeTabVisibilityChanged_()
-      AppLogger.info(TAG, 'Launcher startup ready; local initialization and critical recovery completed; history migration runs separately', LOG_DOMAIN_LAUNCH)
+      AppLogger.info(TAG, 'Launcher startup ready; local initialization completed', LOG_DOMAIN_LAUNCH)
     } catch (error) {
       if (attempt !== this.launcherStartupAttempt_) return
       this.launcherStartupFailed_ = true
-      AppLogger.warn(TAG, 'Launcher preparation incomplete; original recovery batch retained', error, LOG_DOMAIN_LAUNCH)
+      AppLogger.warn(TAG, 'Launcher local initialization failed', error, LOG_DOMAIN_LAUNCH)
     }
   }
 
@@ -1368,26 +1622,25 @@ struct Index {
     this.tryConsumeLayoutImport()
   }
 
-  /** 若有待处理的布局导入 uri：清空并跳转到布局方案页执行导入（分析→检测→导入）。 */
+  /** 路由成功后才交出 URI。同一请求只派发一次，失败保留供回页或再次打开重试。 */
   private tryConsumeLayoutImport(): void {
-    if (!this.startupFinished_ || !this.startupRouteVisible_) return;
     const uri = this.pendingLayoutImportUri
-    if (!uri || uri.length === 0) return
-    // 管理态保留待导入原文，开启调试后才允许进入纯操控配置。
-    if (!GameRunAdmission.isAllowed()) return
-    // API22+ desktop 不提供触控虚拟布局。module profile 仍是多产品共享时，必须在这里
-    // fail closed，避免系统 FileOpen 深链绕过 Settings 的产品入口门。
-    if (!ProductInputProfile.supportsTouchLayouts()) return
-    setTimeout(() => {
-      if (!GameRunAdmission.isAllowed()) return
-      this.pendingLayoutImportUri = ''
+    if (!uri || this.layoutImportOpening_ || !this.startupFinished_ || !this.startupRouteVisible_ ||
+      !GameRunAdmission.isAllowed() || !ProductInputProfile.supportsTouchLayouts()) return
+    this.layoutImportOpening_ = true
+    setTimeout(async (): Promise<void> => {
       try {
-        this.getUIContext().getRouter().pushUrl({
-          url: 'pages/LayoutListPage',
-          params: { importUri: uri }
-        })
-      } catch (e) {
-        AppLogger.warn(TAG, 'route to layout import failed', e, LOG_DOMAIN_UI)
+        if (!this.startupAlive_ || !this.startupRouteVisible_ || this.pendingLayoutImportUri !== uri ||
+          !GameRunAdmission.isAllowed() || !ProductInputProfile.supportsTouchLayouts()) return
+        await this.getUIContext().getRouter().pushUrl({ url: 'pages/LayoutListPage', params: { importUri: uri } })
+        if (this.pendingLayoutImportUri === uri) this.pendingLayoutImportUri = ''
+      } catch (_) {
+        if (this.startupAlive_ && this.pendingLayoutImportUri === uri) {
+          this.safeToast_('未能打开布局导入，请返回首页或重新打开文件后重试')
+        }
+      } finally {
+        this.layoutImportOpening_ = false
+        if (this.startupAlive_ && this.pendingLayoutImportUri && this.pendingLayoutImportUri !== uri) this.tryConsumeLayoutImport()
       }
     }, 0)
   }
@@ -1400,17 +1653,22 @@ struct Index {
       this.accountTypeLabel = '点击登录以验证游戏资格'
       this.accountUuid = ''
       this.accountSkinUrl = ''
+      this.accountSlim_ = false
       return
     }
     this.accountUsername = acc.getDisplayName()
     this.accountTypeLabel = acc instanceof MicrosoftAccount && acc.requiresSignIn() ? '需重新授权' : '微软账户'
     this.accountUuid = acc.uuid
     this.accountSkinUrl = acc.getSkinUrl() ?? ''
+    this.accountSlim_ = acc.getSkinVariant() === 'SLIM'
   }
 
   aboutToDisappear() {
+    this.dockBehavior_?.dispose()
+    this.dockBehavior_ = undefined
     this.unbindSettingsSkill_();
     LauncherSkillBus.detach(this);
+    this.remoteStop_();
     this.startupAlive_ = false;
     LauncherSkillBus.unbind('library', this);
     LauncherSkillBus.unbindOpener('taskPanel',this);
@@ -1467,10 +1725,10 @@ struct Index {
 
   private applyTheme() {
     this.theme = resolveTheme(this.themeMode, this.systemIsDark, this.themeAccent)
+    // 自动只投影当前有效主题，不写入晴日或月夜。手选时段跨明暗切换保持不变。
+    if (this.shoreAutomatic_) this.shoreLight_ = this.theme.isDark ? 3 : 0
     applyNativeTheme(this.theme)
-    // 让 App 全局 colorMode 跟随【App 内选的主题】（而非死跟系统）。这样 HdsTabs 悬浮 dock 的
-    // 底部沉浸渐变(gradientMask)用 App 主题色渲染、与内容融为一体——主题不一致时不再显出对比色带，
-    // 同时保留 dock 的沉浸光感（不像删 gradientMask 那样把沉浸效果一起去掉）。
+    // 让原生栏与应用内主题一致。下载、设置使用系统默认渐变，首页仅将渐变颜色设为透明。
     try {
       let cm = this.themeMode === ThemeMode.DARK ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
         : this.themeMode === ThemeMode.LIGHT ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
@@ -1589,6 +1847,7 @@ struct Index {
     this.canRunGame_ = GameRunAdmission.isAllowed()
     if (!this.canRunGame_) this.showPreLaunchSheet = false
     let snap = this.getPrefManager_().loadAll()
+    if (!this.shoreSaving_) this.readShore_()
     if (this.themePreview_ === undefined && !this.themeSaving_) {
       this.confirmedThemeSelection = this.getPrefManager_().themeSelection;
       this.themeMode = this.confirmedThemeSelection.mode;
@@ -1718,6 +1977,7 @@ struct Index {
     }
     try {
       this.getUIContext().getPromptAction().showDialog({
+        onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
         title: '切换游戏数据位置',
         message: '当前位置已有游戏数据（版本/存档/模组）。\n\n'
           + '· 迁移数据：复制全部数据到新位置（版本多时可能较大、耗时；旧数据仍保留）。\n'
@@ -1790,8 +2050,10 @@ struct Index {
     }
   }
 
-  /** 只消费当前设置二级分区的系统返回，不改变首页或其他路由的退出语义。 */
+  /** 先退出首页临时视图，其余返回仍交给设置二级分区或原路由。 */
   onBackPress(): boolean {
+    if (this.currentTab === 0 && this.shoreWatch_) { this.shoreWatch_ = false; return true }
+    if (this.currentTab === 0 && this.shoreOverview_) { this.shoreOverview_ = false; return true }
     if (this.currentTab !== 2 || this.settingsSectionBack_ === undefined) return false
     try { return this.settingsSectionBack_() }
     catch (error) { AppLogger.warn(TAG, '设置分区返回暂不可用', error, LOG_DOMAIN_UI); return false }
@@ -1814,6 +2076,62 @@ struct Index {
       return false;
     } finally {
       this.immersiveLightSaving = false
+    }
+  }
+
+  /** 初始化与跨窗口刷新走相同的已确认值，避免壁纸首帧使用上一个时段。 */
+  private readShore_(): void {
+    const manager = this.getPrefManager_()
+    this.shoreBoat_ = manager.homeSceneBoat
+    this.shoreAutomatic_ = manager.homeSceneAutomatic
+    this.shoreLight_ = this.shoreAutomatic_ ? (this.theme.isDark ? 3 : 0) : manager.homeSceneLight
+    this.shorePlain_ = manager.homeScenePlain
+    if (this.shorePlain_) {
+      this.shoreWatch_ = false
+      this.shoreUnavailable_ = false
+      this.startupSceneReady_ = false
+    }
+  }
+
+  /** 页面菜单和具名操作共用同一个写入者。只提交被选择的字段，确认落盘后给壁纸发送一次快照。 */
+  private async configureShore_(choice: string): Promise<Record<string, Object>> {
+    const lightKeys = ['day', 'sunset', 'mist', 'night']
+    const index = lightKeys.indexOf(choice)
+    if (!['read', 'meadow', 'boat', 'none', 'auto'].includes(choice) && index < 0) {
+      return { 'state': 'failed', 'reason': 'invalidSceneChoice' }
+    }
+    if (this.shoreSaving_) return { 'state': 'busy', 'reason': 'sceneSaving' }
+    const manager = this.getPrefManager_()
+    if (choice !== 'read') {
+      this.shoreSaving_ = true
+      try {
+        const patch: Record<string, string | number | boolean> = {}
+        if (index >= 0) {
+          // 当前恰好是白天也要记录手选晴日，否则下次进入深色主题会错误变成月夜。
+          patch['homeSceneLight'] = index
+          patch['homeSceneFollow'] = false
+        } else if (choice === 'auto') {
+          patch['homeSceneFollow'] = true
+        } else {
+          patch['homeScenePlain'] = choice === 'none'
+          if (choice !== 'none') patch['homeSceneBoat'] = choice === 'boat'
+        }
+        if (!await this.saveLauncherChange_(patch, (): void => { this.readShore_() },
+          (): boolean => this.startupAlive_)) return { 'state': 'failed', 'reason': 'sceneNotSaved' }
+      } finally {
+        this.shoreSaving_ = false
+      }
+    }
+    try {
+      const boat = manager.strictLauncherField('homeSceneBoat') as boolean
+      const plain = manager.strictLauncherField('homeScenePlain') as boolean
+      const automatic = manager.strictHomeSceneAutomatic()
+      const saved = manager.strictLauncherField('homeSceneLight') as number
+      const light = automatic ? (this.theme.isDark ? 3 : 0) : saved
+      return { 'state': 'ready', 'theme': plain ? 'none' : (boat ? 'boat' : 'meadow'),
+        'light': lightKeys[light], 'automatic': automatic }
+    } catch (_) {
+      return { 'state': 'failed', 'reason': 'sceneUnconfirmed' }
     }
   }
 
@@ -1890,10 +2208,10 @@ struct Index {
   private versionActionBlock_(confirmingDelete: boolean = false, controllingTask: boolean = false): string {
     if (!this.startupAlive_ || !this.startupRouteVisible_ || this.showPrivacy || this.showMcErrorSheet
       || this.showPreLaunchSheet || (this.showDeleteConfirm && !confirmingDelete) || this.showVerifyOverlay || this.showVersionConfig
-      || this.showVersionManager || this.showAccountListSheet || this.showNetDiagSheet
+      || this.showVersionManager || this.showAccountListSheet || this.showMessages_ || this.showNetDiagSheet
       || this.showLogDialog || this.updateDialogCtrl_ !== null || AppStorage.get<boolean>('appInForeground') === false
       || AppStorage.get<boolean>('amclHostPageVisible') === false) return 'LAUNCHER_NOT_INTERACTIVE';
-    if (!this.startupFinished_ || !this.launcherInitializationComplete_ || this.recoveringSessions_) return 'LAUNCHER_INITIALIZING';
+    if (!this.startupFinished_ || !this.launcherInitializationComplete_) return 'LAUNCHER_INITIALIZING';
     if (this.versionScanPending_) return 'VERSION_SCAN_PENDING';
     if (this.showTasksSheet && !controllingTask) return 'DOWNLOAD_TASKS_OPEN';
     return AppStorage.get<boolean>('amclHostPageVisible') === true && AppStorage.get<boolean>('appInForeground') === true
@@ -1937,6 +2255,7 @@ struct Index {
   private bindLibrarySkill_(): void {
     const ui: LibraryUi={
       current: (): boolean => this.startupAlive_ && !this.showPrivacy && AppStorage.get<boolean>('appInForeground') === true,
+      configureScene: (choice: string): Promise<Record<string, Object>> => this.configureShore_(choice),
       homeSummary: (): Record<string,Object> => ({ 'state':'ready',
         'selected':this.availableVersions.includes(this.mcVersion) ? this.mcVersion : '', 'accountType':this.accountTypeLabel,
         'jdk':this.effectiveJdkVersion,'memoryMiB':this.mcXmx,'jdkReady':this.jdkReady,
@@ -1981,7 +2300,9 @@ struct Index {
       },
       cleanOrphans:(names:string[],all:boolean,method:string):Promise<Record<string,Object>>=>this.cleanOrphans_(names,all,method),
       confirm:async(message:string):Promise<boolean>=>{
-        const decision=await this.getUIContext().getPromptAction().showDialog({title:message,buttons:[
+        const decision=await this.getUIContext().getPromptAction().showDialog({
+          onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
+          title:message,buttons:[
           {text:'取消',color:this.theme.textSecondary as string},{text:'确认',color:this.theme.errorText as string}]}).catch(():undefined=>undefined)
         return decision?.index===1
       }
@@ -1999,14 +2320,14 @@ struct Index {
       return true
     })
     LauncherSkillBus.bindOpener('taskPanel',this,(method:string,_args:Record<string,Object>):boolean=>{
-      if (method!=='listDownloadQueue' || this.versionActionBlock_() || !ui.current()) return false
+      if ((method!=='listDownloadQueue' && method!=='listModpackRecovery') || this.versionActionBlock_() || !ui.current()) return false
       this.showTasksSheet=true;return true
     })
     for (const domain of ['worlds','instanceFiles','gameExport','browse','installedResources']) {
       LauncherSkillBus.bindOpener(domain,this,(method:string,args:Record<string,Object>):boolean=>{
         if (this.versionActionBlock_() || !ui.current()) return false
         if (domain==='browse') {
-          const local=method==='chooseLocalModpack' || method==='listModpackRecovery';
+          const local=method==='chooseLocalModpack';
           const kind=local?'modpack':args['kind']
           if ((!local && method!=='searchResources' && method!=='listResourceTargets') || typeof kind!=='string' || !['mod','resourcepack','shader','modpack'].includes(kind)) return false
           this.jumpToDownloadSub(this.resourceKindToDlSubTab(kind as ResourceKind))
@@ -2063,7 +2384,8 @@ struct Index {
     else if (page==='settings') { this.tabController.changeIndex(2); this.currentTab=2 }
     else if (page==='tasks') this.showTasksSheet=true
     else if (page==='network') this.showNetDiagSheet=true
-    else if (page==='history' || page==='messages') await this.getUIContext().getRouter().pushUrl({url:page==='history'?'pages/DownloadHistoryPage':'pages/MessageCenterPage'})
+    else if (page==='history') await this.getUIContext().getRouter().pushUrl({url:'pages/DownloadHistoryPage'})
+    else if (page==='messages') this.showMessages_=true
     else return false
     return true
   }
@@ -2080,7 +2402,9 @@ struct Index {
           targets.some(target=>view.id==='mc:'+target || view.id==='repair:'+target || view.title===target)),
       confirm:async(message:string):Promise<boolean>=>{
         if (method) LauncherSkillBus.awaitingUser(method);
-        const choice=await this.getUIContext().getPromptAction().showDialog({title:'清理残留实例',message:message,buttons:[
+        const choice=await this.getUIContext().getPromptAction().showDialog({
+          onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
+          title:'清理残留实例',message:message,buttons:[
           {text:'取消',color:this.theme.textSecondary as string},{text:'清理',color:this.theme.errorText as string}]}).catch(():undefined=>undefined)
         return choice?.index===1
       }
@@ -2348,6 +2672,7 @@ struct Index {
           {text:choices[0],color:this.theme.actionText as string}]
         for (let i=1; i<choices.length; i++) buttons.push({text:choices[i],color:this.theme.actionText as string})
         const menu = this.getUIContext().getPromptAction().showActionMenu({
+          onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
           title:action === 'choose' ? '选择可导出的版本' : '版本文件需要补全',buttons:buttons})
         awaitUser()
         let index: number
@@ -2480,11 +2805,11 @@ struct Index {
     if (!this.availableVersions.includes(version) || this.managementAccess_().gameBusy()) return undefined
     const original = captureFileEntry(root, root + '/versions', 'versions', version)
     if (!original) return undefined
-    return (from: string, to: string): boolean => from === version && this.renameManagedVersion_(root, from, to, original)
+    return async (from: string, to: string): Promise<boolean> => from === version && await this.renameManagedVersion_(root, from, to, original)
   }
 
   /** 人与机器都在源和目标安装租约内复核原件，成功后维持相同的选中项和账本更新。 */
-  private renameManagedVersion_(root: string, oldVer: string, newVer: string, original: FileEntryCheck): boolean {
+  private async renameManagedVersion_(root: string, oldVer: string, newVer: string, original: FileEntryCheck): Promise<boolean> {
     const directory=root+'/versions'
     if (!this.startupAlive_ || !this.startupRouteVisible_ || AppStorage.get<boolean>('appInForeground') !== true ||
       this.mcRoot()!==root || this.managementAccess_().gameBusy() || !this.availableVersions.includes(oldVer) ||
@@ -2498,8 +2823,12 @@ struct Index {
       releaseTarget=claimVersionInstall(root,newVer,owner)
       if (this.managementAccess_().gameBusy() || !original(root,directory,'versions',oldVer) ||
         fs.accessSync(directory+'/'+newVer)) return false
-      const res=renameVersion(root,oldVer,newVer)
-      if (!res.ok) error=res.error
+      // 双租约直到目录和偏好全部确认后才释放。等待偏好队列期间再核实原件及用户当前选择。
+      const selected = this.mcVersion === oldVer
+      await this.getPrefManager_().renameInstance(root, oldVer, newVer, selected, (): boolean =>
+        this.startupAlive_ && this.startupRouteVisible_ && AppStorage.get<boolean>('appInForeground') === true &&
+        this.mcRoot() === root && (this.mcVersion === oldVer) === selected && !this.managementAccess_().gameBusy() &&
+        original(root,directory,'versions',oldVer) && !fs.accessSync(directory+'/'+newVer))
     } catch (cause) { error=(cause as Error).message || '版本正在使用，无法重命名' }
     finally { releaseTarget?.(); releaseSource?.() }
     if (error) {
@@ -2510,10 +2839,8 @@ struct Index {
     }
     // 若重命名的是当前选中版本，先把 mcVersion 指向新名再重扫——
     // 否则 scanVersions 发现"旧名已不在列表"会把当前版本回退到列表首项。
-    if (this.mcVersion === oldVer) {
-      this.mcVersion = newVer
-      this.savePreferences()
-    }
+    if (!this.startupAlive_ || this.mcRoot() !== root) return true
+    if (this.mcVersion === oldVer) this.mcVersion = newVer
     this.scanVersions()
     this.scanInstalledModsCount()
     this.getUIContext().getPromptAction().showToast({ message: '已重命名为「' + newVer + '」', duration: 1800 })
@@ -2600,7 +2927,7 @@ struct Index {
   private deleteTarget_: FileEntryCheck | undefined = undefined
   private deletingVersion_: boolean = false
   @State pendingDeleteVersion: string = ''
-  @State showDeleteConfirm: boolean = false
+  @State @Watch('syncDock_') showDeleteConfirm: boolean = false
 
   private confirmDeleteVersion(version: string): number {
     if (this.orphanVersionDirs.includes(version)) {
@@ -2683,7 +3010,7 @@ struct Index {
   /** 可选观察只绑定这次首页校验；同一校验结束后迟到的结果不能认领下一次派发。 */
   private launchObservation_: LaunchAttemptObserver | undefined = undefined
   private launchScope_: string = ''
-  private launchDispatching_: boolean = false
+  @State @Watch('syncDock_') private launchDispatching_: boolean = false
 
   private launchScopeKey_(): string {
     return JSON.stringify([this.mcRoot(), this.mcVersion, getAccountManager().getSelectedId(),
@@ -2728,6 +3055,14 @@ struct Index {
       this.returnExistingGame_(observer)
       return
     }
+    // 只拒绝新游戏，已运行会话由前面的原回流路径处理。
+    if(MessageLifecycle.limit(this.context)){
+      observer?.stop('blocked','app-update-required');
+      const decision=this.announcements_.upgrade.active(Date.now());
+      if(decision)this.openUpgradeRequirement_(decision,true);
+      else{this.safeToast_('需要更新 AMCL 后再启动，请在消息与提醒中检查');this.announcements_.refresh(true).catch(()=>{});}
+      return;
+    }
     // 面向所有入口给出可操作的早期提示；真正的联网校验在游戏准备流程执行。
     if (!getAccountManager().getAvailableSelection()) {
       observer?.stop('needsUser', 'launch-admission')
@@ -2737,6 +3072,9 @@ struct Index {
     try { this.pendingRunAdmission_ = GameRunAdmission.capture(this.context) }
     catch (error) { observer?.stop('needsUser','launch-admission'); this.safeToast_((error as Error).message); return }
     // 标记本次会话已启动游戏：之后自动检查更新只刷红点、不再弹提示框（不打扰）。
+    this.remoteStop_();
+    this.announcements_.setPaused(true);
+    MessageLifecycle.internalReturn();
     this.gameLaunchedThisSession = true
     let mcDir = this.mcRoot()
     // JDK 路由（按当前 MC 版本纪元）。注意：不再在此直接拦"JDK 未安装"并跳转——
@@ -2808,15 +3146,10 @@ struct Index {
     })
   }
 
-  /**
-   * 一多：构造按「设备形态 + 响应式断点」自适应的 bindSheet 选项。
-   * - 手机形态（含横屏）/ 窄窗口 → 底部抽屉（BOTTOM）+ 拖拽条 + 不限宽（沿用原貌）。
-   * - 平板 / PC 且窗口 ≥ 600vp → 居中悬浮卡片（CENTER）+ 限宽 + 系统关闭按钮。
-   * 各 sheet 仅 backgroundColor 不同，其余决策统一走 commons/SheetSizes 的一多 helper。
-   */
+  /** 手机横屏只改变可见外框与宿主尺寸，原有锚点和专属返回拦截不随方向重建。 */
   private adaptiveSheetOptions(bgColor: ResourceColor): SheetOptions {
     const center: boolean = centerSheetForLayout(this.deviceForm, this.appBreakpoint)
-    return {
+    return fitPhoneSheet({
       height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
       width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
       dragBar: !center,
@@ -2824,7 +3157,8 @@ struct Index {
       backgroundColor: bgColor,
       blurStyle: BlurStyle.NONE,
       preferType: center ? SheetType.CENTER : SheetType.BOTTOM,
-    }
+    }, phoneSheetCard(this.deviceForm, this.sheetWindowWidth_, this.sheetWindowHeight_,
+      this.topSafeHeight, this.bottomSafeHeight, this.phoneSheetHeightPercent_))
   }
 
   /**
@@ -2861,7 +3195,8 @@ struct Index {
     const admission: string = this.pendingRunAdmission_
     try { GameRunAdmission.assertToken(this.context, admission) }
     catch (error) { observer?.stop('blocked','launch-admission'); this.launchObservation_=undefined; this.showPreLaunchSheet = false; this.safeToast_((error as Error).message); return }
-    // 1) 先收起 Sheet（触发 bindSheet 的收回动画）
+    // 先通知壁纸交回渲染资源，再收起预检。即使派发到另一个前台窗口也不保留场景线程。
+    this.shoreInput_.stopForGame()
     this.launchDispatching_ = true
     observer?.stop('dispatching','')
     this.showPreLaunchSheet = false
@@ -2887,11 +3222,25 @@ struct Index {
     }
   }
 
+  /** 派发前立即发布本局内存边界。诊断持久化的失败和等待都不能占用玩家的启动操作。 */
+  private observeGameDispatch_(id: number, token: string): void {
+    // 图形恢复等路径可跳过预检，交接处再次幂等停止。生命周期回调核对游戏锁后才允许重开。
+    this.shoreInput_.stopForGame()
+    try {
+      SessionRecoveryRuntime.coordinator(this.context).trackLaunch(id, token).catch((error: Error): void => {
+        try { AppLogger.warn(TAG, 'Game launch diagnostics deferred', error, LOG_DOMAIN_LAUNCH, id); } catch (_) {}
+      });
+    } catch (error) {
+      try { AppLogger.warn(TAG, 'Game launch diagnostics unavailable', error, LOG_DOMAIN_LAUNCH, id); } catch (_) {}
+    }
+  }
+
   /** 真正拉起游戏（新窗口 startAbility 或内嵌 pushUrl McGamePage）。 */
-  private desktopPreparing: boolean = false
+  @State @Watch('syncDock_') private desktopPreparing: boolean = false
   private pendingDesktopSnapshot: string = ''
   private async performLaunch(recovery: GraphicsRecoveryDispatch | undefined = undefined,
     admission: string = this.pendingRunAdmission_, observer?: LaunchAttemptObserver): Promise<void> {
+    if (recovery !== undefined) this.assertGraphicsRetry_(recovery)
     if (observer!==undefined && !this.launchStillCurrent_(observer)) { observer.stop('blocked','launch-context-changed'); return }
     if (this.desktopPreparing || DesktopLaunchSnapshot.pending(this.context, this.pendingDesktopSnapshot)) { observer?.stop('blocked','launch-busy'); return }
     if (getGameSessionHost().isRunning()) {
@@ -2922,6 +3271,7 @@ struct Index {
         this.safeToast_('布局存在同时修改，已保留双方方案，可在布局管理中查看')
       }
     }
+    if (recovery !== undefined) this.assertGraphicsRetry_(recovery)
     let mcDir = this.mcRoot()
     let gameDir = this.preLaunchGameDir
     let jdkVer = this.preLaunchJdkVersion
@@ -2962,8 +3312,7 @@ struct Index {
       };
       // 独立游戏派发失败继续向用户报告，不在启动器进程静默回退创建JVM。
       this.desktopPreparing = true
-      let registrationAttempted: boolean = false
-      let intentTracked: boolean = false
+      let dispatchedSnapshot: string = ''
       try {
         const state: number = testNapi.desktopGameProcessState(this.context.filesDir, 0)
         if (state < 0) throw new Error('无法核验游戏进程状态')
@@ -2971,15 +3320,20 @@ struct Index {
         if (state === 0) {
           // 聚焦仍在运行的GameAbility不能清掉其待消费回执；只有确实新建一局才替换身份。
           if (recovery === undefined) this.pendingGraphicsRecoveryId_ = ''
+          // 核验账号和持久化快照期间也可能换人或换设置，不得把变化后的身份贴回原启动票据。
+          const stamp = this.graphicsLaunchStamp_(gameDir, jdkVer, xmx)
           const snapshot: DesktopLaunchSnapshotRef = await DesktopLaunchSnapshot.prepare(this.context,
             wantParams['parentPid'] as number, wantParams['mcVersion'] as string, launchActivityId)
           this.pendingDesktopSnapshot = snapshot.id
+          if (recovery !== undefined) this.assertGraphicsRetry_(recovery)
+          const stableStamp = stamp && stamp === this.graphicsLaunchStamp_(gameDir, jdkVer, xmx) ? stamp : ''
+
           const recoveryTicket: GraphicsRecoveryTicket = { id: snapshot.id,
             parentPid: wantParams['parentPid'] as number, activityId: launchActivityId,
             rootActivityId: recovery === undefined ? launchActivityId : recovery.rootActivityId,
             attempt: recovery === undefined ? 0 : recovery.attempt, createdAt: Date.now(),
             version: this.mcVersion, mcDir: mcDir, gameDir: gameDir, jdk: jdkVer, xmx: xmx,
-            preferenceStamp: this.graphicsPreferenceStamp_(), retryProfile: recovery === undefined ? '' : recovery.profile,
+            preferenceStamp: stableStamp, retryProfile: recovery === undefined ? '' : recovery.profile,
             diagnosticInjected: recovery !== undefined && recovery.diagnosticInjected === true }
           try {
             GraphicsRecoveryStore.create(this.context.filesDir, recoveryTicket)
@@ -2999,14 +3353,14 @@ struct Index {
           wantParams['accountSnapshot'] = snapshot.account
           // 只有原观察者可以为这一次已准备的私有快照附加只读关联标识。
           observer?.bindPrivateParams(wantParams)
-          // 快照和可选恢复票据准备完毕才建立父退出义务；准备失败从未派发child，不留缺基线待办。
-          // 义务仍必须在实际dispatch前耐久完成，游戏极早退出也能按本局ID找到journal。
-          registrationAttempted = true
-          await SessionRecoveryRuntime.coordinator(this.context).trackLaunch(launchActivityId, launchIntentToken)
-          intentTracked = true
         }
         if (observer!==undefined && !this.launchStillCurrent_(observer)) throw new Error('启动上下文已改变')
         GameRunAdmission.assertToken(this.context, admission)
+        if (state === 0) {
+          if (recovery !== undefined) this.assertGraphicsRetry_(recovery)
+          dispatchedSnapshot = this.pendingDesktopSnapshot
+          this.observeGameDispatch_(launchActivityId, launchIntentToken)
+        }
         if (state === 0 && !ProductInputProfile.selection().desktopWindow) {
           // 平板新建独立游戏登记终局回调，注册后立即结束派发；不能 await 到整局游戏结束。
           // 既有游戏仅聚焦、电脑窗口仍保留原来的普通 startAbility 协议。
@@ -3015,13 +3369,16 @@ struct Index {
           await this.context.startAbility(want)
         }
       } catch (e) {
-        // 系统拒绝派发不证明child没有启动；只有owner确认尚无基线/生产者且空闲才撤回父意图。
-        // 不确定时保留快照，迟到child仍能消费自己的启动输入并建立RUNNING基线。
-        // 登记await失败可能已发布意图或队列字节，独立错误原文必须覆盖该耐久性未知窗口。
-        const withdrawn: boolean = registrationAttempted && await this.retainLaunchDispatchFailure_(launchActivityId,
-          launchIntentToken, intentTracked ? 'ability.dispatch' : 'ability.intent', e as Error)
-        if (!intentTracked || withdrawn) {
-          // 尚未走到dispatch的快照从未交付child，可以清理；这不代表登记义务已被消费。
+        // 已交给系统的快照只能按原身份撤回，迟到回调不能销毁下一次启动的快照。
+        if (dispatchedSnapshot.length > 0) {
+          // 系统已回报本次派发错误。保留物理快照给可能的迟到子进程，但它不能占住下一次点击。
+          if (this.pendingDesktopSnapshot === dispatchedSnapshot) this.pendingDesktopSnapshot = ''
+          this.retainLaunchDispatchFailure_(launchActivityId, launchIntentToken, 'ability.dispatch', e as Error)
+            .then((withdrawn: boolean): void => {
+              if (withdrawn) DesktopLaunchSnapshot.discard(this.context, dispatchedSnapshot)
+              if (withdrawn && this.pendingDesktopSnapshot === dispatchedSnapshot) this.pendingDesktopSnapshot = ''
+            })
+        } else if (this.pendingDesktopSnapshot.length > 0) {
           DesktopLaunchSnapshot.discard(this.context, this.pendingDesktopSnapshot)
           this.pendingDesktopSnapshot = ''
         }
@@ -3031,12 +3388,8 @@ struct Index {
         this.desktopPreparing = false
       }
     } else {
-      let registrationAttempted: boolean = false
-      let intentTracked: boolean = false
+      let dispatched: boolean = false
       try {
-        registrationAttempted = true
-        await SessionRecoveryRuntime.coordinator(this.context).trackLaunch(launchActivityId, launchIntentToken)
-        intentTracked = true
         // 键必须写成引号字符串：读侧 McGamePage 用 params?.['filesDir'] 取值，而标识符键
         // 会被属性名混淆改名、字符串下标不会 —— 两者口径不一致时 release 下 6 个参数
         // 全变 undefined（debug 恒正常）。上面 startAbility 那支的 wantParams 同理，
@@ -3045,6 +3398,8 @@ struct Index {
         if (observer!==undefined && !this.launchStillCurrent_(observer)) throw new Error('启动上下文已改变')
         GameRunAdmission.assertToken(this.context, admission)
         GameRunAdmission.installTicket(this.context, admission)
+        this.observeGameDispatch_(launchActivityId, launchIntentToken)
+        dispatched = true
         await this.getUIContext().getRouter().pushUrl({
           url: 'pages/McGamePage',
           params: {
@@ -3058,8 +3413,7 @@ struct Index {
           }
         })
       } catch (e) {
-        if (registrationAttempted) await this.retainLaunchDispatchFailure_(launchActivityId, launchIntentToken,
-          intentTracked ? 'router.dispatch' : 'router.intent', e as Error)
+        if (dispatched) this.retainLaunchDispatchFailure_(launchActivityId, launchIntentToken, 'router.dispatch', e as Error)
         AppLogger.error(TAG, 'pushUrl McGamePage failed', e, LOG_DOMAIN_LAUNCH)
         throw e as Error
       }
@@ -3080,15 +3434,18 @@ struct Index {
       AppLogger.info(TAG, `AMCL_TABLET_ABILITY_RESULT activityId=${activityId}`
         + ` errorCode=${errorCode} abilityResultCode=${resultCode}`, LOG_DOMAIN_LAUNCH)
       // callback返回错误也可能迟于child开始。先保留原文并由owner核验撤回，不能先删启动快照。
-      const report: Promise<void> = errorCode === 0 ? Promise.resolve()
-        : this.retainLaunchDispatchFailure_(activityId, intentToken, 'ability.result', error).then((withdrawn: boolean): void => {
+      if (errorCode !== 0) {
+        // 结果回调只撤销原尝试在页面内的占位，不删除尚未证明可撤回的快照。
+        if (this.pendingDesktopSnapshot === snapshotId) this.pendingDesktopSnapshot = ''
+        AppStorage.setOrCreate<string>('desktopLaunchError', `游戏窗口返回错误（${errorCode}），请查看本局日志。`)
+        this.retainLaunchDispatchFailure_(activityId, intentToken, 'ability.result', error).then((withdrawn: boolean): void => {
           if (withdrawn) {
             DesktopLaunchSnapshot.discard(this.context, snapshotId)
             if (this.pendingDesktopSnapshot === snapshotId) this.pendingDesktopSnapshot = ''
           }
-          AppStorage.setOrCreate<string>('desktopLaunchError', `游戏窗口返回错误（${errorCode}），请查看本局日志。`)
         })
-      report.then((): void => {
+      }
+      Promise.resolve().then((): void => {
         try {
           if (testNapi.desktopGameProcessState(this.context.filesDir, 0) !== 0) {
             AppLogger.info(TAG, 'Tablet return deferred: game process is active or unconfirmed', LOG_DOMAIN_LAUNCH)
@@ -3264,33 +3621,24 @@ struct Index {
     })
   }
 
-  private repairVersionFiles(ver: string, inSheet: boolean = false):Record<string,Object> {
+  /** 页面、具名操作与启动预检使用同一个修复选择和入队入口，保留真实任务对象供观察。 */
+  private enqueueVersionRepair_(ver: string, mcDir: string): VersionRepairRequest {
+    const fg = LaunchCoordinator.installedForge(mcDir, ver)
+    const owner: UnifiedDownloadAdapter = fg !== null && LaunchCoordinator.needsForgeDeepRepair(mcDir, ver, fg)
+      ? new ForgeRepairTask(ver, fg.game, fg.loader, mcDir, this.context.filesDir)
+      : new RepairTask(ver, mcDir)
+    return { owner, completion: this.registry.enqueue(owner) }
+  }
+
+  private repairVersionFiles(ver: string):Record<string,Object> {
     if (!ver || ver.length === 0) return {'state':'failed','reason':'unknownVersion'}
-    let id=''
-    let owner:UnifiedDownloadAdapter|null=null
-    let mcDir = this.mcRoot()
-    let fg = LaunchCoordinator.parseForgeVersionId(ver)
-    if (fg !== null && LaunchCoordinator.needsForgeDeepRepair(mcDir, ver, fg)) {
-      let ftask = new ForgeRepairTask(ver, fg.game, fg.loader, mcDir, this.context.filesDir)
-      id=ftask.view.id
-      owner=ftask
-      this.registry.enqueue(ftask)
-        .catch((e: Error) => {
-          AppLogger.warn(TAG, 'enqueue forge repair rejected', e, LOG_DOMAIN_DOWNLOAD)
-          this.statusMsg = '修复启动失败: ' + e.message
-        })
-    } else {
-      let task = new RepairTask(ver, mcDir)
-      id=task.view.id
-      owner=task
-      this.registry.enqueue(task)
-        .catch((e: Error) => {
-          AppLogger.warn(TAG, 'enqueue repair rejected', e, LOG_DOMAIN_DOWNLOAD)
-          this.statusMsg = '修复启动失败: ' + e.message
-        })
-    }
-    // inSheet=true：留在启动前校验 Sheet 内镜像进度，不跳转下载页、不关弹层。
-    if (inSheet) return {'state':'accepted','taskId':id}
+    const request = this.enqueueVersionRepair_(ver, this.mcRoot())
+    const owner = request.owner
+    const id = owner.view.id
+    request.completion.catch((e: Error) => {
+      AppLogger.warn(TAG, 'enqueue repair rejected', e, LOG_DOMAIN_DOWNLOAD)
+      this.statusMsg = '修复启动失败: ' + e.message
+    })
     // 关掉相关弹层 + 切到下载 Tab 展示进度
     this.showVerifyOverlay = false
     this.showVersionManager = false
@@ -3347,6 +3695,8 @@ struct Index {
     }
 
     if ((m.updateChannel ?? 'stable') !== this.getPrefManager_().appUpdateChannel) return
+    const key=UpdateChecker.targetKey(m,ProductBuildProfile.product);
+    if(!manual&&key===this.shownUpdateKey_)return;
     const candidate = SideloadUpdatePromptPolicy.candidate(m, manual)
     if (candidate === null) return
     // 后续 builder 和回调只使用候选拥有的深复制 DTO，检查调用方不能反向修改提示身份。
@@ -3360,6 +3710,16 @@ struct Index {
       this.pendingAppUpdate_ = SideloadUpdatePromptPolicy.queue(this.pendingAppUpdate_, candidate); return;
     }
     try {
+      // 核对实际在架身份后才叠加策略，普通公告无法改变更新等级。
+      const active=this.announcements_.upgrade.active(Date.now());
+      const rule=active&&matchesTarget(active.rule,m,ProductBuildProfile.product)?active:null;
+      const required=rule?.required(Date.now())===true;
+      const english=this.announcements_.english();
+      const entries=UpdateChecker.displayEntries(m).slice();
+      if(rule&&!required){
+        const date=rule.rule.level==='deadline'?'\n截止时间 '+new Date(rule.rule.deadline).toLocaleString():'';
+        entries.unshift({type:'notice',text:bodyOf(rule.rule,english)+'\n'+rule.rule.consequence+date});
+      }
       // 展示面固定本次清单，后续重新检查不会替换已经展示的目标。
       const selfUpdateParams: SideloadUpdatePageParams | undefined = ProductBuildProfile.storeChannel
         ? undefined : { manifest: m, autoStart: true }
@@ -3369,15 +3729,22 @@ struct Index {
       // 同一弹窗进入连续更新后，遮罩/返回键不能越过内容层的取消与安装状态保护。
       let allowDismiss: () => boolean = (): boolean => true
       ctrl = new CustomDialogController({
+        onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
+        onDidAppear:():void=>{
+          this.shownUpdateKey_=key;this.shownUpdateRequired_=required||m.mandatory;
+          if(rule)this.announcements_.upgrade.acknowledge(rule);
+          this.announcements_.suppress();
+        },
         builder: UpdateDialog({
           theme: this.theme,
           newVersion: m.versionName.length > 0 ? m.versionName : m.tag,
           currentVersion: UpdateChecker.currentVersionName() || APP_VERSION,
-          title: UpdateChecker.isStableReturn(m) ? '返回正式版' : '',
+          title: rule?titleOf(rule.rule,english):(UpdateChecker.isStableReturn(m) ? '返回正式版' : ''),
           releaseDate: m.date,
           sizeLabel: m.sizeBytes > 0 ? formatBytes(m.sizeBytes) : '',
-          mandatory: m.mandatory,
-          entries: UpdateChecker.displayEntries(m),
+          mandatory: m.mandatory||required,
+          requiredNotice:{reason:rule?bodyOf(rule.rule,english):'',consequence:rule?.rule.consequence??'',exitLabel:required?'暂不启动游戏':'暂不使用'},
+          entries: entries,
           showChangelogEntry: true,
           actionLabel: UpdateChecker.isStableReturn(m) ? '返回此正式版' : '立即更新',
           selfUpdateParams: selfUpdateParams,
@@ -3404,7 +3771,7 @@ struct Index {
             this.openChangelogPage_()
           },
         }),
-        autoCancel: !m.mandatory,
+        autoCancel: !m.mandatory&&!required,
         onWillDismiss: (action: DismissDialogAction): void => { if (allowDismiss()) action.dismiss(); },
         cancel: (): void => {
           this.getPrefManager_().deferAppUpdate(ProductBuildProfile.product,m.updateChannel ?? 'stable',UpdateChecker.targetKey(m,ProductBuildProfile.product))
@@ -3416,6 +3783,7 @@ struct Index {
         alignment: DialogAlignment.Center,
       })
       this.updateDialogCtrl_ = ctrl
+      this.remoteBanner_=null;
       ctrl.open()
     } catch (e) {
       this.updateDialogCtrl_ = null; UpdatePromptPresenter.release(this.updatePresenterOwner)
@@ -3436,6 +3804,7 @@ struct Index {
     let allowDismiss: () => boolean = (): boolean => true
     try {
     this.updateDialogCtrl_ = new CustomDialogController({
+      onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
       builder: UpdateDialog({ theme: this.theme, title: '核实上次更新', actionLabel: '查看更新状态',
         newVersion: service.state()?.asset.versionName ?? '', currentVersion: APP_VERSION, showChangelogEntry: false,
         sourceLabel: '上次更新', emptyNotesLabel: '上次安装仍有待核实状态。查看更新状态可以安全核实执行权，不会重复安装。',
@@ -3490,7 +3859,13 @@ struct Index {
       const candidate = SideloadUpdatePromptPolicy.select(this.pendingAppUpdate_, this.gameLaunchedThisSession)
       this.pendingAppUpdate_ = null
       if (candidate !== null && (candidate.manifest.updateChannel ?? 'stable') === this.getPrefManager_().appUpdateChannel) {
-        this.showUpdateDialog(candidate.manifest, candidate.manual); return;
+        // 更新页或关于页可能在首页隐藏时完成了同通道的新查询；旧红点和旧弹窗必须一同失效。
+        const latest = this.getPrefManager_().appUpdateTarget(ProductBuildProfile.product, candidate.manifest.updateChannel ?? 'stable');
+        const key = UpdateChecker.targetKey(candidate.manifest, ProductBuildProfile.product);
+        if (!latest || latest === key) {
+          this.showUpdateDialog(candidate.manifest, candidate.manual);
+          return;
+        }
       }
     }
     if (this.pendingRuntimePrompt_) {
@@ -3571,7 +3946,9 @@ struct Index {
     const intents = RuntimeAppDependency.requirements(repository,majors);
     if (intents.length === 0 || !UpdatePromptPresenter.claim(this.updatePresenterOwner)) return false;
     try {
-      this.updateDialogCtrl_ = new CustomDialogController({builder:UpdateDialog({theme:this.theme,title:'先更新 AMCL',
+      this.updateDialogCtrl_ = new CustomDialogController({
+        onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
+        builder:UpdateDialog({theme:this.theme,title:'先更新 AMCL',
         actionLabel:'先更新 AMCL',newVersion:'JDK宿主支持',showChangelogEntry:false,
         items:intents.map((i: RuntimeAppIntent): UpdateDialogItem => ({id:i.major,title:'JDK ' + i.major,current:'当前可用版本继续保留',target:i.buildId,sizeLabel:'',description:'需要 AMCL 宿主协议 ' + i.requiredHostProtocol.toString()})),
         onLater:(): void => { this.closeUpdateDialog_(); },
@@ -3658,7 +4035,9 @@ struct Index {
   private showRuntimeDependencyRecovery_(result: RuntimeAppIntentResult): void {
     if(this.updateDialogCtrl_!==null || !UpdatePromptPresenter.claim(this.updatePresenterOwner))return;
     try {
-      this.updateDialogCtrl_=new CustomDialogController({builder:UpdateDialog({theme:this.theme,title:'继续上次JDK更新',
+      this.updateDialogCtrl_=new CustomDialogController({
+        onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
+        builder:UpdateDialog({theme:this.theme,title:'继续上次JDK更新',
         actionLabel:'继续选中目标',newVersion:'原JDK选择已保留',showChangelogEntry:false,
         items:result.items.map((item: RuntimeAppDelivery): UpdateDialogItem=>({id:item.major,title:'JDK '+item.major,current:'上次续作未确认完成',target:item.buildId,sizeLabel:'',description:item.error||'将重新核对原构建和摘要'})),
         onLater:(): void=>{this.closeUpdateDialog_();},onInstallItems:(selected: string[]): void=>{
@@ -3672,7 +4051,9 @@ struct Index {
   private async showLegacyRuntimeIntent_(legacy: RuntimeAppLegacy): Promise<void> {
     this.jdkCatalogStatus=legacy.message;
     if(AppStorage.get<boolean>('amclHostPageVisible')!==true||this.showPrivacy)return;
-    const answer=await this.getUIContext().getPromptAction().showDialog({title:'处理旧JDK选择',message:legacy.message,
+    const answer=await this.getUIContext().getPromptAction().showDialog({
+      onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
+      title:'处理旧JDK选择',message:legacy.message,
       buttons:[{text:'保留原件并放弃旧续作',color:this.theme.actionText as string},{text:'稍后',color:this.theme.textSecondary as string}]});
     if(answer.index!==0)return;
     RuntimeAppDependency.archiveLegacy(this.context,legacy.body);
@@ -3681,7 +4062,9 @@ struct Index {
   /** 失效schema2许可不自动迁移为新目标；手动检查给出保原件的明确放弃出口。 */
   private async showUnusableRuntimeIntent_(intent: RuntimeAppLegacy): Promise<void> {
     if(AppStorage.get<boolean>('amclHostPageVisible')!==true||this.showPrivacy)return;
-    const answer=await this.getUIContext().getPromptAction().showDialog({title:'处理失效JDK选择',message:intent.message,
+    const answer=await this.getUIContext().getPromptAction().showDialog({
+      onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
+      title:'处理失效JDK选择',message:intent.message,
       buttons:[{text:'保留原件并放弃旧续作',color:this.theme.actionText as string},{text:'稍后',color:this.theme.textSecondary as string}]});
     if(answer.index!==0)return;
     RuntimeAppDependency.archiveUnusable(this.context,intent.body);
@@ -3737,6 +4120,7 @@ struct Index {
     const hasRepairDownload = Object.keys(targets).length > 0;
     try {
       this.updateDialogCtrl_ = new CustomDialogController({
+        onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
         builder:UpdateDialog({ theme:this.theme,title:required ? '需要修复 Java 运行环境' : 'JDK 更新',
           reminderLevel:required ? UpdateReminderLevel.REQUIRED : UpdateReminderLevel.NORMAL,
           requiredNotice:{ reason:'检测到旧 JDK 与当前 AMCL 不兼容，需要完成兼容修复。',
@@ -3792,6 +4176,8 @@ struct Index {
   onOpenNetDiagReq(): void {
     if (!this.startupFinished_) return;
     if (this.openNetDiagNonce > 0) {
+      // 一次请求仅消费一次。下一次页面返回不能重新打开用户已经关闭的诊断。
+      this.openNetDiagNonce = 0
       this.showNetDiagSheet = true
     }
   }
@@ -4097,8 +4483,11 @@ struct Index {
     const installIsolation = this.versionIsolation
     let adapter = new McVersionTask(gameVersion, loaderType, loaderVersion, versionName, mcDir, filesDir)
     this.statusMsg = '正在下载 ' + versionName + '...'
-    let mcPromise = this.registry.enqueue(adapter)
+    // 归还暂停任务的调度槽不代表版本已就绪，随装项只跟随本次实际完成的安装。
+    let mcPromise = this.registry.enqueueVersionInstall(adapter)
     mcPromise.catch((e: Error) => {
+      // 已受理的任务由 syncStatusFromRegistry_ 按真实终态展示。这里只处理未取得活动号的准入失败。
+      if (adapter.startedAtMs > 0) return
       AppLogger.warn(TAG, 'enqueue MC task rejected', e, LOG_DOMAIN_DOWNLOAD)
       this.statusMsg = '下载启动失败: ' + e.message
     })
@@ -4163,6 +4552,8 @@ struct Index {
         continue
       }
       if (v.category === TaskCategory.MODPACK) {
+        // 冷恢复摘要没有新活动，不重复应用启动偏好、不把历史部分完成当成本轮安装成功。
+        if (v.restored) continue
         if (v.state === UnifiedTaskState.DONE) {
           this.statusMsg = v.title + ' 整合包安装完成'
           this.applyModpackResult_(v.id); this.scanVersions()
@@ -4176,7 +4567,10 @@ struct Index {
       } else if (service instanceof McVersionTask) {
         if (v.state === UnifiedTaskState.DONE) {
           this.statusMsg = v.title + ' 下载完成'
-          this.scanVersions(); this.mcVersion = v.title; this.savePreferences()
+          // 下载原件始终属于创建任务时的根。不能用另一根中的同名版本覆盖当前玩家选择。
+          if (v.activityMcDir === this.mcRoot()) {
+            this.scanVersions(); this.mcVersion = v.title; this.savePreferences()
+          }
         } else if (v.state === UnifiedTaskState.ERROR) {
           this.statusMsg = '下载失败: ' + v.errorMessage; this.showTasksSheet = true
         } else this.statusMsg = '已取消: ' + v.title
@@ -4197,24 +4591,22 @@ struct Index {
     let mp = adapter as object as ModpackInstallTask
     let res = mp.getResult()
     if (res === null) return
+    const resultVersionName: string = res.versionName
     let args = res.recommendedJvmArgs
     let xmx = res.recommendedMaxMemMb
     if ((args !== undefined && args.length > 0) || xmx > 0) {
-      // 合并而非整体覆盖：读现有 override，仅写本次解析出的字段，保留用户已设的 jdkVersion 等。
-      let ov: VersionLaunchOverride
-      try {
-        ov = this.getPrefManager_().getVersionOverride(res.versionName)
-      } catch (e) {
-        ov = { xmx: 0, jdkVersion: '', customJvmArgs: '', gameLanguage: '' }
-      }
-      if (xmx > 0) ov.xmx = xmx
-      if (args !== undefined && args.length > 0) ov.customJvmArgs = args
-      try {
-        this.getPrefManager_().setVersionOverride(res.versionName, ov)
-        AppLogger.info(TAG, `applied modpack recommended jvm to ${res.versionName}: xmx=${xmx} args="${args}"`, LOG_DOMAIN_LAUNCH)
-      } catch (e) {
-        AppLogger.warn(TAG, 'apply modpack jvm override failed', e as Error, LOG_DOMAIN_LAUNCH)
-      }
+      // 安装成功只确认文件。偏好必须按同一活动和根写入，未确认时给出可恢复的独立提示。
+      const view = mp.view
+      const activity = view.startedAtMs
+      const current = (): boolean => this.startupAlive_ && this.mcRoot() === view.activityMcDir &&
+        this.registry.getAdapter(taskId) === mp && view.startedAtMs === activity
+      this.getPrefManager_().saveVersionJvmArgs(resultVersionName, args ?? '', xmx ?? 0, true, current)
+        .then((): void => {
+          if (current()) AppLogger.info(TAG, '已确认整合包推荐设置：' + resultVersionName, LOG_DOMAIN_LAUNCH)
+        }).catch((error: Error): void => {
+          AppLogger.warn(TAG, '整合包已安装，推荐启动设置未能确认', error, LOG_DOMAIN_LAUNCH)
+          if (this.startupAlive_) this.safeToast_(resultVersionName + ' 已安装，推荐启动设置未能确认，请在实例设置中检查')
+        })
     }
     if (res.missing.length > 0) {
       this.statusMsg = res.versionName + ' 安装完成，但有 ' + res.missing.length + ' 项缺失'
@@ -4423,11 +4815,13 @@ struct Index {
   build() {
     Stack() {
       if (this.launcherInitializationComplete_) {
-        this.LauncherContent_()
+        this.LauncherLayers_()
       }
       if (!this.startupFinished_) {
         StartupSplash({
           ready: this.launcherStartupReady_ && this.startupHomeLaidOut_,
+          sceneReady: this.shorePlain_ || this.startupSceneReady_ || this.shoreUnavailable_ || this.currentTab !== 0 ||
+            this.launchDispatching_ || this.desktopPreparing || this.isRunning || this.storeHasSession_,
           failed: this.launcherStartupFailed_,
           isDark: resolveIsDark(this.themeMode, this.systemIsDark),
           active: this.startupRouteVisible_ && this.launcherWorkForeground_,
@@ -4454,7 +4848,120 @@ struct Index {
       : resolveIsDark(this.themeMode, this.systemIsDark) ? '#101114' : '#F3F4F6')
   }
 
-  /** 原主界面与全部 Sheet 仍由同一组件持有，准备期间不消费用户输入。 */
+  /** 由实际窗口判断横向，不能让平板的窄分屏跟着手机变化。 */
+  private phoneLandscape_(): boolean {
+    return this.deviceForm === DeviceForm.PHONE &&
+      shoreMode(this.fabViewportWidth, this.fabViewportHeight) !== ShoreMode.Portrait
+  }
+
+  /** 浮栏宽度和悬浮球避让均使用首页的实际布局策略，其他页面保留系统默认值。 */
+  private homeSideLayout_(): ShoreLayout | undefined {
+    if (this.currentTab !== 0 || !this.phoneLandscape_()) return undefined
+    const layout = new ShoreLayout(this.fabViewportWidth, this.fabViewportHeight, this.topSafeHeight,
+      this.bottomSafeHeight, true, deviceInfo.apiAvailable('6.1.0'))
+    return layout.sidePanel ? layout : undefined
+  }
+
+  private homePanelReserve_(): number {
+    const layout = this.homeSideLayout_()
+    return layout ? layout.panelEnd + (this.shoreFolded_ ? layout.rail : layout.panel) : 0
+  }
+
+  /** 只有前台启动器能收展。遮挡期间暂停计时，关闭后重新计时，不读取下载进度或壁纸帧。 */
+  private syncDock_(): void {
+    if (!this.startupAlive_ || !this.startupFinished_) return
+    // 窗口回流时独立游戏可能稍后才完成停止。状态过渡后恢复调度，不在局内维护消息计时器。
+    if(!this.readyForNotice_() && this.remoteTimer_>=0)this.remoteStop_();
+    else if(this.readyForNotice_() && this.remoteTimer_<0 && this.remoteDialog_===null)this.remoteWake_();
+    if(this.remoteBanner_!==null && (this.currentTab!==0||this.showPrivacy||this.showMessages_||this.showAccountListSheet||
+      this.showVerifyOverlay||this.showMcErrorSheet||this.showTasksSheet||this.showVersionManager||this.showVersionConfig||
+      this.showNetDiagSheet||this.showDeleteConfirm||this.showPreLaunchSheet||this.shoreWatch_||this.shoreOverview_))this.remoteBanner_=null;
+    if (!this.dockBehavior_) {
+      if ((!this.immersiveLight.collapseOnScroll && !this.immersiveLight.autoHide) ||
+        !deviceInfo.apiAvailable('6.1.0')) return
+      this.dockBehavior_ = new LauncherDockBehavior(this.tabController, this.launcherWindow_,
+        (collapsed: boolean): void => { this.dockCollapsed_ = collapsed }, this.startupReduced_)
+    }
+    const active = this.startupRouteVisible_ && this.downloadHostVisible_ && this.launcherWorkForeground_ &&
+      !this.shoreWatch_ && !this.launchDispatching_ && !this.isRunning && !this.desktopPreparing && !this.storeHasSession_
+    const covered = this.showPrivacy || this.showMessages_ || this.shoreOverview_ || this.showTasksSheet ||
+      this.showVersionConfig || this.showLogDialog || this.showVersionManager || this.showAccountListSheet ||
+      this.showMcErrorSheet || this.showNetDiagSheet || this.showPreLaunchSheet || this.showVerifyOverlay ||
+      this.showDeleteConfirm ||
+      (this.currentTab === 1 && this.downloadCovered_) || (this.currentTab === 2 && this.settingsCovered_)
+    this.dockBehavior_.sync(this.immersiveLight, this.currentTab, this.isLandscape, active, covered)
+  }
+
+  /** 原生胶囊收拢后，扁平的短线向中心聚拢并抬起尖端。展开时反向压平，不叠加圆形底座。 */
+  private dockHandleEffect_(): TransitionEffect {
+    if (this.startupReduced_) return TransitionEffect.IDENTITY
+    return TransitionEffect.asymmetric(
+      TransitionEffect.scale({ x: 1.85, y: 0.08 }).combine(TransitionEffect.translate({ y: 6 }))
+        .combine(TransitionEffect.opacity(0)).animation({ duration: 175, curve: Curve.EaseOut }),
+      TransitionEffect.scale({ x: 1.35, y: 0.08 }).combine(TransitionEffect.translate({ y: 4 }))
+        .combine(TransitionEffect.opacity(0)).animation({ duration: 85, curve: Curve.EaseIn }))
+  }
+
+  /** 可触矩形与可见笔画分开。亮色壁纸上只为箭头笔画补对比，不在周围绘制面板。 */
+  @Builder
+  private DockHandle_() {
+    if (this.dockCollapsed_ && !this.shoreWatch_ && !this.shoreOverview_) {
+      Button({ type: ButtonType.Normal, stateEffect: false }) {
+        Polyline({ width: 24, height: 14 }).points([[2, 11], [12, 3], [22, 11]])
+          .fill(Color.Transparent).stroke(this.currentTab === 0 ? Color.White : this.theme.textPrimary)
+          .strokeWidth(2.5).strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
+          .shadow({ radius: 3, color: this.currentTab === 0 ? '#A0000000' : '#33000000', offsetY: 1 })
+          .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+      }.width(56).height(44).padding(0).backgroundColor(Color.Transparent)
+        .id('launcher-dock-expand').accessibilityText('展开底部导航栏')
+        .margin({ bottom: Math.max(this.bottomSafeHeight, 6) })
+        .transition(this.dockHandleEffect_())
+        .onClick((): void => { this.dockBehavior_?.expand() })
+    }
+  }
+
+  /** 拦住系统标签下一层的列表点击。收起时交还原区域，只有箭头本身能截获点击。 */
+  @Builder
+  private DockUnderlay_() {
+    if (!this.dockCollapsed_ && !this.shoreWatch_ && deviceInfo.apiAvailable('6.1.0')) {
+      Row().width(Math.min(248, this.fabViewportWidth - 24)).height(52).borderRadius(28)
+        .backgroundColor(Color.Transparent).id('launcher-dock-underlay')
+        .margin({ bottom: launcherDockMargin(this.bottomSafeHeight, this.phoneLandscape_()) })
+        .accessibilityLevel('no').hitTestBehavior(HitTestMode.Block)
+    }
+  }
+
+  /** 与业务控件共用同一层模糊和主题底色。开场只放行最底层的壁纸。 */
+  @Builder
+  private LauncherLayers_() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 无背景时只保留主题底色，跳过 XComponent、资源解包和场景线程。
+      if (!this.shorePlain_) {
+        ShoreScene({
+          input: this.shoreInput_, boat: this.shoreBoat_, light: this.shoreLight_, still: this.shoreStill_,
+          watch: this.shoreWatch_, willow: this.shoreWillow_, baseOnly: this.shoreBaseOnly_,
+          compact: shoreMode(this.fabViewportWidth, this.fabViewportHeight) === ShoreMode.Compact,
+          blocked: this.currentTab !== 0 || this.showPrivacy || this.launcherStartupFailed_ || !this.startupRouteVisible_,
+          opening: this.startupFinished_ ? ShoreOpening.Live :
+            (this.startupRevealed_ ? ShoreOpening.Revealing : ShoreOpening.Covered),
+          releaseNow: this.launchDispatching_ || this.desktopPreparing || this.isRunning || this.storeHasSession_,
+          gameBusy: (): boolean => this.managementAccess_().gameBusy() ||
+            (this.pendingDesktopSnapshot.length > 0 && DesktopLaunchSnapshot.pending(this.context, this.pendingDesktopSnapshot)),
+          skinUrl: this.accountSkinUrl, slim: this.accountSlim_, accountReady: this.startupAccountReady_,
+          onOpeningFrame: (ready: boolean): void => {
+            if (this.startupAlive_ && !this.startupRevealed_) this.startupSceneReady_ = ready
+          },
+          onUnavailable: (value: boolean): void => { this.shoreUnavailable_ = value }
+        }).opacity(this.currentTab === 0 ? 1 : 0)
+      }
+      this.LauncherContent_()
+    }
+    .width('100%').height('100%')
+    .backgroundColor(this.theme.bgPrimary)
+    .blur(this.landscapeSheetBlur_)
+  }
+
+  /** 只有业务控件随揭幕变为可见。壁纸的同一块 Texture 在不透明开屏下就能获取窗口和绘制。 */
   @Builder
   private LauncherContent_() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -4466,7 +4973,29 @@ struct Index {
         }) {
           TabContent() {
             HomeTab({
-              startupRevealed: this.startupRevealed_,
+              phone: this.deviceForm === DeviceForm.PHONE,
+              watchScene: $shoreWatch_,
+              sideFolded: $shoreFolded_,
+              floatingDock: deviceInfo.apiAvailable('6.1.0'),
+              overview: $shoreOverview_,
+              input: this.shoreInput_,
+              boat: this.shoreBoat_, plain: this.shorePlain_, automatic: this.shoreAutomatic_,
+              light: this.shoreLight_, still: $shoreStill_, willow: $shoreWillow_,
+              baseOnly: $shoreBaseOnly_, onSceneChoice: (choice: string): void => { this.configureShore_(choice) },
+              unavailable: this.shoreUnavailable_,
+              onOpenAppearance: (): void => {
+                this.showAppearanceFirst_ = true
+                this.showAccountListSheet = true
+              },
+              onOpenVersionDetail: (): void => {
+                if (!this.mcVersion || !this.availableVersions.includes(this.mcVersion)) {
+                  this.versionManagerInitialStep = 'list'
+                } else {
+                  this.versionManagerInitialStep = 'detail'
+                  this.installedResourcesTargetVersion = this.mcVersion
+                }
+                this.showVersionManager = true
+              },
               startupHandoffPending: !this.startupFinished_,
               onStartupAxeRect: (rect: StartupTargetRect): void => { this.onStartupTarget_(rect); },
               storeManager: DistributionPolicy.isStore(),
@@ -4483,10 +5012,7 @@ struct Index {
               isLandscape: this.isLandscape,
               showUpdateDot: this.updateDot,
               unreadBadge: formatBadge(this.unreadCount),
-              onOpenMessages: () => {
-                try { this.getUIContext().getRouter().pushUrl({ url: 'pages/MessageCenterPage' }) }
-                catch (e) { AppLogger.warn(TAG, 'open message center failed', e, LOG_DOMAIN_UI) }
-              },
+              onOpenMessages: (): void => { this.showMessages_ = true },
               recentActivities: this.recentActivities,
               mcVersion: this.mcVersion,
               mcDir: this.mcRoot(),
@@ -4515,8 +5041,7 @@ struct Index {
               onOpenVersionManager: () => { this.versionManagerInitialStep = 'list'; this.showVersionManager = true },
               onOpenAccountList: () => { this.showAccountListSheet = true },
               onOpenInstalledMods: () => { this.openInstalledResourcesSheet(this.mcVersion, ResourceKind.MOD) },
-              // 2026-05-24：HomeTab 右上 ⚙ → 切设置 Tab（index=2）。
-              // HdsTabsController.changeIndex 走系统动画；同步 currentTab 让 dock 高亮跟上。
+              // 更新提醒也沿用原生页签控制器。
               onOpenSettings: () => {
                 this.tabController.changeIndex(2)
                 this.currentTab = 2
@@ -4526,11 +5051,15 @@ struct Index {
           .tabBar(this.buildDockTabBar($r('sys.symbol.house_fill'), '首页'))
 
           TabContent() {
+            Stack({ alignContent: Alignment.Bottom }) {
             DownloadTab({
               skillInteractive: (): boolean => this.versionActionBlock_() === '',
               mcVersionService: this.versionService_,
               theme: this.theme,
               hostVisible: this.currentTab === 1 && this.startupFinished_ && this.downloadHostVisible_,
+              onBrowse: (): void => { this.dockBehavior_?.browsed(1) },
+              onDockCovered: (covered: boolean): void => { this.downloadCovered_ = covered; this.syncDock_() },
+              onDockDialog: (open: boolean): void => { this.dockBehavior_?.dialog(open) },
               topSafeHeight: this.topSafeHeight,
               isLandscape: this.isLandscape,
               bottomSafeHeight: this.bottomSafeHeight,
@@ -4558,7 +5087,8 @@ struct Index {
               currentMcVersion: this.mcVersion,
               versionIsolation: this.versionIsolation,
               onSelectGameVersion: (ver: string, category: string) => {
-                this.showCatalogVersion_(ver,category)
+                // 只消费仍属于下载页的点击，防止悬浮标签切页时旧列表的迟到事件打开配置。
+                if (this.currentTab === 1 && this.downloadHostVisible_) this.showCatalogVersion_(ver,category)
               },
               readSlotIdentity: (version: string): string => this.getJdkManager_().installedSlotIdentity(version),
               onJdkDelete: (version: string, identity: string) => {
@@ -4596,10 +5126,13 @@ struct Index {
               cacheRemoteMeta: this.cacheRemoteMeta,
               // v6.5: ModBrowsePage 改为直接 registry.enqueue，Index 不再中转模组下载状态。
             })
+            this.DockUnderlay_()
+            }.width('100%').height('100%').backgroundColor(this.theme.bgPrimary)
           }
           .tabBar(this.buildDockTabBar($r('sys.symbol.arrow_down_to_line'), '下载'))
 
           TabContent() {
+            Stack({ alignContent: Alignment.Bottom }) {
             SettingsTab({
               skillInteractive: (): boolean => this.versionActionBlock_() === '',
               canRunGame: this.canRunGame_,
@@ -4614,6 +5147,9 @@ struct Index {
               themeMode: this.themeMode,
               themeSelection: this.confirmedThemeSelection,
               themeSaving: this.themeSaving_,
+              sceneBoat: this.shoreBoat_, scenePlain: this.shorePlain_, sceneLight: this.shoreLight_,
+              sceneAutomatic: this.shoreAutomatic_, sceneSaving: this.shoreSaving_,
+              onSceneChoice: (choice: string): Promise<SkillFields> => this.configureShore_(choice),
               deviceForm: this.deviceForm,
               phoneSheetHeightPercent: this.phoneSheetHeightPercent_,
               immersiveLight: this.immersiveLight,
@@ -4622,6 +5158,11 @@ struct Index {
               immersiveLightStatus: immersiveLightStatus(this.immersiveLight),
               immersiveLightSaveError: this.immersiveLightSaveError,
               visible: this.currentTab === 2,
+              // 沿用下载页的窗口方向与原生底栏，设置分栏宽度不参与方向判定。
+              isLandscape: this.isLandscape,
+              onBrowse: (): void => { this.dockBehavior_?.browsed(2) },
+              onDockCovered: (covered: boolean): void => { this.settingsCovered_ = covered; this.syncDock_() },
+              onDockDialog: (open: boolean): void => { this.dockBehavior_?.dialog(open) },
               openMemoryRequested: $openMemoryRequested,
               onSectionBackReady: (handler: (() => boolean) | undefined): void => { this.settingsSectionBack_ = handler },
               onImmersiveLightChange: (next: ImmersiveLightPreferences): Promise<boolean> => this.changeImmersiveLight_(next),
@@ -4778,6 +5319,8 @@ struct Index {
               onCheckUpdate: () => { this.checkForUpdate() },
               hasUpdate: this.updateDot,
             })
+            this.DockUnderlay_()
+            }.width('100%').height('100%').backgroundColor(this.theme.bgPrimary)
           }
           .tabBar(this.buildDockTabBar($r('sys.symbol.gearshape_fill'), '设置'))
         }
@@ -4787,7 +5330,11 @@ struct Index {
         .vertical(false)
         // 档位和主题状态直接作为修饰器输入；不重建 Tabs，保留页签、滚动与 Sheet 状态。
         .attributeModifier(new LauncherTabsStyle(this.bottomSafeHeight,
-          effectiveBottomLightMode(this.immersiveLight), this.theme.bgCard))
+          effectiveBottomLightMode(this.immersiveLight), this.theme.bgCard, this.shoreWatch_, this.phoneLandscape_(),
+          this.currentTab === 0, this.homeSideLayout_()?.navWidth ?? 0))
+        .barHeight(this.shoreWatch_ ? 0 : 52)
+        .onChange((index: number) => { this.currentTab = index })
+        .scrollable(!this.shoreWatch_ && !this.shoreOverview_)
         .animationDuration(300)
         .onAnimationStart((_index: number, targetIndex: number) => {
           this.currentTab = targetIndex
@@ -4796,11 +5343,13 @@ struct Index {
       .width('100%')
       .height('100%')
 
+      this.DockHandle_()
+
       // v5.1: 浮动下载进度圆 (FAB)
       // P0 修复 #1：FAB 同时服务 MC 整版下载和模组下载，优先 MC。
       // Phase R-4：activeTaskCount 提供多任务 badge（>1 时显示）。
       DownloadFab({
-        active: this.isFabActive(),
+        active: !this.shoreWatch_ && this.isFabActive(),
         phase: this.computeFabPhase(),
         progress: this.computeFabProgress(),
         activeTaskCount: this.computeFabTaskCount(),
@@ -4809,24 +5358,38 @@ struct Index {
         fabOffsetY: $fabOffsetY,
         viewportWidth: this.fabViewportWidth,
         viewportHeight: this.fabViewportHeight,
+        rightReserved: this.homePanelReserve_(),
         bottomSafeHeight: this.bottomSafeHeight,
         onTap: () => { this.handleFabTap() }
       })
 
       // v6.5: 统一任务 Sheet 锚点（取代双 Sheet）
       Column().width(0).height(0)
-        .bindSheet($$this.showTasksSheet, this.DownloadTasksSheetBuilder(),
-          this.adaptiveSheetOptions(this.theme.bgPrimary))
+        .bindSheet($$this.showTasksSheet,
+          launcherSheetBody({ motion: this.tasksSheetMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.DownloadTasksSheetBuilder() } }),
+          trackLauncherSheet(this.tasksSheetMotion_, this.adaptiveSheetOptions(this.theme.bgPrimary)))
 
       // 不可见锚点：承载 VersionConfig Sheet（避免多个 bindSheet 绑定同一组件冲突）
       Column().width(0).height(0)
-        .bindSheet($$this.showVersionConfig, this.VersionConfigBuilder(),
-          this.adaptiveSheetOptions(this.theme.bgCard))
+        .bindSheet($$this.showVersionConfig,
+          launcherSheetBody({ motion: this.versionConfigMotion_, surface: this.theme.bgCard,
+            content: (): void => { this.VersionConfigBuilder() } }),
+          trackLauncherSheet(this.versionConfigMotion_, this.adaptiveSheetOptions(this.theme.bgCard)))
 
       // 不可见锚点：承载 VersionManager Sheet
       Column().width(0).height(0)
-        .bindSheet($$this.showVersionManager, this.VersionManagerBuilder(),
-          this.versionManagerSheetOptions_())
+        .bindSheet($$this.showVersionManager,
+          launcherSheetBody({ motion: this.versionManagerMotion_, surface: this.theme.bgCard,
+            content: (): void => { this.VersionManagerBuilder() } }),
+          trackLauncherSheet(this.versionManagerMotion_, this.versionManagerSheetOptions_()))
+
+      // 和账号、版本共用同一层半模态。消息列表保留原标读、确认与目标跳转。
+      Column().width(0).height(0)
+        .bindSheet($$this.showMessages_,
+          launcherSheetBody({ motion: this.messagesMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.MessagesPanel_() } }),
+          trackLauncherSheet(this.messagesMotion_, this.adaptiveSheetOptions(this.theme.bgPrimary)))
 
       // M2 Phase B：账户管理 Sheet 锚点
       // 走 detailSheetHeight (80%) —— 跟其他详情类 sheet 一致。账户管理虽然有 Hero 卡，
@@ -4834,18 +5397,24 @@ struct Index {
       // 加高的策略 (largeSheetHeight 92%) 仅留给嵌套的 AddAccountSheet —— 它含 Microsoft
       // WebView，需要更多垂直空间。
       Column().width(0).height(0)
-        .bindSheet($$this.showAccountListSheet, this.AccountListSheetBuilder(),
-          this.adaptiveSheetOptions(this.theme.bgSecondary))
+        .bindSheet($$this.showAccountListSheet,
+          launcherSheetBody({ motion: this.accountListSheetMotion_, surface: this.theme.bgSecondary,
+            content: (): void => { this.AccountListSheetBuilder() } }),
+          trackLauncherSheet(this.accountListSheetMotion_, this.adaptiveSheetOptions(this.theme.bgSecondary)))
 
       // 恢复链按已持久化的会话主键打开诊断弹窗，动画完成后才确认呈现。
       Column().width(0).height(0)
-        .bindSheet($$this.showMcErrorSheet, this.McErrorSheetBuilder(),
-          this.recoverySheetOptions_())
+        .bindSheet($$this.showMcErrorSheet,
+          launcherSheetBody({ motion: this.mcErrorSheetMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.McErrorSheetBuilder() } }),
+          trackLauncherSheet(this.mcErrorSheetMotion_, this.recoverySheetOptions_()))
 
       // 网络诊断 Sheet 锚点（横幅点击 / 各下载错误处「网络检测」触发）
       Column().width(0).height(0)
-        .bindSheet($$this.showNetDiagSheet, this.NetworkDiagnosticsSheetBuilder(),
-          this.adaptiveSheetOptions(this.theme.bgSecondary))
+        .bindSheet($$this.showNetDiagSheet,
+          launcherSheetBody({ motion: this.netDiagSheetMotion_, surface: this.theme.bgSecondary,
+            content: (): void => { this.NetworkDiagnosticsSheetBuilder() } }),
+          trackLauncherSheet(this.netDiagSheetMotion_, this.adaptiveSheetOptions(this.theme.bgSecondary)))
 
       // 顶部「网络异常」横幅（可点，浮于内容上方；容器 hitTest 透明不挡下方交互）
       Column() {
@@ -4871,8 +5440,24 @@ struct Index {
       // 启动前硬校验 Sheet 锚点：launchMC 点击后翻 showPreLaunchSheet=true，
       // 三项校验全过 → onProceed → doLaunchAfterChecks 真正创建 JVM。
       Column().width(0).height(0)
-        .bindSheet($$this.showPreLaunchSheet, this.PreLaunchCheckSheetBuilder(),
-          this.adaptiveSheetOptions(this.theme.bgSecondary))
+        .bindSheet($$this.showPreLaunchSheet,
+          launcherSheetBody({ motion: this.preLaunchSheetMotion_, surface: this.theme.bgSecondary,
+            content: (): void => { this.PreLaunchCheckSheetBuilder() } }),
+          trackLauncherSheet(this.preLaunchSheetMotion_, this.adaptiveSheetOptions(this.theme.bgSecondary)))
+
+      // 轻提示不占用消息中心已有的诊断提示队列，隐藏后不拦截触摸。
+      if(this.remoteBanner_!==null&&this.currentTab===0&&!this.toastVisible){
+        Column(){
+          AnnouncementBanner({item:this.remoteBanner_,theme:this.theme,en:this.announcements_.english(),
+            onDetail:():void=>{this.openRemote_(this.remoteBanner_,null,false);},
+            onHide:():void=>{this.remoteBanner_=null;}})
+            .onAppear(():void=>{
+              try{if(this.remoteBanner_&&!this.announcements_.visible(this.remoteBanner_))this.remoteBanner_=null;}
+              catch(_){this.remoteBanner_=null;}
+            })
+        }.width('100%').height('100%').padding({top:this.topSafeHeight+10}).justifyContent(FlexAlign.Start)
+          .hitTestBehavior(HitTestMode.Transparent).zIndex(996)
+      }
 
       // 灵动弹窗（M5.6）：挂在最外层 Stack 顶部、zIndex 高于 Sheet，
       // 这样不管用户在哪个 tab / 有没有开着 Sheet 都能看到。
@@ -4897,15 +5482,19 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    // 仅观察触点边沿，不注册与列表或横向翻页竞争的手势，也不消费键盘事件。
+    .onTouch((event: TouchEvent): void => { this.dockBehavior_?.touch(event) })
+    .onKeyEvent((): boolean => { this.dockBehavior_?.key(); return false })
     .onSizeChange((_oldValue: SizeOptions, newValue: SizeOptions) => {
       if (typeof newValue.width === 'number' &&
           typeof newValue.height === 'number') {
         this.queueRootViewportUpdate_(newValue.width, newValue.height)
       }
     })
-    .backgroundColor(this.theme.bgPrimary)
-    .bindSheet($$this.showLogDialog, this.LogDialogBuilder(),
-      this.adaptiveSheetOptions(this.theme.bgCard))
+    .bindSheet($$this.showLogDialog,
+      launcherSheetBody({ motion: this.logDialogMotion_, surface: this.theme.bgCard,
+        content: (): void => { this.LogDialogBuilder() } }),
+      trackLauncherSheet(this.logDialogMotion_, this.adaptiveSheetOptions(this.theme.bgCard)))
     .visibility(this.startupRevealed_ ? Visibility.Visible : Visibility.Hidden)
     .enabled(this.startupFinished_)
     .accessibilityLevel(this.startupFinished_ ? 'auto' : 'no-hide-descendants')
@@ -4994,6 +5583,9 @@ struct Index {
   DownloadTasksSheetBuilder() {
     DownloadTasksSheet({
       initialTaskId: this.downloadTaskFocusId,
+      filesDir: this.context.filesDir,
+      modSource: this.modSource,
+      cacheRemoteMeta: this.cacheRemoteMeta,
       theme: this.theme,
       bottomSafeHeight: this.bottomSafeHeight,
       topSafeHeight: this.topSafeHeight,
@@ -5010,6 +5602,14 @@ struct Index {
     })
   }
 
+  @Builder
+  private MessagesPanel_() {
+    MessageCenterContent({
+      panel: true, hostVisible: this.showMessages_ && this.downloadHostVisible_,
+      onClose: (): void => { this.showMessages_ = false }
+    })
+  }
+
   // M2 Phase B：账户管理 Sheet builder
   @Builder
   AccountListSheetBuilder() {
@@ -5019,7 +5619,9 @@ struct Index {
       topSafeHeight: this.topSafeHeight,
       deviceForm: this.deviceForm,
       appBreakpoint: this.appBreakpoint,
-      onClose: () => { this.showAccountListSheet = false },
+      openAppearanceFirst: this.showAppearanceFirst_,
+      onAppearanceConsumed: (): void => { this.showAppearanceFirst_ = false },
+      onClose: () => { this.showAppearanceFirst_ = false; this.showAccountListSheet = false },
       onAccountsChanged: () => { this.refreshCurrentAccount() },
     })
   }
@@ -5046,7 +5648,10 @@ struct Index {
         }
       },
       onFix: (key: string) => { this.handlePreLaunchFix(key) },
-      onStartRepair: () => { this.repairVersionFiles(this.mcVersion, true) },
+      onStartRepair: (version: string, root: string): VersionRepairRequest | null => {
+        if (!version || version !== this.mcVersion || root !== this.mcRoot()) return null
+        return this.enqueueVersionRepair_(version, root)
+      },
       onStartJdkDownload: (jdkVersion: string) => { this.startInlineJdkDownload(jdkVersion) },
       onClose: () => { this.showPreLaunchSheet = false },
       // "改用自动 JDK"：把当前版本的单版本 JDK 覆盖改为自动，重新路由出兼容 JDK，返回新版本号。
@@ -5204,6 +5809,7 @@ struct Index {
           buttons.push(next)
         }
         const opts: promptAction.ActionMenuOptions = {
+          onWillAppear: (): void => { this.dockBehavior_?.dialog(true) }, onDidDisappear: (): void => { this.dockBehavior_?.dialog(false) },
           title:'把这个包装到哪个 JDK 槽位？',buttons:buttons,
         }
         const res: promptAction.ActionMenuSuccessResponse =

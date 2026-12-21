@@ -466,6 +466,7 @@ endif()
 option(AMCL_DESKTOP_NATIVE_GL_VALIDATE "Build a non-publishable desktop native GL validation variant" OFF)
 
 set(NAPI_SOURCES
+    shore/shore_bridge.cpp  # 首页惰性桥，入口与游戏均不链接场景的图形提供库。
     napi/napi_entry.cpp     # Init() 调度器（顺序契约见文件顶部）
     napi/napi_audio.cpp     # 模组音频政策：同步拒绝，异步设备收敛
     napi/napi_game_dialog.cpp # 游戏同步提示的异步UI回包，不在UI线程等待JVM
@@ -1001,6 +1002,16 @@ endif()
 # 其清理可能先于最后C++/TSD回调，不能用作退出期仍有效的普通TLS身份。
 # 仅这个消费tls_thread_storage.h的TU切换；新增消费TU时必须遵守相同原生TLS合同。
 set_property(SOURCE jvm/elf_loader.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-emulated-tls)
+
+# 独立的首页图形库。只由自己的渲染线程局部加载，游戏 GL 翻译器不消费这些符号。
+add_library(amcl_shore SHARED
+    shore/shore_model.cpp
+    shore/shore_skin.cpp
+    shore/shore_renderer.cpp
+    shore/shore_window.cpp)
+set_target_properties(amcl_shore PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+target_link_libraries(amcl_shore PRIVATE libEGL.so libGLESv3.so libnative_window.so libhilog_ndk.z.so libz.so)
 
 add_library(entry SHARED
     ${NAPI_SOURCES}

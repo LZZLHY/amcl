@@ -105,6 +105,104 @@ pass('撤回水平镜像的负对照会被生产像素断言识别');
   pass('账号删除等待持久确认才更新列表与通知owner');
 }
 
+/** 运行真实模型投影、光栅和发布，只接住系统 PixelMap 和 Canvas 边界。 */
+function skinPreview(width, height, density, beforeCreate = async () => {}) {
+  const frames = [], draws = [];
+  const image = { PixelMapFormat: { RGBA_8888: 1 }, AlphaType: { UNPREMUL: 3, PREMUL: 2 },
+    async createPixelMap(buffer, options) {
+      const frame = { pixels: new Uint8Array(buffer), ...options.size, released: 0,
+        release() { this.released++; } };
+      assert.equal(frame.pixels.length, frame.width * frame.height * 4);
+      frames.push(frame); await beforeCreate(frame); return frame;
+    } };
+  const env = environment({ commons: { DiagnosticPolicy: { isDeveloperBuild: () => false } },
+    imports: { '@kit.ImageKit': { image }, './AccountTextureLoader': {} },
+    globals: { RenderingContextSettings: class {}, CanvasRenderingContext2D: class {} } });
+  const Subject = env.load('entry/src/main/ets/components/SkinCanvas3D.ets', true).SkinCanvas3D;
+  const view = new Subject();
+  Object.assign(view, { _alive: true, _canvasReady: true, _measuredW: width, _measuredH: height,
+    _skinW: 64, _skinH: 64, _skinRGBA: new Uint8Array(64 * 64 * 4).fill(255),
+    slim: true, getUIContext: () => ({ vp2px: vp => vp * density }),
+    ctx: { setTransform() {}, clearRect() {}, drawImage(frame, ...rect) { draws.push({frame, rect}); } } });
+  return { view, frames, draws };
+}
+
+{
+  const {view, frames, draws} = skinPreview(88, 152, 3);
+  await view.drawPlayer();
+  const f = frames[0], alpha = f.pixels.filter((_, i) => i % 4 === 3);
+  assert.deepEqual([f.width, f.height], [264, 456], '按设备密度创建像素缓冲');
+  assert.deepEqual(draws[0].rect, [0, 0, 88, 152], '设备像素不能扩大布局');
+  assert.equal(f.released, 1); assert.equal(view.ctx.imageSmoothingEnabled, false);
+  assert(alpha.some(a => a === 0) && alpha.some(a => a === 255) && alpha.some(a => a > 0 && a < 255));
+  for (let i = 0; i < f.pixels.length; i += 4) {
+    if (f.pixels[i+3]) assert.equal(f.pixels[i], 255, '半覆盖白色轮廓不得变暗');
+  }
+  view._dragging = true; await view.drawPlayer(); const drag = frames.at(-1);
+  assert(drag.width * drag.height < f.width * f.height);
+  view.finishDrag(); await settle();
+  assert.equal(draws.at(-1).frame.width, f.width, '手势结束或取消后必须恢复最终清晰度');
+  view.slim = false; view._measuredW = 2048; view._measuredH = 3072;
+  await view.drawPlayer(); const large = frames.at(-1);
+  assert(large.width * large.height <= 262144 && large.width > 100);
+  assert(Math.abs(large.width / large.height - 2 / 3) < 0.005);
+  pass('预览按密度绘制，轮廓抗锯齿、透明度、手势恢复与大画布预算');
+}
+
+// 边缘两侧各覆盖半个像素。若提前把两个面分别平均后混色，共边会出现半透明细缝。
+{
+  const {view} = skinPreview(1, 1, 1);
+  const target = new Uint8Array(16);
+  const face = (x0, x1, sx) => ({ p0x:x0, p0y:0, p1x:x1, p1y:0, p2x:x1, p2y:1, p3x:x0, p3y:1,
+    sx, sy:0, sw:1, sh:1 });
+  view._skinRGBA.set([255, 0, 0, 255, 0, 0, 255, 255, 40, 200, 80, 128]);
+  view.rasterizeFaceToBuffer(face(0, 0.5, 0), 0, 0, target, 1, 1, 4);
+  view.rasterizeFaceToBuffer(face(0.5, 1, 1), 0, 0, target, 1, 1, 4);
+  assert.deepEqual([...target], [255,0,0,255, 0,0,255,255, 255,0,0,255, 0,0,255,255]);
+  target.fill(0);
+  view.rasterizeFaceToBuffer(face(0, 1, 2), 0, 0, target, 1, 1, 4);
+  assert.deepEqual([...target.slice(0, 4)], [40,200,80,128]);
+  const original = Uint8Array.of(20,100,40,128);
+  const copy = await view.cacheSkinPixels({ getImageInfo:async()=>({ size:{width:1,height:1},alphaType:2 }),
+    readPixelsToBuffer:async buffer=>new Uint8Array(buffer).set(original) });
+  assert.deepEqual([...copy.pixels], [40,199,80,128]); assert.deepEqual([...original], [20,100,40,128]);
+  pass('共边样本无透底、相邻UV不串色、预乘解码在副本上恢复');
+}
+
+{
+  // 同一张面上的两种纯色保持最近邻。斜边覆盖只改变几何样本，不模糊内部色块。
+  const {view} = skinPreview(4, 1, 1);
+  const target = new Uint8Array(64);
+  view._skinRGBA.set([12,34,56,255, 200,100,10,255]);
+  view.rasterizeFaceToBuffer({ p0x:0,p0y:0,p1x:4,p1y:0,p2x:4,p2y:1,p3x:0,p3y:1,sx:0,sy:0,sw:2,sh:1 },
+    0, 0, target, 4, 1, 4);
+  for (let i=0;i<16;i++) assert.deepEqual([...target.slice(i*4,i*4+4)], i<8?[12,34,56,255]:[200,100,10,255]);
+  pass('像素图案在面内无插值');
+}
+
+{
+  // 等待 PixelMap 的间隙发生换肤、改变尺寸、关闭或结束手势，旧帧不得覆盖新状态。
+  for (const action of ['skin','resize','close','end']) {
+    const wait = deferred();
+    const {view,frames,draws} = skinPreview(88,152,2,() => wait.promise);
+    view._dragging = action === 'end'; view.tryDraw();
+    assert.equal(frames.length,1);
+    if (action === 'skin') { view.skinUrl = ''; view.onInputsChange('skinUrl'); }
+    if (action === 'resize') { view._measuredW = 110; view.tryDraw(); }
+    if (action === 'close') view.aboutToDisappear();
+    if (action === 'end') view.finishDrag();
+    wait.resolve(); await settle(); await settle();
+    assert.equal(frames[0].released,1); assert(!draws.some(x=>x.frame===frames[0]),action);
+    assert.equal(draws.length,action==='close'?0:1,action);
+    assert(frames.every(frame=>frame.released===1)); assert.equal(view._drawInProgress,false);
+  }
+  const {view,frames} = skinPreview(88,152,NaN);
+  view.ctx.drawImage=()=>{throw Error('Canvas offline');};
+  await assert.rejects(view.drawPlayer(),/Canvas offline/);
+  assert.equal(frames[0].released,1); assert.equal(frames[0].width,88);
+  pass('旧帧、关闭及绘制失败均归还临时 PixelMap，尾帧按最新尺寸和皮肤绘制');
+}
+
 /** 真实预览组件的非布局逻辑：像素读取延后返回，检验publish前的世代围栏。 */
 {
   const requests = new Map();

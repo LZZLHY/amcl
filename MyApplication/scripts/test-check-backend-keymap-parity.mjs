@@ -6,7 +6,7 @@
 // ⚠️ 这道门禁最贵的坏法是**解析不到就当成空表然后报 0 个分歧** —— 那正好发生在"有人改了
 // 其中一份表的写法"的时候，也就是最该说话的时候。所以下面每一条"解析失败"用例都要求 fatal。
 
-import { analyze, readAll } from './check-backend-keymap-parity.mjs';
+import { analyze, readAll, parseGlfwToLwjgl2 } from './check-backend-keymap-parity.mjs';
 
 let failed = 0;
 function check(name, cond, extra) {
@@ -34,10 +34,13 @@ const plane = (r, name) => r.planes.find((p) => p.name === name);
   check('real repo: OHOS→GLFW 定义域非空', r.ohosToGlfw > 0, `${r.ohosToGlfw}`);
   check('real repo: 两条平面都有条目',
     plane(r, 'lwjgl2').actual > 0 && plane(r, 'sdl3').actual > 0);
-  // LWJGL2 少一条（PRINT_SCREEN）是旧链既有差异，钉住它以免哪天被"顺手补齐"而无人察觉。
-  check('real repo: LWJGL2 恰好比 SDL3 少一条（PRINT_SCREEN）',
-    plane(r, 'sdl3').actual - plane(r, 'lwjgl2').actual === 1,
-    `${plane(r, 'lwjgl2').actual} vs ${plane(r, 'sdl3').actual}`);
+  // 两条路径的来源覆盖相同，实际终端值独立核对，不能用两边同时缺失伪造相等。
+  check('real repo: PrtSc 两端都能送达',
+    plane(r, 'sdl3').actual === plane(r, 'lwjgl2').actual &&
+    /case 2079u: mapped = 183;/.test(real.backendKeymaps) && /case 2079u: mapped = 70;/.test(real.backendKeymaps));
+  for(const [key,value] of [[283,183],[302,100],[303,101],[304,102],[305,103],[306,104],[307,105],[308,113]]) {
+    check('旧版虚拟键 '+key+' 有对应的真实扫描码',parseGlfwToLwjgl2(real.glfwToLwjgl2).get(key)===value);
+  }
 }
 
 // ── 2. ⭐ 一步表改一个值 ⇒ mismatch（这是门禁存在的全部理由）

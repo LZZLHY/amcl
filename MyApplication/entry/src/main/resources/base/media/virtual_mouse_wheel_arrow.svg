@@ -1,0 +1,4 @@
+<!-- 轮槽和图标共用 18 vp 宽度，中轴为 x=9。下箭头由面板绕中心旋转同一轮廓。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="12" viewBox="0 0 18 12">
+  <path fill="#FFFFFF" d="M4 8 L9 3 L14 8 L13 9 L9 5 L5 9 Z"/>
+</svg>

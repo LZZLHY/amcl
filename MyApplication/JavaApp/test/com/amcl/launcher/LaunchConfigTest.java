@@ -21,6 +21,7 @@ public class LaunchConfigTest {
         testParseFullJson();
         testParseForgeConfig();
         testParseFabricConfig();
+        testFieldNamesInValues();
         testParseVanillaConfig();
         testClasspathToUrls();
         testClasspathEmpty();
@@ -107,6 +108,20 @@ public class LaunchConfigTest {
         assertNotNull("fabric parse", c);
         assertFalse("isForge", c.isForge);
         assertTrue("isFabric", c.isFabric);
+    }
+
+    /** 键名允许出现在普通字符串、数组和嵌套对象中，只有顶层声明影响启动。 */
+    static void testFieldNamesInValues() {
+        LaunchConfig c = LaunchConfig.parse("{\"mainClass\":\"isFabric\",\"classpath\":[\"isForge\",\"mcArgs\"],"
+            + "\"mcArgs\":[\"--username\",\"isFabric\",\"gameDir\",\"a\\\"b\"],"
+            + "\"extra\":{\"isForge\":false,\"isFabric\":false},\"gameDir\":\"/demo\","
+            + "\"isForge\" : true,\"isFabric\":true}");
+        assertNotNull("nested values", c);
+        assertTrue("real Fabric field", c.isFabric);
+        assertTrue("real Forge field", c.isForge);
+        assertEquals("actual game directory", "/demo", c.gameDir);
+        assertEquals("actual arguments", 4, c.mcArgs.length);
+        assertEquals("quoted value", "a\"b", c.mcArgs[3]);
     }
 
     static void testParseVanillaConfig() {

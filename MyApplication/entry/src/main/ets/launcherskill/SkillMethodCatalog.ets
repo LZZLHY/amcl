@@ -118,9 +118,9 @@ export function launcherMethodSpec(method: string): LauncherMethodSpec | undefin
     case "confirmModpackChoices": return { domain: "taskPanel", fields: [{ name: "ref", kind: "string", required: true }, { name: "choiceRef", kind: "string", required: true }] };
     case "listResourceTargets": return { domain: "browse", fields: [{ name: "kind", kind: "string", required: true, choices: ["mod","shader","resourcepack","modpack"] }] };
     case "selectResourceTarget": return { domain: "browse", fields: [{ name: "kind", kind: "string", required: true, choices: ["mod","shader","resourcepack","modpack"] }, { name: "location", kind: "string", required: true, choices: ["sandbox","external","custom"] }, { name: "instance", kind: "string", required: false }], cases: [{ key: "location", value: "sandbox", required: ["instance"] }, { key: "location", value: "external", required: ["instance"] }] };
-    case "listModpackRecovery": return { domain: "browse", fields: [] };
-    case "continueModpackRecovery": return { domain: "browse", fields: [{ name: "id", kind: "string", required: true }] };
-    case "dismissModpackRecovery": return { domain: "browse", fields: [{ name: "id", kind: "string", required: true }] };
+    case "listModpackRecovery": return { domain: "taskPanel", fields: [] };
+    case "continueModpackRecovery": return { domain: "taskPanel", fields: [{ name: "id", kind: "string", required: true }] };
+    case "dismissModpackRecovery": return { domain: "taskPanel", fields: [{ name: "id", kind: "string", required: true }] };
     case "resourceProjectSource": return { domain: "browse", fields: [{ name: "project", kind: "string", required: true }, { name: "source", kind: "string", required: true, choices: ["modrinth","curseforge"] }, { name: "choice", kind: "string", required: true, choices: ["website","crossSourceWeb","switch"] }, { name: "target", kind: "string", required: false, choices: ["modrinth","curseforge"] }], cases: [{ key: "choice", value: "switch", required: ["target"] }, { key: "choice", value: "crossSourceWeb", required: ["target"] }] };
     case "renameGameInstance": return { domain: "library", fields: [{ name: "instance", kind: "string", required: true }, { name: "newName", kind: "string", required: true }] };
     case "verifyGameInstance": return { domain: "library", fields: [{ name: "instance", kind: "string", required: true }] };
@@ -142,6 +142,7 @@ export function launcherMethodSpec(method: string): LauncherMethodSpec | undefin
     case "inspectGameInstance": return { domain: "library", fields: [{ name: "instance", kind: "string", required: true }, { name: "gameVersion", kind: "string", required: false }] };
     case "focusRunningGame": return { domain: "library", fields: [] };
     case "getTaskControlOperation": return { domain: "library", fields: [{ name: "operationRef", kind: "string", required: true }] };
+    case "configureHomeScene": return { domain: "library", fields: [{ name: "choice", kind: "string", required: true, choices: ["read","meadow","boat","none","auto","day","sunset","mist","night"] }] };
     case "findLauncherSettings": return { domain: "settings", fields: [{ name: "query", kind: "string", required: false }] };
     case "readLauncherSetting": return { domain: "settings", fields: [{ name: "item", kind: "string", required: true }] };
     case "openLauncherSetting": return { domain: "settings", fields: [{ name: "item", kind: "string", required: true }] };
@@ -149,7 +150,7 @@ export function launcherMethodSpec(method: string): LauncherMethodSpec | undefin
     case "setLauncherSwitch": return { domain: "settings", fields: [{ name: "item", kind: "string", required: true, choices: ["virtual-memory","game-keep-screen-on","isolation","process","remote-cache","acceleration","jdk-web","jdk-auto"] }, { name: "enabled", kind: "boolean", required: true }] };
     case "setLauncherAppearance": return { domain: "settings", fields: [{ name: "mode", kind: "string", required: true, choices: ["system","light","dark"] }, { name: "accent", kind: "string", required: true, choices: ["rose","blue","teal","violet"] }] };
     case "setLauncherSheetHeight": return { domain: "settings", fields: [{ name: "percent", kind: "integer", required: true }] };
-    case "setLauncherLightMaterial": return { domain: "settings", fields: [{ name: "part", kind: "string", required: true, choices: ["enabled","bottomBar","titleButtons","material"] }, { name: "value", kind: "string", required: true, choices: ["on","off","adaptive","exquisite","gentle","smooth"] }] };
+    case "setLauncherLightMaterial": return { domain: "settings", fields: [{ name: "part", kind: "string", required: true, choices: ["enabled","bottomBar","titleButtons","material","collapseOnScroll","autoHide","autoHideSeconds"] }, { name: "value", kind: "string", required: true, choices: ["on","off","adaptive","exquisite","gentle","smooth","5","10","15","30","60"] }] };
     case "setLauncherMemory": return { domain: "settings", fields: [{ name: "megabytes", kind: "integer", required: true }] };
     case "scheduleTouchGuide": return { domain: "settings", fields: [] };
     case "prepareStorageChange": return { domain: "settings", fields: [{ name: "target", kind: "string", required: true, choices: ["sandbox","external"] }] };
@@ -194,6 +195,9 @@ export function launcherMethodSpec(method: string): LauncherMethodSpec | undefin
     case "openLauncherLog": return { domain: "shell", fields: [] };
     case "openRecentGameLog": return { domain: "shell", fields: [] };
     case "openPlayerSupport": return { domain: "shell", fields: [{ name: "topic", kind: "string", required: true, choices: ["install","jit","feedback","sponsor"] }] };
+    case "readMessagePreferences": return { domain: "messages", fields: [] };
+    case "setMessagePreference": return { domain: "messages", fields: [{ name: "key", kind: "string", required: true, choices: ["official","feature","community","support","popups","inboxOnly"] }, { name: "enabled", kind: "boolean", required: true }] };
+    case "refreshOfficialMessages": return { domain: "messages", fields: [] };
     case "readMessages": return { domain: "messages", fields: [] };
     case "openMessage": return { domain: "messages", fields: [{ name: "messageId", kind: "string", required: true }] };
     case "markAllMessagesRead": return { domain: "messages", fields: [] };

@@ -134,6 +134,85 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 {"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","unavailable","busy","unknown","failed"]},"reason":{"type":"string"},"surface":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["surface"]}}]}
 ```
 
+### readMessagePreferences
+
+读取消息与提醒设置，不返回消息正文、使用记录或令牌。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readMessagePreferences' --args '{}')
+```
+
+```json
+{"type":"object","properties":{},"required":[],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","official":true,"feature":true,"community":true,"support":true,"popups":true,"inboxOnly":false,"statistics":false,"system":false,"storeService":false}`
+- `{"state":"failed","reason":"invalidArguments"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"official":{"type":"boolean"},"feature":{"type":"boolean"},"community":{"type":"boolean"},"support":{"type":"boolean"},"popups":{"type":"boolean"},"inboxOnly":{"type":"boolean"},"statistics":{"type":"boolean"},"system":{"type":"boolean"},"storeService":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["official","feature","community","support","popups","inboxOnly","statistics","system","storeService"]}}]}
+```
+
+### setMessagePreference
+
+设置普通消息分类、首页提醒或仅入箱。统计、联网同意和系统订阅均由玩家本人在设置中决定。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'setMessagePreference' --args '{"arg1":"official","arg2":true}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"普通提醒偏好","maxLength":16384,"enum":["official","feature","community","support","popups","inboxOnly"]},"arg2":{"type":"boolean","description":"是否开启"}},"required":["arg1","arg2"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
+```
+
+执行返回值
+
+- `{"state":"ready","official":true,"feature":true,"community":true,"support":true,"popups":true,"inboxOnly":false,"statistics":false,"system":false,"storeService":false}`
+- `{"state":"failed","reason":"invalidArguments"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"official":{"type":"boolean"},"feature":{"type":"boolean"},"community":{"type":"boolean"},"support":{"type":"boolean"},"popups":{"type":"boolean"},"inboxOnly":{"type":"boolean"},"statistics":{"type":"boolean"},"system":{"type":"boolean"},"storeService":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["official","feature","community","support","popups","inboxOnly","statistics","system","storeService"]}}]}
+```
+
+### refreshOfficialMessages
+
+刷新官网公告并返回实际未读数。商店产品未获同意时留在用户界面。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'refreshOfficialMessages' --args '{}')
+```
+
+```json
+{"type":"object","properties":{},"required":[],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","unread":0}`
+- `{"state":"failed","reason":"invalidArguments"}`
+- `{"state":"needsUser"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","needsUser","busy","unavailable","unknown"]},"reason":{"type":"string"},"unread":{"type":"integer"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["unread"]}}]}
+```
+
 ### readMessages
 
 读取通知列表、未读角标和上一次整批清空决定，不外传私人正文。
@@ -238,90 +317,4 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ```json
 {"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","ready","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"decision":{"type":"string"},"remaining":{"type":"integer"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["remaining"]}},{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["decision"]}},{"if":{"required":["state"],"properties":{"state":{"const":"ready"}}},"then":{"required":["remaining"],"properties":{"remaining":{"const":0}}}}]}
-```
-
-### readLauncherAbout
-
-查询当前安装的应用版本、运行准入及公开的作者联系信息。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readLauncherAbout' --args '{}')
-```
-
-```json
-{"type":"object","properties":{},"required":[],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","versionName":"1.0.8-pre2","versionCode":1000911}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"versionName":{"type":"string"},"versionCode":{"type":"integer"},"email":{"type":"string"},"group":{"type":"string"},"repository":{"type":"string"},"gameRunAllowed":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["versionName","versionCode"]}}]}
-```
-
-### openStoreRunSettings
-
-在商店产品内进入真实的运行准入设置并显示当前值，由用户自行切换。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'openStoreRunSettings' --args '{}')
-```
-
-```json
-{"type":"object","properties":{},"required":[],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"needsUser","surface":"AboutPage","gameRunAllowed":false}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","unavailable","busy","unknown","failed"]},"reason":{"type":"string"},"surface":{"type":"string"},"gameRunAllowed":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["surface","gameRunAllowed"]}}]}
-```
-
-### readReleaseNotes
-
-读取当前渠道的更新日志，可按已有类别筛选，按版本分页。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readReleaseNotes' --args '{}')
-```
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readReleaseNotes' --args '{"arg1":"","arg2":0}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":["string"],"description":"变更类别，空表示全部","maxLength":16384},"arg2":{"anyOf":[{"type":"integer"},{"const":""}],"description":"版本列表从零开始的位置"}},"required":[],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
-```
-
-执行返回值
-
-返回 `offset` 时，该值等于原请求的 `arg2`（offset）。
-
-- `{"state":"initializing"}`
-当请求参数为 `{"offset":0}` 时：
-- `{"state":"ready","source":"随包数据","total":0,"offset":0,"releases":[]}`
-- `{"state":"failed","reason":"invalidCategory"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["initializing","ready","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"source":{"type":"string"},"total":{"type":"integer"},"offset":{"type":"integer"},"releases":{"type":"array","items":{"type":"object","properties":{"version":{"type":"string"},"preview":{"type":"boolean"},"entries":{"type":"array","items":{"type":"string"}}},"required":["version","preview","entries"]}}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["source","total","offset","releases"]}}]}
 ```

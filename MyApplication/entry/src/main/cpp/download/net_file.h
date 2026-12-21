@@ -75,6 +75,7 @@ public:
         bool authorized_single_use = false;
         int authorized_max_http_attempts = 0;
         int64_t authorized_valid_for_ms = 0;
+        int64_t authorized_deadline_ms = 0; // 只由 Native 确定，后台排队不延长一次授权。
         int64_t authorized_max_bytes = 0;
     };
 
@@ -90,7 +91,14 @@ public:
     const std::vector<NetSourcePtr>& sources() const { return sources_; }
     /** 只为新增冷首批查询另一可用Range来源的真实完成证明；不改变旧评分或领取HTTP名额。 */
     int completedFasterSourceIndex(int current_source_id, int64_t current_goodput_bps) const;
+    /** 同文件活跃分段已经证明有更快路径时，预约一次原位接续。没有合适候选返回 -1。 */
+    int claimFasterRange(const NetThread& current, int64_t now, int64_t rate, int64_t remain,
+                         int64_t segment_peak);
     const FileChecker& checker() const { return cfg_.check; }
+    // 仅针对已准入、固定两级路径的普通对象。只读命中，任何不确定性都回到标准启动流程。
+    static int64_t verifiedLocalObject(const std::string& root, const std::string& path, const FileChecker& check);
+    bool cachedLocally() const { return cached_locally_.load(std::memory_order_acquire); }
+    void recordReceived(int64_t bytes);
     uint64_t taskId() const { return cfg_.task_id; }
     const std::string& bearerToken() const { return cfg_.bearer_token; }
     /** URL签名等无Bearer权限也受业务授权策略约束，不能被普通Relay改写或转发。 */
@@ -248,9 +256,12 @@ public:
         bool execution_active;
     };
     MetaSnapshot snapshotForMeta() const;
+    /** 定时保存和暂停保存共用 v1 的内容身份、分段顺序和精确字节范围。 */
+    struct DownloadMeta resumeMeta(const MetaSnapshot& snapshot) const;
 
     /** 指向所属任务的弱引用（不持所有权，任务必须 outlive file） */
-    void setOwner(LoaderDownload* owner) { owner_ = owner; }
+    void setOwner(LoaderDownload* owner, size_t index = 0) { owner_ = owner; owner_index_ = index; }
+    size_t ownerIndex() const { return owner_index_; }
     /** 构造阶段写入后不再变化；Engine 用指针身份确认 ID 对应本任务，避免全文件扫描。 */
     bool ownedBy(const LoaderDownload* owner) const { return owner_ == owner; }
 
@@ -272,14 +283,14 @@ private:
     std::atomic<unsigned>      active_file_operations_{0};
     // 覆盖尚无 segment 的 startup 与最终提交窗口；取消不能只给已有线程发令牌。
     std::atomic<bool>          abort_requested_{false};
+    std::atomic<bool>          cached_locally_{false};
     // -1 未知 / -2 HEAD 未取得大小。正数来自调用方/探测的完整长度，或最终验证和提交
     // 成功后的完整正文；绝不能来自尚未完成的 downloadedBytes 前缀。
     std::atomic<int64_t>        file_size_{-1};
     int                         fd_{-1};
     // root_fd_ 是**借用**的共享目录 fd（TrustedRootFdPool，见 net_file.cpp 的 fd 治理注释）。
     // 生命周期由 root_fd_holder_ 引用计数管理；本类不得直接 close root_fd_。
-    // 之所以共享：每文件独占一个常驻目录 fd 会把进程 fd 推过 FD_SETSIZE(1024)，
-    // 而随包 libcurl 未启用 poll，Curl_poll 走 select 分支，fd>=1024 即整个事件循环永久失败。
+    // 同一目录只占一个常驻 fd，避免大批资源文件耗尽进程配额。
     int                         root_fd_{-1};
     std::shared_ptr<void>       root_fd_holder_;
     uint64_t                    root_device_{0};
@@ -307,6 +318,11 @@ private:
     // A NetThread may be observed by both queue teardown and curl completion paths.
     // Guard completion by identity so a segment contributes to the barrier once per run.
     std::unordered_set<NetThread*> completed_threads_;
+    // 受 mu_ 保护。避免一次速率波动使整份文件同时丢掉已热身的连接。
+    int64_t last_range_handoff_ms_ = 0;
+    unsigned range_handoffs_ = 0;
+    /** 仅在 mu_ 内读取本文件的分段样本，不跨安装或网络变化缓存来源排名。 */
+    int fastestRangeLocked(const NetThread& current, int64_t now, int64_t& fastest, int& sampled) const;
     std::atomic<int>            threads_done_count_{0};
     // Owner notification is also exactly-once for each start/retry epoch.
     std::atomic<bool>           terminal_reported_{false};
@@ -337,6 +353,7 @@ private:
     DownloadExceptionPtr        error_;
 
     LoaderDownload*             owner_{nullptr};
+    size_t                      owner_index_{0};  // 构造时固定，完成事件据此做常数时间归属检查。
 
     // v4.6: 全局重试机会（对齐 HMCL/PCL2 多轮重试）
     // 所有 thread 都 Failed + 所有 source 都 is_failed 时，重置瞬时失败源重来。
@@ -368,6 +385,9 @@ private:
     DownloadExceptionPtr determineFileSize();     // HEAD 请求到 file_size
     void                 initSegments();           // 切片 + 创建 NetThread
     void                 restoreFromMeta(const struct DownloadMeta& meta);
+    // 仅所有传输都停止后的文件收尾允许最后一次保存，普通 ticker 不得写入终态。
+    void saveStoppedPrefix() noexcept;
+    bool persistResumeMetaImpl(const struct DownloadMeta& meta, uint64_t storage_generation, bool stopping);
     std::string          metaPath() const { return cfg_.local_path + ".download-meta"; }
     int                  openAndTruncate();
     DownloadExceptionPtr validatePaths() const;

@@ -33,6 +33,7 @@ export function readSdl3ArtifactLock(root, controller = false) {
 export function resolveBundleFileLock(root, moduleName, native) {
   const lockedProviders = [
     ['lwjgl-sdl', 'entry/libs/arm64-v8a/libSDL3.so', 'sdl3-native'],
+    ['lwjgl-freetype', 'entry/libs/arm64-v8a/libfreetype.so', 'freetype-native'],
     ['lwjgl-jemalloc', 'entry/libs/arm64-v8a/libamcl_lwjgl_jemalloc.so', 'jemalloc-native'],
   ];
   const provider = lockedProviders.find(([module, path]) => moduleName === module || native.artifact === path);

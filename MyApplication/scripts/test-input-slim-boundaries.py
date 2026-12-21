@@ -26,12 +26,23 @@ args = parser.parse_args()
 out = external_output_path(args.out)
 out.mkdir(parents=True, exist_ok=True)
 cursor = (CPP/'platform/cursor_lock.cpp').read_text(encoding='utf-8')
+motion = (CPP/'napi/napi_input.cpp').read_text(encoding='utf-8')
+window = (CPP/'platform/window_event_filter.cpp').read_text(encoding='utf-8')
 gamepad = (CPP/'platform/desktop_gamepad.cpp').read_text(encoding='utf-8')
 glfw = (CPP/'glfw/glfw_callbacks.cpp').read_text(encoding='utf-8')
 body = (CPP/'tests/host/input_slim_boundaries.cpp.in').read_text(encoding='utf-8')
 body = body.replace('@CPP@', CPP.as_posix()).replace('@CURSOR@', '\n'.join(function(cursor,s) for s in [
     'AmclCursorLockResult ReleaseCursorLocked(', 'extern "C" AmclCursorLockResult amcl_cursor_lock_set(',
-    'extern "C" void amcl_cursor_lock_note_focus_lost(']))
+    'extern "C" void amcl_cursor_lock_note_focus_lost(',
+    'extern "C" void amcl_cursor_lock_note_relative_sample(',
+    'extern "C" void amcl_cursor_lock_note_pointer_activity(',
+    'extern "C" bool amcl_cursor_lock_watchdog_tick(']))
+# 运行发布入口两个真实分支与窗口移动判据。仅替代系统时钟、过滤器取值及下游事务回执。
+first=motion.index('switch (decision.route) {')
+last=motion.index('case amcl::input::ArktsPhysicalMotionRoute::LegacyMenuAbsolute:',first)
+body=body.replace('@MOTION@',motion[first:last]+'default:break;}')
+body=body.replace('@MOVE_FILTER@',function(window,'bool MouseEventFilter('))
+body=body.replace('@WATCH_STATE@',cursor[cursor.index('std::atomic<bool> g_followMovement'):cursor.index('// WindowManager_ErrorCode')])
 body = body.replace('@GAMEPAD@', '\n'.join(function(gamepad, s) for s in [
     'int Find(', 'void PublishGamepadChange(', 'void Neutral(', 'bool UpdateGamepadConnection(', 'void ApplyGamepadButton(', 'void ApplyGamepadAxis(',
     'bool SetNativeGamepadMode(', 'void SetGamepadFocus(', 'int ReadGamepadTopology(', 'int ReadGamepadChanges(', 'int32_t amclGamepadRead(',

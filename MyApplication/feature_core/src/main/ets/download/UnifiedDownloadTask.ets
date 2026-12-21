@@ -16,6 +16,45 @@
  * 设计源文件：docs/design/download_tasks_sheet.pen
  */
 
+/** 版本和整合包共用的原地更新阶段行。每行只代表一个步骤，汇总不把状态事件计成文件。 */
+@Observed
+export class PhaseDetailModel {
+  /** 阶段身份稳定，分组由安装计划提供。默认空分组沿用普通版本的平铺列表。 */
+  group: string = '';
+  unit: string = '';
+  phase: string;
+  label: string;
+  status: string;
+  current: number;
+  total: number;
+  message: string;
+  /** 各分支独立更新。文件数、字节和速度不混为同一单位。 */
+  fraction: number = 0;
+  bytesDone: number = 0;
+  bytesTotal: number = 0;
+  speedBps: number = 0;
+  etaSeconds: number = -1;
+  estimated: boolean = false;
+  /** 本分支的端到端快照，以分支最新事实覆盖，不能将连续回调的累计值相加。 */
+  verifiedBytes: number = 0;
+  verifiedFiles: number = 0;
+  receivedBytes: number = 0;
+  cachedBytes: number = 0;
+  /** 仅用于界面展示的文件基本名和无新增字节的时间。等待时长不能推断出失败或重试次数。 */
+  currentFile: string = '';
+  idleSeconds: number = 0;
+
+  constructor(phase: string, label: string, status: string = 'pending',
+              current: number = 0, total: number = 0, message: string = '') {
+    this.phase = phase;
+    this.label = label;
+    this.status = status;
+    this.current = current;
+    this.total = total;
+    this.message = message;
+  }
+}
+
 /** 所有下载在 sheet 中的统一类别。决定卡片色 / 图标 / 进度条颜色。 */
 export enum TaskCategory {
   MC_VERSION = 'mc',         // 蓝色 ⛏ Minecraft（多阶段）
@@ -103,6 +142,30 @@ export class UnifiedTaskView {
   progress: number = 0;
   /** true 表示当前百分比是阶段/工作量估算，而非端到端精确字节比。 */
   progressEstimated: boolean = false;
+  /** 归档未展开前未知安装分母。阶段仍显示真实字节，整包不展示误导性的零进度。 */
+  progressPending: boolean = false;
+  /** 分阶段安装有独立的计划和结果，不能用正在传输的字节数给整个任务重新加权。 */
+  phaseWeighted: boolean = false;
+  /** 任务详情、卡片和具名查询读取同一批稳定对象。列表仅在计划组成变化时替换。 */
+  stages: PhaseDetailModel[] = [];
+  /** 只在子阶段对象替换时递增，普通进度刷新保留已有行引用。 */
+  stageGeneration: number = 0;
+  /** 已交付但仍有缺件时，任务状态与补齐入口分别保留。 */
+  missingCount: number = 0;
+  /** 从持久计划找回的卡片尚未领取执行资格。用户恢复前不发网络请求、不阻止应用更新。 */
+  restored: boolean = false;
+  /** 清理历史不能静默丢弃可恢复的整合包或它的本地输入。 */
+  resumableInstall: boolean = false;
+  /** 并行任务的累计处理量及已知计划量，独立于兼容接口的活动分支快照。 */
+  processedBytes: number = 0;
+  plannedBytes: number = 0;
+  verifiedBytes: number = 0;
+  verifiedFiles: number = 0;
+  /** 任务收到的正文写入量、校验命中的本地字节。共享批次的传输量不重复分摊给各个任务。 */
+  receivedBytes: number = 0;
+  cachedBytes: number = 0;
+  /** 运行中取消已受理，原状态和执行预约保持到真正收尾。 */
+  cancelling: boolean = false;
   /** 当前活跃阶段 / 主文件名（"libraries (32/47)" / "fabric-api-0.91.3.jar"） */
   currentLabel: string = '';
 
@@ -154,6 +217,13 @@ export class UnifiedTaskView {
 
   /** 队列位置（仅 WAITING 态使用，1-based） */
   queuePosition: number = 0;
+}
+
+/** 整合包进入本地交付后，已收齐的传输字节不能再代表安装进度。列表与详情共用阶段事实。 */
+export function isModpackPublishing(view: UnifiedTaskView): boolean {
+  return view.category === TaskCategory.MODPACK && isActiveState(view.state) &&
+    view.stages.some((row: PhaseDetailModel): boolean => row.status === 'running' &&
+      (row.phase === 'activate' || row.phase === 'overrides' || row.phase === 'commit'));
 }
 
 /**
@@ -261,13 +331,13 @@ export function categoryLabel(c: TaskCategory): string {
 }
 
 /**
- * 把若干 view 的进度按字节加权平均。若全部 bytesTotal=0 用等权重。
+ * 固定大小的普通传输按字节加权。队列包含分阶段任务时按任务等权，避免可变在途量导致整体进度倒退。
  * Registry 给 FAB 提供"全局进度"用。
  */
 export function aggregateProgress(views: UnifiedTaskView[]): number {
   let actives: UnifiedTaskView[] = [];
   for (let v of views) {
-    if (isInProgressState(v.state)) {
+    if (!v.restored && isInProgressState(v.state)) {
       actives.push(v);
     }
   }
@@ -283,7 +353,7 @@ export function aggregateProgress(views: UnifiedTaskView[]): number {
       weightedSum += v.bytesTotal * v.progress;
     }
   }
-  if (anyKnown && totalWeight > 0) {
+  if (anyKnown && totalWeight > 0 && !actives.some((v: UnifiedTaskView): boolean => v.phaseWeighted)) {
     return weightedSum / totalWeight;
   }
   // 全部未知字节 → 等权重

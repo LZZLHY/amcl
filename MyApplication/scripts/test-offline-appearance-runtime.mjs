@@ -30,3 +30,7 @@ assert.equal(matches(['--username','Steve','--uuid','0123abcd','--accessToken','
 assert.equal(matches(['--server','example.invalid','--username','Steve']),true);
 for (const args of [['--username','Other'],['--uuid=dead-beef'],['--accessToken','different'],
   ['--username=Steve','--userNAME','Other'],['--userType','legacy'],['--accessToken']]) assert.equal(matches(args),false);
+// 旧模板同样只能消费本次核验过的会话，重复参数也拒绝。
+assert.equal(matches(['--session','token:fixture:0123abcd']),true);
+assert.equal(matches(['--session=token:fixture:deadbeef']),false);
+assert.equal(matches(['--session','token:fixture:0123abcd','--session=token:fixture:0123abcd']),false);

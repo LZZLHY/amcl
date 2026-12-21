@@ -108,11 +108,12 @@ export function observeDirectMojangManifest(elapsedMs: number): void {
 }
 
 /**
- * 调度两个完整版本列表请求。回调负责验证数据结构，首个有效结果生效。
- * 已启动的 Native 元数据请求各自有期限，丢失竞争的请求只观察结果，不重复发布。
+ * 安装只需第一个有效结果；版本页可先展示镜像并等待已在途的官方请求完成校验。
+ * 官方失败后仍可使用通过页面新鲜度检查的镜像，两种调用共享同一个有界请求。
  * 进入显式官方或网关模式后，尚未开始的镜像不得启动，在途镜像也失去发布权。
  */
-export async function fetchMcVersionListSources<T>(official: () => Promise<T>, mirror: () => Promise<T>): Promise<T> {
+export async function fetchMcVersionListSources<T>(official: () => Promise<T>, mirror: () => Promise<T>,
+  onMirrorPreview?: (value: T) => void): Promise<T> {
   if (isOfficialMcSourceOnly()) return official();
   if (sourcePreference === 'mirror') {
     try {
@@ -126,6 +127,7 @@ export async function fetchMcVersionListSources<T>(official: () => Promise<T>, m
     let startedMirror = false;
     let officialError: Error | undefined = undefined;
     let mirrorError: Error | undefined = undefined;
+    let preview: T | undefined = undefined;
     let delayTimer = -1;
     const succeed = (value: T): void => {
       if (settled) return;
@@ -134,7 +136,11 @@ export async function fetchMcVersionListSources<T>(official: () => Promise<T>, m
       resolve(value);
     };
     const failIfExhausted = (): void => {
-      if (settled || officialError === undefined || (mirrorError === undefined && !isOfficialMcSourceOnly())) return;
+      if (settled || officialError === undefined) return;
+      if (!isOfficialMcSourceOnly()) {
+        if (preview !== undefined) { succeed(preview); return; }
+        if (mirrorError === undefined) return;
+      }
       settled = true;
       clearTimeout(delayTimer);
       reject(mirrorError ?? officialError);
@@ -148,7 +154,11 @@ export async function fetchMcVersionListSources<T>(official: () => Promise<T>, m
           failIfExhausted();
           return;
         }
-        succeed(value);
+        if (settled) return;
+        if (onMirrorPreview === undefined) { succeed(value); return; }
+        preview = value;
+        onMirrorPreview(value);
+        failIfExhausted();
       }, (error: Error): void => {
         mirrorError = error;
         failIfExhausted();

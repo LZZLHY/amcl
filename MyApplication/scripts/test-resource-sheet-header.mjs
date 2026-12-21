@@ -41,7 +41,7 @@ function fixture(kind, mutate) {
   const ui = actionUiReceiver();
   const callbacks = { closed: 0, animated: [] };
   const Sheet = loadActionComponent(file, 'ModDetailSheet', { methods, render: true, mutate,
-    globals: { ...ui.globals, Curve: { FastOutSlowIn: 'original-fast-out-slow-in' } },
+    globals: { ...ui.globals, Visibility: { None: 'gone', Visible: 'visible' }, Curve: { FastOutSlowIn: 'original-fast-out-slow-in' } },
     dependencies: { mods: types, './ImmersiveTitleScaffold': { ImmersiveTitleScaffold: options => {
       ui.records.push({ type: 'ImmersiveTitleScaffold', args: [options], modifiers: {} });
     } } },
@@ -134,6 +134,13 @@ let failure;
 try {
   for (const kind of kinds) {
     const f = fixture(kind);
+    // 拖动条仍由同一行声明；横屏居中卡片必须连同外边距一起退出测量。
+    for (const depth of [0, 1, 2, 0]) {
+      f.view.landscapeSheetDepth_ = depth;
+      renderAndCheck(f);
+      const row = f.ui.records.find(record => record.modifiers.visibility !== undefined);
+      assert.equal(row.modifiers.visibility[0], depth > 0 ? 'gone' : 'visible');
+    }
     for (const step of ['main', 'picker', 'files']) {
       Object.assign(f.view, { currentStep: step, slidePct: ['main', 'picker', 'files'].indexOf(step), selectedMcGroup: '1.21.11' });
       const options = renderAndCheck(f);

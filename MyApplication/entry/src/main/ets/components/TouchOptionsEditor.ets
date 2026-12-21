@@ -176,8 +176,11 @@ export struct TouchOptionsEditor {
   private actionLabel(index: number): string {
     const code: number | undefined = this.value.actionOverrides[TOUCH_ACTION_NAMES[index]]
     if (code !== undefined) return code === 0 ? '未绑定' : glfwKeyName(code)
-    const resolved: number = this.resolvedActionKeys.length === TOUCH_ACTION_NAMES.length ? this.resolvedActionKeys[index] : defaultTouchActionKeys()[index]
-    return (this.resolvedActionKeys.length === TOUCH_ACTION_NAMES.length ? '自动 · ' : '默认参考 · ') + (resolved === 0 ? '未绑定' : glfwKeyName(resolved))
+    // 和选择器及运行时共用跟随开关，关闭后不能用上次游戏的键位作为当前标签。
+    const follow = this.value.followGameBindings && this.resolvedActionKeys.length === TOUCH_ACTION_NAMES.length
+    const resolved = follow ? this.resolvedActionKeys[index] : defaultTouchActionKeys()[index]
+    const prefix = follow ? '自动 · ' : this.value.followGameBindings ? '默认参考 · ' : '默认 · '
+    return prefix + (resolved === 0 ? '未绑定' : glfwKeyName(resolved))
   }
 
   /** 模式选择可直接看见全部选项；单击不会循环经过用户不需要的中间模式。 */

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readUniqueZipEntry } from './zip-entry-buffer.mjs';
+import { listZipEntryNames, readUniqueZipEntry } from './zip-entry-buffer.mjs';
 import { createHostTestScope } from './lib/host-test-lifecycle.mjs';
 
 const name = 'amcl-launcher';
@@ -27,6 +27,15 @@ export function packagedLauncherSkill(archive, module, expectedDescription, sour
   assert.match(description, /^---\n(?:[^\n]+\n)*?name: amcl-launcher\n/);
   const references = [...description.matchAll(/\]\((references\/[a-z0-9-]+\.md)\)/g)].map(match => match[1]);
   assert.ok(description.split('\n').length <= 500, 'Skill index exceeds the platform instruction limit');
+  // SDK 按目录收集说明。反查包内全部引用页，拦住增量打包遗留的旧页和同名重复成员。
+  const prefix = `skills/${name}/`;
+  const pending = new Set(references);
+  for (const file of listZipEntryNames(archive)) {
+    if (file.startsWith(prefix + 'references/') && /\.md$/i.test(file)) {
+      assert.ok(pending.delete(file.slice(prefix.length)), 'Unexpected or duplicate HAP Skill page: ' + file);
+    }
+  }
+  assert.equal(pending.size, 0, 'Missing HAP Skill pages: ' + [...pending].join(', '));
   const pages = [description];
   for (const reference of new Set(references)) {
     const content = readUniqueZipEntry(archive, `skills/${name}/${reference}`).toString('utf8').replaceAll('\r\n','\n');

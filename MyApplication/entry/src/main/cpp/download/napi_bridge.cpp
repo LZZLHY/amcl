@@ -38,6 +38,11 @@ struct ProgressPayload {
     int         files_total;
     int64_t     bytes_done;
     int64_t     bytes_total;
+    int64_t     verified_bytes;
+    int         verified_files;
+    int64_t     received_bytes;
+    int64_t     cached_bytes;
+    bool        execution_settled;
     // v5 新增
     int64_t                   eta_seconds;
     std::vector<std::string>  current_files;
@@ -69,9 +74,14 @@ struct CompletePayload {
     int                     final_files_total;
     int64_t                 final_bytes_done;
     int64_t                 final_bytes_total;
+    int64_t                 verified_bytes;
+    int                     verified_files;
+    int64_t                 received_bytes;
+    int64_t                 cached_bytes;
     int64_t                 final_eta_seconds = -1;              // v5
     std::vector<std::string> final_current_files;                 // v5
     // v5: 失败文件列表 + 任务耗时
+    size_t failed_count = 0;
     std::vector<FailedFilePayload> failed_files;
     int64_t                        duration_ms = 0;
 };
@@ -285,7 +295,8 @@ void NapiProgressBridge::callJs(napi_env env, napi_value js_callback,
         bridge->task_id_, bridge->generation_, progress.execution_epoch,
         progress.overall_progress, progress.speed_bps, progress.active_threads,
         progress.current_file, progress.files_done, progress.files_total,
-        progress.bytes_done, progress.bytes_total, progress.eta_seconds,
+        progress.bytes_done, progress.bytes_total, progress.verified_bytes, progress.verified_files,
+        progress.received_bytes, progress.cached_bytes, progress.execution_settled, progress.eta_seconds,
         progress.current_files,
     };
 
@@ -305,6 +316,11 @@ void NapiProgressBridge::callJs(napi_env env, napi_value js_callback,
     setInt32Prop (env, js_progress, "filesTotal",      payload->files_total);
     setInt64Prop (env, js_progress, "bytesDone",       payload->bytes_done);
     setInt64Prop (env, js_progress, "bytesTotal",      payload->bytes_total);
+    setInt64Prop(env, js_progress, "verifiedBytes", payload->verified_bytes);
+    setInt64Prop(env, js_progress, "verifiedFiles", payload->verified_files);
+    setInt64Prop(env, js_progress, "receivedBytes", payload->received_bytes);
+    setInt64Prop(env, js_progress, "cachedBytes", payload->cached_bytes);
+    setBoolProp(env, js_progress, "executionSettled", payload->execution_settled);
     // v5
     setInt64Prop (env, js_progress, "etaSeconds",      payload->eta_seconds);
     {
@@ -400,7 +416,7 @@ void NapiCompleteBridge::close() {
 bool NapiCompleteBridge::push(bool success, bool aborted, DownloadExceptionPtr err,
                               const TaskProgress& final_progress,
                               std::vector<FailedFileInfo> failed_files,
-                              int64_t duration_ms) {
+                              int64_t duration_ms, size_t failed_count) {
     if (!active_.load(std::memory_order_acquire) || !isCurrentGeneration()) {
         return false;
     }
@@ -435,11 +451,16 @@ bool NapiCompleteBridge::push(bool success, bool aborted, DownloadExceptionPtr e
     payload->final_files_total      = final_progress.files_total;
     payload->final_bytes_done       = final_progress.bytes_done;
     payload->final_bytes_total      = final_progress.bytes_total;
+    payload->verified_bytes = final_progress.verified_bytes;
+    payload->verified_files = final_progress.verified_files;
+    payload->received_bytes = final_progress.received_bytes;
+    payload->cached_bytes = final_progress.cached_bytes;
     payload->final_eta_seconds      = final_progress.eta_seconds;
     payload->final_current_files    = final_progress.current_files;
     payload->duration_ms            = duration_ms;
 
     // v5: 把 FailedFileInfo 转成线程安全的 POD Payload（不跨线程传 shared_ptr<DownloadException>）
+    payload->failed_count = failed_count;
     payload->failed_files.reserve(failed_files.size());
     for (auto& ff : failed_files) {
         FailedFilePayload fp;
@@ -533,6 +554,7 @@ void NapiCompleteBridge::callJs(napi_env env, napi_value js_callback,
             napi_set_named_property(env, obj, "triedUrls", urls);
             napi_set_element(env, js_failed, static_cast<uint32_t>(i), obj);
         }
+        setInt64Prop(env, js_result, "failedCount", payload->failed_count);
         napi_set_named_property(env, js_result, "failedFiles", js_failed);
     }
 
@@ -547,6 +569,10 @@ void NapiCompleteBridge::callJs(napi_env env, napi_value js_callback,
     setInt32Prop (env, js_final, "filesTotal",      payload->final_files_total);
     setInt64Prop (env, js_final, "bytesDone",       payload->final_bytes_done);
     setInt64Prop (env, js_final, "bytesTotal",      payload->final_bytes_total);
+    setInt64Prop(env, js_final, "verifiedBytes", payload->verified_bytes);
+    setInt64Prop(env, js_final, "verifiedFiles", payload->verified_files);
+    setInt64Prop(env, js_final, "receivedBytes", payload->received_bytes);
+    setInt64Prop(env, js_final, "cachedBytes", payload->cached_bytes);
     setInt64Prop (env, js_final, "etaSeconds",      payload->final_eta_seconds);  // v5
     {
         napi_value arr;

@@ -127,6 +127,36 @@ try {
   }
   requestError = undefined;
 
+  // 在网络替身已初始化后，模拟回执结构，观察是否删除了仍需重试的本机记录。
+  {
+    const recovery=[];
+    for(const [label,id,code,body] of [
+      ['confirmed','sample01',200,{success:true,deleted:['sample01'],failed:[]}],
+      ['different-id','sample02',200,{success:true,deleted:['other001'],failed:[]}],
+      ['empty-list','sample03',200,{success:true,deleted:[],failed:[]}],
+      ['route-missing','sample04',404,'route not found'],
+      ['item-missing','sample05',400,{errors:[{id:'sample05',code:404}]}],
+      ['busy','sample06',503,{error:'service unavailable'}]
+    ]){
+      const rec={activityId:31,id,url:'https://logshare.cn/'+id,token:'test',sharedAt:1001};
+      await client.addShareRecord(fixture.context,rec);
+      const loaded=(await client.loadShareRecords(fixture.context)).find(x=>x.id===id);assert.ok(loaded);
+      response={responseCode:code,result:typeof body==='string'?body:JSON.stringify(body)};
+      const res=await client.revokeShare(fixture.context,loaded);
+      recovery.push({label,accepted:res.ok,stillListed:(await client.loadShareRecords(fixture.context)).some(x=>x.id===id)});
+      response=undefined;
+      if(recovery.at(-1).stillListed)await client.removeShareRecord(fixture.context,id,PRIMARY);
+    }
+    assert.deepEqual(recovery.map(x=>x.accepted),[true,false,false,false,true,false]);
+    assert.ok(recovery.every(x=>x.stillListed!==x.accepted));
+    // 批量请求不得用重复回执凑齐，已删除与逐项过期可合并确认。
+    for(const [deleted,failed,ok] of [[['sample01','sample01'],[],false],
+      [['sample01'],[{id:'sample02',code:404}],true],[[],[{id:'sample01',code:404},{id:'sample01',code:404}],false]]){
+      response={responseCode:200,result:JSON.stringify({success:true,deleted,failed})};
+      assert.equal((await client.deleteLogs(['sample01','sample02'],'test')).ok,ok);
+    }
+    response=undefined;
+  }
   const shares = Array.from({length:101},(_,n)=>({activityId:n,id:'logtest'+n,url:'https://logshare.cn/logtest'+n,token:'test',sharedAt:Date.now(),versionId:'test'}));
   await Promise.all(shares.map(rec=>client.addShareRecord(fixture.context,rec)));
   assert.equal((await client.loadShareRecords(fixture.context)).length,101);

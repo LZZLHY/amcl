@@ -2,24 +2,25 @@
  * 启动器进程拥有的退出恢复协调器。前台只唤醒新增义务，完整历史发现只在冷启动执行一次。
  * 游戏进程保留自己的原生journal；本服务串行提交终态、历史和展示游标，页面仅消费结果。
  */
-import { ledgerManifestAsync, ledgerLaunchManifestsAsync, ledgerEnsureLegacyLaunchAsync, ledgerDirOf,
+import { ledgerManifestAsync, ledgerRecoveryDirectoryAsync, LedgerRecoveryRow, ledgerEnsureLegacyLaunchAsync, ledgerDirOf,
   ledgerEndAsync, ledgerFlushMaintenanceAsync, ledgerMergeGameMetadataAsync, readLedgerGameTerminalAsync,
   archivePlatformEventFilesAsync, retryPlatformEventFilesAsync, evidenceFileDigestAsync, readSessionEvidenceAsync,
-  LedgerOutcome, LedgerState, LedgerManifest, LedgerCommitResult, EvidencePreparationStaleError } from 'commons';
-import { acquireEvidenceLease, releaseEvidenceLease } from 'commons';
+  LedgerOutcome, LedgerState, LedgerManifest, LedgerCommitResult, PlatformArchiveIncomplete, EvidencePreparationStaleError } from 'commons';
+import { acquireEvidenceLease, releaseEvidenceLease, readRecoveryIndex, saveRecoveryIndex } from 'commons';
 import { McSessionInfo, SessionMarker } from './SessionMarker';
 import { util } from '@kit.ArkTS';
 import { writeEvidenceTextAtomicAsync, utf8ByteLength, ensureEvidenceDirectoryAsync } from 'commons';
 import { prepareRecoveredSessionOutcome } from './SessionOutcomeResolver';
 import { hasSessionRecoveryReceiptAsync } from './JvmExitEvidence';
 import { SessionRecoveryState, SessionRecoveryQueue, readRecoveryTextAsync, readRecoveryStateAsync,
-  writeRecoveryStateAsync, readRecoveryQueueAsync, writeRecoveryQueueAsync, recoveryIds, recoveryTextDigestAsync } from './SessionRecoveryState';
+  writeRecoveryStateAsync, readRecoveryQueueAsync, writeRecoveryQueueAsync, recoveryIds, recoveryTextDigestAsync, settledRecoveryVersion } from './SessionRecoveryState';
 
 /** 当前规则改变时强制旧检查点重新核验一次；结果证据revision不能替代本规则和生产者输入。 */
 const RECOVERY_POLICY: number = 3;
 /** 小型迁移元数据每16条耐久确认一批；失败不推进该批游标，原始日志和单局检查点独立保留。 */
 const BOOTSTRAP_BATCH: number = 16;
 
+interface SettledSession { id: number; version: string; }
 interface RecoveryInputSnapshot { producerKey: string; inputKey: string; }
 interface LaunchBoundarySnapshot { generation: number; nextLaunchAt: number; }
 interface BootstrapDecision { id: number; pending: boolean; active: boolean; result: boolean; history?: boolean; }
@@ -32,9 +33,6 @@ export interface SessionRecoveryHooks {
   changed: () => void;
   /** 前台浏览期间才继续历史补迁；游戏活跃/锁未知仍由isIdle严格阻止。 */
   canMigrate?: () => boolean;
-  /** Runtime既有失败交接/stale前置小批也参与game准入屏障，不等待历史后台Promise。 */
-  beforeGameAdmission?: () => Promise<void>;
-  admissionBarrierCurrent?: () => boolean;
 }
 
 /** 进程内单调事实计数，真机前后快照可证明无新义务时没有调用完整resolver。 */
@@ -72,6 +70,9 @@ export class SessionRecoveryCoordinator {
   private hooks_: SessionRecoveryHooks;
   private queue_: SessionRecoveryQueue = { schema: 1, activeIds: [], pendingIds: [], resultIds: [], bootstrapIds: [], bootstrapCursor: 0 };
   private initialized_: Promise<void> | undefined = undefined;
+  /** 唯一写者只把已经核实且消费完毕的身份发布为可跳读；派生索引写失败不消费任何原件。 */
+  private settled_: Map<number, string> = new Map<number, string>();
+  private catalogDirty_: boolean = false;
   private gate_: Promise<void> = Promise.resolve();
   private draining_: Promise<void> | undefined = undefined;
   private requests_: Map<number, number> = new Map<number, number>();
@@ -106,13 +107,12 @@ export class SessionRecoveryCoordinator {
   private migration_: Promise<void> | undefined = undefined;
   private admissionJobs_: Map<number, Promise<void>> = new Map<number, Promise<void>>();
   private admissionTokens_: Map<number, string> = new Map<number, string>();
-  private grantedLaunches_: Set<number> = new Set<number>();
+  /** 只允许本进程最后亲自观察到的那局从共享来源补采。重启后未知来源保持部分完整。 */
+  private latestDispatch_: number = 0;
   /** 待办/历史/展示集合本身持轻量保护；用户浏览期间删除API也不能移走尚未处理的原件。 */
   private queuedLeases_: Set<number> = new Set<number>();
   /** enqueue调用开始即递增，不能让尚在读小型manifest的已知新请求从准入末门旁边漏过。 */
-  private inputRequestGeneration_: number = 0;
   private waking_: Promise<void> | undefined = undefined;
-  private wakeGeneration_: number = 0;
   private wakeRequested_: boolean = false;
 
   constructor(filesDir: string, hooks: SessionRecoveryHooks) { this.filesDir_ = filesDir; this.hooks_ = hooks; }
@@ -141,6 +141,7 @@ export class SessionRecoveryCoordinator {
   observeDeletedActivity(activityId: number): void {
     if (this.queuedLeases_.has(activityId)) throw new Error('已保护恢复义务不能确认删除');
     if (!this.launchIdentities_.has(activityId)) return;
+    this.setSettled_(activityId, '');
     this.removedLaunches_.add(activityId); this.boundaryGeneration_++;
   }
 
@@ -196,23 +197,71 @@ export class SessionRecoveryCoordinator {
     this.gate_ = job.catch((): void => {}); return job;
   }
 
+  /** 目录只在结果、历史和展示都关闭时记下稳定原件。并发变更令当前样本作废。 */
+  private isSettled_(state: SessionRecoveryState): boolean {
+    return state.policy === RECOVERY_POLICY && state.outcome !== undefined && state.outcomeRevision > 0
+      && state.historyRevision === state.outcomeRevision && (state.presentationMode === 'history'
+        || state.presentationRevision === state.outcomeRevision);
+  }
+
+  private setSettled_(id: number, version: string): void {
+    if (version === '') {
+      if (this.settled_.delete(id)) this.catalogDirty_ = true;
+    } else if (this.settled_.get(id) !== version) {
+      this.settled_.set(id, version); this.catalogDirty_ = true;
+    }
+  }
+
+  /** 只写已变化的索引，批量迁移一次提交。旧快照迟到写入也须重新匹配全套文件身份才能命中。 */
+  private async flushCatalog_(): Promise<void> {
+    if (!this.catalogDirty_) return;
+    const rows: SettledSession[] = [];
+    this.settled_.forEach((version: string, id: number): void => { rows.push({ id: id, version: version }); });
+    this.catalogDirty_ = false;
+    await saveRecoveryIndex(this.filesDir_, 'settled-v' + RECOVERY_POLICY + '.json', rows);
+  }
+
+  /** 一项真正完成后核对已经落盘的状态，再保存可复用的身份。仅后台运行。 */
+  private async certify_(id: number): Promise<void> {
+    const before = await settledRecoveryVersion(this.filesDir_, id);
+    if (before.length === 0 || this.settled_.get(id) === before) return;
+    const manifest = await ledgerManifestAsync(this.filesDir_, id);
+    if (manifest === null || manifest.state === LedgerState.RUNNING) return;
+    const state = await readRecoveryStateAsync(this.filesDir_, this.session_(manifest));
+    if (this.isSettled_(state) && state.inputKey === await this.inputKey_(manifest)
+      && await this.artifactsMatch_(manifest, state) && before === await settledRecoveryVersion(this.filesDir_, id)) {
+      this.setSettled_(id, before);
+    }
+  }
+
   /** 冷启动只读小型身份/发布文件。旧展示回执没有输入收据，必须实际核验后迁移。 */
   private async bootstrap_(): Promise<void> {
     this.queue_ = await readRecoveryQueueAsync(this.filesDir_);
     this.syncQueuedLeases_();
-    // 一次真实metadata发现既供迁移，也供后继界限；不能为每个旧局再list/lstat全部目录。
-    const entries: LedgerManifest[] = (await ledgerLaunchManifestsAsync(this.filesDir_))
-      .sort((left: LedgerManifest, right: LedgerManifest): number => left.startedAt - right.startedAt);
-    const manifests: Map<number, LedgerManifest> = new Map<number, LedgerManifest>();
-    this.launchOrder_ = []; this.launchIdentities_.clear(); this.nextLaunchById_.clear();
-    this.removedLaunches_.clear();
-    for (const manifest of entries) { this.protectQueued_(manifest.activityId);
-      manifests.set(manifest.activityId, manifest); this.observeLaunch_(manifest); }
-    // 上次进程已登记但game baseline尚未出现的意图也是保守边界；只有明确同token撤回才移除。
-    for (const id of this.queue_.activeIds) if (!manifests.has(id)) this.observeIntent_(id, '');
+    const persisted = await readRecoveryIndex<SettledSession>(this.filesDir_, 'settled-v' + RECOVERY_POLICY + '.json');
+    for (const row of persisted) if (row && Number.isSafeInteger(row.id) && typeof row.version === 'string') this.settled_.set(row.id, row.version);
+    const entries = (await ledgerRecoveryDirectoryAsync(this.filesDir_)).filter((row: LedgerRecoveryRow): boolean => row.category === 'launch');
+    const known = new Set<number>();
+    for (const row of entries) {
+      known.add(row.activityId);
+      this.observeBoundary_(row.activityId, JSON.stringify({ activityId: row.activityId, startedAt: row.startedAt,
+        runNonce: row.runNonce, ownerPid: row.ownerPid }));
+      if (row.deleted === true) this.removedLaunches_.add(row.activityId);
+    }
+    for (const id of Array.from(this.settled_.keys())) if (!known.has(id) || this.removedLaunches_.has(id)) this.setSettled_(id, '');
+    for (const id of this.queue_.activeIds) if (!known.has(id)) this.observeIntent_(id, '');
     if (this.queue_.bootstrapIds.length === 0) {
-      const ids: number[] = entries.map((entry: LedgerManifest): number => entry.activityId)
-        .sort((a: number, b: number): number => a - b);
+      const outstanding = new Set<number>(this.queue_.activeIds.concat(this.queue_.pendingIds, this.queue_.resultIds, this.queue_.historyIds ?? []));
+      const ids: number[] = [];
+      for (const row of entries) {
+        const id = row.activityId;
+        if (row.deleted === true) continue;
+        if (!outstanding.has(id) && row.state !== LedgerState.RUNNING && this.settled_.has(id)
+          && this.settled_.get(id) === await settledRecoveryVersion(this.filesDir_, id)) continue;
+        ids.push(id);
+      }
+      if (ids.length === 0) { await this.flushCatalog_(); return; }
+      ids.sort((left: number, right: number): number => left - right);
       await this.mutate_((queue): void => { queue.bootstrapIds = ids; queue.bootstrapCursor = 0; });
       this.stats_.bootstrapCommits++;
     }
@@ -222,8 +271,9 @@ export class SessionRecoveryCoordinator {
       const decisions: BootstrapDecision[] = [];
       for (let cursor = start; cursor < end; cursor++) {
         const id = this.queue_.bootstrapIds[cursor];
-        const manifest = manifests.get(id);
-        if (manifest === undefined) throw new Error('迁移活动清单丢失或损坏，未处理批次游标保留');
+        const before = await settledRecoveryVersion(this.filesDir_, id);
+        const manifest = await ledgerManifestAsync(this.filesDir_, id);
+        if (manifest === null) throw new Error('迁移活动清单丢失或损坏，未处理批次游标保留');
         const session = this.session_(manifest);
         const state = await readRecoveryStateAsync(this.filesDir_, session);
         const active = manifest.state === LedgerState.RUNNING || this.queue_.activeIds.includes(id);
@@ -242,6 +292,9 @@ export class SessionRecoveryCoordinator {
             critical = key !== state.inputKey;
             needsHistory = !critical && !await this.artifactsMatch_(manifest, state);
           }
+          if (!critical && !needsHistory && this.isSettled_(state) && before !== ''
+            && before === await settledRecoveryVersion(this.filesDir_, id)) this.setSettled_(id, before);
+          else this.setSettled_(id, '');
           decisions.push({ id: id, pending: critical, active: active, result: result, history: !critical && needsHistory });
         } else {
           const key = await this.inputKey_(manifest);
@@ -266,6 +319,7 @@ export class SessionRecoveryCoordinator {
     }
     await this.mutate_((queue): void => { queue.bootstrapIds = []; queue.bootstrapCursor = 0; });
     this.stats_.bootstrapCommits++;
+    await this.flushCatalog_();
   }
 
   /** 活动ID本来就是启动时间；身份损坏不能参与边界推断或让未来游戏落到旧局。 */
@@ -367,101 +421,47 @@ export class SessionRecoveryCoordinator {
     return { producerKey: producerKey, inputKey: inputKey };
   }
 
-  /** 派发游戏之前调用并等待耐久完成，退出后可直接按ID发现journal，不扫描全部历史。 */
+  /**
+   * 派发方在第一个 await 之前发布内存边界，立即使旧复制的提交守卫失效。
+   * 返回值只供诊断回读，真实派发不等待它。并发启动和真实 JVM 互斥由派发方负责。
+   */
   async trackLaunch(activityId: number, intentToken: string = ''): Promise<void> {
-    await this.initialize();
-    if (!Number.isSafeInteger(activityId) || activityId <= 0) throw new Error('启动意图活动身份无效');
-    if (intentToken.length > 0 && !new RegExp('^[a-zA-Z0-9-]{1,128}$').test(intentToken)) throw new Error('启动意图token无效');
-    const existingJob = this.admissionJobs_.get(activityId);
-    if (existingJob !== undefined && this.admissionTokens_.get(activityId) === intentToken) return existingJob;
-    if (this.admittedLaunches_.size > 0 && !this.admittedLaunches_.has(activityId)) {
-      throw new Error('已有另一启动准入意图，等待其派发或同身份撤回');
-    }
-    if (this.admittedLaunches_.has(activityId)) {
-      if (this.admissionTokens_.get(activityId) !== intentToken) throw new Error('同活动已有不同启动准入token，原意图保留');
-      if (this.grantedLaunches_.has(activityId)) return;
-      // 只有成功返回的grant才可复用。失败保留的reserved同token必须重新完成全部保护事务。
-    }
-    // JS owner中从初检到占位没有任何await；两个不同ID即使同时进入也不能跨过同一准入门。
-    this.admittedLaunches_.add(activityId); this.admissionTokens_.set(activityId, intentToken);
-    const job = this.admitLaunch_(activityId, intentToken); this.admissionJobs_.set(activityId, job);
-    try { await job; this.grantedLaunches_.add(activityId); }
+    if (!Number.isSafeInteger(activityId) || activityId <= 0
+      || intentToken.length > 0 && !new RegExp('^[a-zA-Z0-9-]{1,128}$').test(intentToken)) throw new Error('启动诊断身份无效');
+    const previousToken = this.admissionTokens_.get(activityId);
+    if (previousToken !== undefined && previousToken !== intentToken) throw new Error('同活动已有不同启动意图');
+    if (this.latestDispatch_ !== activityId) this.boundaryGeneration_++;
+    this.latestDispatch_ = activityId;
+    this.observeIntent_(activityId, intentToken);
+    const pending = this.admissionJobs_.get(activityId);
+    if (pending !== undefined) return pending;
+    this.admittedLaunches_.add(activityId);
+    this.admissionTokens_.set(activityId, intentToken);
+    const job = this.persistIntent_(activityId, intentToken);
+    this.admissionJobs_.set(activityId, job);
+    try { await job; }
     catch (error) {
-      // 只有明确从未发布意图/active队列才能释放纯内存占位；可见或耐久未知字节都交同token失败原件撤回。
-      if (!this.queue_.activeIds.includes(activityId)
-        && (await readRecoveryTextAsync(this.filesDir_ + '/logs/recovery/intents/' + activityId + '.json', 4096)).length === 0) {
-        this.admittedLaunches_.delete(activityId); this.admissionTokens_.delete(activityId); this.withdrawIntentBoundary_(activityId);
-        this.grantedLaunches_.delete(activityId);
+      if (!this.queue_.activeIds.includes(activityId)) {
+        this.admittedLaunches_.delete(activityId);
+        this.admissionTokens_.delete(activityId);
       }
       throw error as Error;
     } finally { if (this.admissionJobs_.get(activityId) === job) this.admissionJobs_.delete(activityId); }
   }
 
-  private async admitLaunch_(activityId: number, intentToken: string): Promise<void> {
-    if (intentToken.length > 0) {
-      if (!new RegExp('^[a-zA-Z0-9-]{1,128}$').test(intentToken)) throw new Error('启动意图token无效');
-      const directory: string = this.filesDir_ + '/logs/recovery/intents';
+  /** 只写本次诊断意图。历史核对挂起、晚写和落盘失败均保留其独立的诊断语义。 */
+  private async persistIntent_(activityId: number, token: string): Promise<void> {
+    if (token.length > 0) {
+      const directory = this.filesDir_ + '/logs/recovery/intents';
       await ensureEvidenceDirectoryAsync(directory);
-      const path: string = directory + '/' + activityId + '.json';
-      const text: string = JSON.stringify({ schema: 1, activityId: activityId, intentToken: intentToken });
-      const existing: string = await readRecoveryTextAsync(path, 4096);
-      if (existing.length > 0 && existing !== text) throw new Error('同活动已有不同启动意图，原件保留');
-      if (existing.length === 0) await writeEvidenceTextAtomicAsync(path, text);
+      const path = directory + '/' + activityId + '.json';
+      const text = JSON.stringify({ schema: 1, activityId: activityId, intentToken: token });
+      const previous = await readRecoveryTextAsync(path, 4096);
+      if (previous.length > 0 && previous !== text) throw new Error('启动意图冲突，保留原件');
+      if (previous.length === 0) await writeEvidenceTextAtomicAsync(path, text);
     }
+    await this.prepareColdAdmission();
     await this.mutate_((queue): void => { queue.activeIds.push(activityId); });
-    this.observeIntent_(activityId, intentToken);
-    // 先推进边界使旧准备失效，再等待其全部发布IO真实settled，调用方此后才能触碰新局mutable源。
-    const active = this.activeRecovery_;
-    if (active !== undefined) await active.catch((): void => { /* 原错误仍由原恢复Promise及持久待办报告。 */ });
-    const draining = this.draining_;
-    if (draining !== undefined) await draining.catch((): void => {});
-    const waking = this.waking_;
-    if (waking !== undefined) await waking;
-    if (this.hooks_.beforeGameAdmission !== undefined) await this.hooks_.beforeGameAdmission();
-    if (!this.hooks_.isIdle()) throw new Error('游戏启动准入时进程活跃或状态未知，意图保留');
-    if (this.splitAdmission_) await this.drainInternal_(true);
-    // 只保护即将被新游戏覆盖的最近一局mutable来源。更早局的独立归档迁移继续后台排队，
-    // 这一完整事务同样包括copy/Evidence/canonical/native rename，结束之后才返回派发端。
-    const lastBoundary = this.launchOrder_.filter((id: number): boolean => id < activityId).pop();
-    // 最近来源owner已被用户/保留策略明确删除时，不读取其不存在的manifest，也不倒退选择更早局。
-    // 更早局的nextLaunch界限仍包含这份已删除启动事实，后来的global日志不得重新归给它。
-    const previous = lastBoundary !== undefined && !this.removedLaunches_.has(lastBoundary) ? lastBoundary : undefined;
-    if (this.splitAdmission_ && previous !== undefined && (this.queue_.historyIds ?? []).includes(previous)) {
-      const manifest = await ledgerManifestAsync(this.filesDir_, previous);
-      if (manifest === null) throw new Error('新游戏覆盖来源保护清单不可读，启动意图保留');
-      const recovery = this.recover_(manifest, true, true); this.activeRecovery_ = recovery;
-      try { await recovery; }
-      finally { if (this.activeRecovery_ === recovery) this.activeRecovery_ = undefined; }
-      if (this.queue_.pendingIds.includes(previous)) throw new Error('游戏启动前来源保护出现新输入，需再次恢复');
-      await this.mutate_((queue): void => { queue.historyIds = (queue.historyIds ?? []).filter((id): boolean => id !== previous); });
-    }
-    while (this.splitAdmission_) {
-      if (!this.hooks_.isIdle()) throw new Error('游戏启动准入期间进程状态变化，意图保留');
-      // 再读marker/平台publication及已知active，随后专属必要drain；新消息不要求等待所有旧历史。
-      await this.wake(); await this.drainInternal_(true);
-      if (this.hooks_.beforeGameAdmission !== undefined) await this.hooks_.beforeGameAdmission();
-      const requestGeneration = this.inputRequestGeneration_;
-      const wakeGeneration = this.wakeGeneration_;
-      const boundary = this.boundary_(activityId);
-      if (previous !== undefined) {
-        const manifest = await ledgerManifestAsync(this.filesDir_, previous);
-        if (manifest === null) throw new Error('游戏准入末门无法读取上局保护清单');
-        const state = await readRecoveryStateAsync(this.filesDir_, this.session_(manifest));
-        if (state.inputKey !== await this.inputKey_(manifest)) { await this.enqueue(previous); continue; }
-      }
-      // 最后一段异步producer核验之后，经同owner门廉价复核已知输入世代/义务/边界/锁。
-      // 这一回调成功到Promise返回之间没有文件IO；dispatch之后的新事实仍由自身journal义务恢复。
-      let admitted = false;
-      const check = this.gate_.then((): void => {
-        admitted = requestGeneration === this.inputRequestGeneration_ && this.queue_.pendingIds.length === 0
-          && wakeGeneration === this.wakeGeneration_ && this.waking_ === undefined
-          && this.platformApplied_ === this.platformEpoch_ && this.platformRetryApplied_ === this.platformRetryEpoch_
-          && this.boundaryCurrent_(activityId, boundary) && this.hooks_.isIdle()
-          && (this.hooks_.admissionBarrierCurrent === undefined || this.hooks_.admissionBarrierCurrent());
-      });
-      this.gate_ = check.catch((): void => {}); await check;
-      if (admitted) break;
-    }
   }
 
   /**
@@ -484,6 +484,9 @@ export class SessionRecoveryCoordinator {
       throw new Error('同启动意图已有不同派发失败原件，双方原文已保留等待核实');
     }
     if (existing.length === 0) await writeEvidenceTextAtomicAsync(path, text);
+    // 失败回报可先于后台意图落盘。只在诊断撤回端等待自己那次登记。
+    const registering = this.admissionJobs_.get(activityId);
+    if (registering !== undefined) await registering.catch((): void => {});
     // 独立错误原文不依赖bootstrap成功；队列初始化失败仍可留下本次未派发的可信事实。
     await this.initialize();
     let withdrawn: boolean = false;
@@ -497,7 +500,7 @@ export class SessionRecoveryCoordinator {
         this.filesDir_ + '/game-exits/' + activityId + '.json', ledgerDirOf(this.filesDir_, activityId) + '/game-terminal.json']) {
         if ((await readRecoveryTextAsync(path)).length > 0) return;
       }
-      const marker = await SessionMarker.readPendingAsync(this.filesDir_);
+      const marker = await SessionMarker.readPendingAsync(this.filesDir_, activityId);
       if (marker?.startedAt === activityId || !this.hooks_.isIdle()) return;
       const next = copyQueue(this.queue_);
       next.activeIds = next.activeIds.filter((id): boolean => id !== activityId);
@@ -508,7 +511,6 @@ export class SessionRecoveryCoordinator {
       this.withdrawIntentBoundary_(activityId);
       this.admittedLaunches_.delete(activityId);
       this.admissionTokens_.delete(activityId);
-      this.grantedLaunches_.delete(activityId);
     });
     this.gate_ = job.catch((): void => {}); await job; return withdrawn;
   }
@@ -531,7 +533,6 @@ export class SessionRecoveryCoordinator {
 
   /** 新原件/平台证据请求合并为一份待办；运行中追加同ID会推进世代，旧回调不能清走它。 */
   async enqueue(activityId: number): Promise<void> {
-    this.inputRequestGeneration_++;
     await this.initialize();
     const manifest = await ledgerManifestAsync(this.filesDir_, activityId);
     if (manifest?.category === 'launch') this.observeLaunch_(manifest);
@@ -547,11 +548,10 @@ export class SessionRecoveryCoordinator {
 
   /**
    * 前台仅检查已知active/pending ID及marker；无变化时不枚举game-exits或全部账本。
-   * marker入队和同身份清除占用短owner门，新游戏trackLaunch完成后才能派发，避免旧清理跨局。
+   * 标记按独占文件名消费，后台恢复不占用新局派发。
    */
   wake(): Promise<void> {
     if (this.waking_ !== undefined) { this.wakeRequested_ = true; return this.waking_; }
-    this.wakeGeneration_++;
     const job = (async (): Promise<void> => {
       do { this.wakeRequested_ = false; await this.wakeInternal_(); } while (this.wakeRequested_);
     })(); this.waking_ = job;
@@ -565,8 +565,8 @@ export class SessionRecoveryCoordinator {
     if (!this.hooks_.isIdle()) return;
     const platformKey = await readRecoveryTextAsync(this.filesDir_ + '/logs/platform-events/publication.json', 4096);
     if (platformKey !== this.platformPublicationKey_) { this.platformPublicationKey_ = platformKey; this.platformEpoch_++; }
-    const marker = await SessionMarker.readPendingAsync(this.filesDir_);
-    if (marker !== null) {
+    const markers = await SessionMarker.pendingAsync(this.filesDir_, true);
+    for (const marker of markers) {
       // sole旧marker没有账本时先耐久保留会话身份；只建legacy最小清单，不伪造capture/完整性。
       await ledgerEnsureLegacyLaunchAsync(this.filesDir_, marker.startedAt, { category: 'launch',
         title: marker.version, gameVersionId: marker.version, mcDir: marker.mcDir });
@@ -579,15 +579,14 @@ export class SessionRecoveryCoordinator {
     // 已知在运行的一局可能没有marker（JVM更早退出）；按ID检查并加入待办即可。
     for (const id of this.queue_.activeIds.slice()) {
       if (await this.reconcileLaunchDispatchFailure_(id)) continue;
-      if (this.admittedLaunches_.has(id)) {
+      if (this.admittedLaunches_.has(id) || !this.launchIdentities_.has(id) || this.launchIdentities_.get(id)?.startsWith('intent:')) {
         const manifest = await ledgerManifestAsync(this.filesDir_, id);
         if (manifest === null) continue; // 本进程已经准入但尚未建baseline，不能把正常派发窗口当清单丢失。
         if (!this.hooks_.isIdle()) return;
-        if (marker?.startedAt !== id && (await readRecoveryTextAsync(this.filesDir_ + '/game-exits/' + id + '.json', 65536)).length === 0
+        if (id === this.latestDispatch_ && !markers.some((item: McSessionInfo): boolean => item.startedAt === id) && (await readRecoveryTextAsync(this.filesDir_ + '/game-exits/' + id + '.json', 65536)).length === 0
           && (await readRecoveryTextAsync(ledgerDirOf(this.filesDir_, id) + '/game-terminal.json', 65536)).length === 0) continue;
         this.observeLaunch_(manifest); this.admittedLaunches_.delete(id);
         this.admissionTokens_.delete(id);
-        this.grantedLaunches_.delete(id);
       }
       await this.enqueue(id);
     }
@@ -605,47 +604,67 @@ export class SessionRecoveryCoordinator {
     return job;
   }
 
-  private async drainInternal_(gameAdmission: boolean = false): Promise<void> {
+  private async drainInternal_(): Promise<void> {
+    // 一轮只尝试同一失败项一次，保留原世代供明确重试，其余活动继续完成。
+    let firstError: Error | undefined;
+    let platformFailed = false;
+    let retryFailed = false;
+    const failedIds = new Set<number>();
     while (this.hooks_.isIdle()) {
-      if (this.admittedLaunches_.size > 0 && !gameAdmission) break;
       // 背景完整事务最多一局。必要义务只等这一局在途发布settled，然后立即获得优先权；
       // 不等待整条历史Promise，因此首页和新增平台事实不会被128局历史队列串行挡住。
       const active = this.activeRecovery_;
       if (active !== undefined) { await active.catch((): void => {}); continue; }
-      if (this.platformRetryApplied_ !== this.platformRetryEpoch_) {
+      if (!retryFailed && this.platformRetryApplied_ !== this.platformRetryEpoch_) {
         const epoch: number = this.platformRetryEpoch_;
         // 已归属未完成报告只按耐久小集合补采；没有新发布时不会再次发现全部平台原件。
-        for (const id of await retryPlatformEventFilesAsync(this.filesDir_)) await this.enqueue(id);
-        this.platformRetryApplied_ = epoch;
+        try {
+          for (const id of await retryPlatformEventFilesAsync(this.filesDir_)) await this.enqueue(id);
+          this.platformRetryApplied_ = epoch;
+        } catch (error) {
+          retryFailed = true; firstError = error as Error;
+          if (error instanceof PlatformArchiveIncomplete) for (const id of error.changedIds) await this.enqueue(id);
+        }
       }
-      if (this.platformApplied_ !== this.platformEpoch_) {
+      if (!platformFailed && this.platformApplied_ !== this.platformEpoch_) {
         const epoch = this.platformEpoch_;
-        const affected = await archivePlatformEventFilesAsync(this.filesDir_);
-        for (const id of affected) await this.enqueue(id);
-        this.platformApplied_ = epoch;
+        try {
+          for (const id of await archivePlatformEventFilesAsync(this.filesDir_)) await this.enqueue(id);
+          this.platformApplied_ = epoch;
+        } catch (error) {
+          platformFailed = true;
+          if (firstError === undefined) firstError = error as Error;
+          if (error instanceof PlatformArchiveIncomplete) for (const id of error.changedIds) await this.enqueue(id);
+        }
       }
-      const id: number | undefined = this.queue_.pendingIds[0];
+      const id = this.queue_.pendingIds.find((value: number): boolean => !failedIds.has(value));
       if (id === undefined) {
         await this.gate_;
+        if (firstError !== undefined && !this.queue_.pendingIds.some((value: number): boolean => !failedIds.has(value))) break;
         if (this.queue_.pendingIds.length === 0 && this.candidateInputsChanged_
-          && (!this.deferHistoricalCandidates_ || this.criticalCandidatesChanged_ || gameAdmission)) {
+          && (!this.deferHistoricalCandidates_ || this.criticalCandidatesChanged_)) {
           this.candidateInputsChanged_ = false; this.criticalCandidatesChanged_ = false; this.platformEpoch_++; continue;
         }
         if (this.queue_.pendingIds.length === 0 && this.platformApplied_ === this.platformEpoch_) break;
         continue;
       }
       const request = this.requests_.get(id) ?? 0;
-      const manifest = await ledgerManifestAsync(this.filesDir_, id);
-      if (manifest === null) throw new Error('待恢复活动清单丢失或损坏，原件和待办保留等待重试');
-      const recovery = this.recover_(manifest, false, gameAdmission); this.activeRecovery_ = recovery;
-      try { await recovery; }
-      finally { if (this.activeRecovery_ === recovery) this.activeRecovery_ = undefined; }
+      try {
+        const manifest = await ledgerManifestAsync(this.filesDir_, id);
+        if (manifest === null) throw new Error('待恢复活动清单丢失或损坏，保留活动 ' + id);
+        const recovery = this.recover_(manifest); this.activeRecovery_ = recovery;
+        try { await recovery; } finally { if (this.activeRecovery_ === recovery) this.activeRecovery_ = undefined; }
+      } catch (error) {
+        failedIds.add(id); if (firstError === undefined) firstError = error as Error;
+        continue;
+      }
       await this.mutate_((queue): void => {
         if ((this.requests_.get(id) ?? 0) === request) queue.pendingIds = queue.pendingIds.filter((value): boolean => value !== id);
-        if (manifest !== null) queue.activeIds = queue.activeIds.filter((value): boolean => value !== id);
+        queue.activeIds = queue.activeIds.filter((value): boolean => value !== id);
       });
     }
-    if (this.hooks_.isIdle()) await ledgerFlushMaintenanceAsync(this.filesDir_);
+    if (this.hooks_.isIdle()) { await this.flushCatalog_(); await ledgerFlushMaintenanceAsync(this.filesDir_); }
+    if (firstError !== undefined) throw firstError;
   }
 
   /** 低优先补迁只在前台空闲逐局执行；每局真实异步IO让步，必要队列始终先处理。 */
@@ -659,21 +678,27 @@ export class SessionRecoveryCoordinator {
   private async migrateHistory_(): Promise<void> {
     await this.initialize();
     this.deferHistoricalCandidates_ = true;
+    let failure: Error | undefined;
+    const failedIds = new Set<number>();
     try {
-    while (this.hooks_.isIdle() && (this.hooks_.canMigrate === undefined || this.hooks_.canMigrate())
-      && this.admittedLaunches_.size === 0) {
+    while (this.hooks_.isIdle() && (this.hooks_.canMigrate === undefined || this.hooks_.canMigrate())) {
       await this.drain_();
-      if (!this.hooks_.isIdle() || this.admittedLaunches_.size > 0
+      if (!this.hooks_.isIdle()
         || this.hooks_.canMigrate !== undefined && !this.hooks_.canMigrate()) break;
-      const id = (this.queue_.historyIds ?? [])[0]; if (id === undefined) break;
+      const id = (this.queue_.historyIds ?? []).find((value: number): boolean => !failedIds.has(value));
+      if (id === undefined) break;
       const manifest = await ledgerManifestAsync(this.filesDir_, id);
-      if (manifest === null) throw new Error('历史迁移活动清单不可读，未完成义务保留');
+      if (manifest === null) {
+        failedIds.add(id); failure = new Error('活动 ' + id + ' 的历史清单不可读，保留待办'); continue;
+      }
       // await读取期间critical drain可能开始。复核并让其先完成，不并发两条发布事务。
       if (this.activeRecovery_ !== undefined || this.queue_.pendingIds.length > 0) continue;
-      if (this.admittedLaunches_.size > 0 || !this.hooks_.isIdle()) break;
+      if (!this.hooks_.isIdle()) break;
       const recovery = this.recover_(manifest, true); this.activeRecovery_ = recovery;
       try { await recovery; }
-      finally { if (this.activeRecovery_ === recovery) this.activeRecovery_ = undefined; }
+      catch (error) {
+        failedIds.add(id); if (failure === undefined) failure = error as Error; continue;
+      } finally { if (this.activeRecovery_ === recovery) this.activeRecovery_ = undefined; }
       await this.mutate_((queue): void => { queue.historyIds = (queue.historyIds ?? []).filter((value): boolean => value !== id); });
     }
     } finally { this.deferHistoricalCandidates_ = false; }
@@ -681,10 +706,11 @@ export class SessionRecoveryCoordinator {
     // 游戏已经准入时drain保留旗标；下一明确空闲wake或专属准入drain会续办。
     await this.drain_();
     this.hooks_.changed();
+    if (failure !== undefined) throw failure;
   }
 
   /** 完整裁决只有输入变化时执行；同结局新证据仍走单局提交，而历史/展示按结果版本去重。 */
-  private async recover_(manifest: LedgerManifest, historyOnly: boolean = false, gameAdmission: boolean = false): Promise<void> {
+  private async recover_(manifest: LedgerManifest, historyOnly: boolean = false): Promise<void> {
     acquireEvidenceLease(this.filesDir_, manifest.activityId);
     try {
     const id = manifest.activityId; const session = this.session_(manifest);
@@ -708,17 +734,15 @@ export class SessionRecoveryCoordinator {
     const artifactsMatch = await this.artifactsMatch_(current, state);
     if (key !== state.inputKey || state.policy !== RECOVERY_POLICY || !artifactsMatch) {
       const boundary = this.boundary_(id); const nextLaunchAt = boundary.nextLaunchAt;
-      // intent已经耐久建立但还没有获准碰新局来源。仅这份真正的派发互斥允许旧来源
-      // 在intent时间已到之后补采；已有canonical后继或非owner新输入继续沿旧保守边界拒绝。
-      const protectedIntentBoundary = gameAdmission && this.admittedLaunches_.has(nextLaunchAt)
-        && this.launchIdentities_.get(nextLaunchAt)?.startsWith('intent:') === true;
+      // 跨进程重建后不凭时间戳猜测共享日志归属。只有亲自观测的最新局且仍无后继时才可补采。
+      const allowShared = id === this.latestDispatch_ && nextLaunchAt === 0;
       const terminal = await readLedgerGameTerminalAsync(this.filesDir_, id);
       // game-terminal是生产者事实，不是免于平台/真实报告复核的最终判决。
       this.stats_.resolverCalls++;
       let outcome: LedgerOutcome;
       try {
         outcome = await prepareRecoveredSessionOutcome(this.filesDir_, id, nextLaunchAt, terminal?.outcome,
-          (): boolean => this.boundaryCurrent_(id, boundary) && this.hooks_.isIdle(), protectedIntentBoundary);
+          (): boolean => this.boundaryCurrent_(id, boundary) && this.hooks_.isIdle(), allowShared);
       } catch (error) {
         if (error instanceof EvidencePreparationStaleError && !this.boundaryCurrent_(id, boundary)) {
           this.stats_.staleRejected++; await this.enqueue(id); return;
@@ -740,6 +764,7 @@ export class SessionRecoveryCoordinator {
       try {
         commit = await ledgerEndAsync(this.filesDir_, id, outcome, { nextLaunchAt: nextLaunchAt, inputKey: key,
           expectedManifestRevision: latest.revision, capturePrepared: true, repairArtifacts: !artifactsMatch,
+          allowSharedSources: allowShared,
           commitGuard: (): boolean => this.boundaryCurrent_(id, boundary) && this.hooks_.isIdle() });
       } catch (error) {
         if (error instanceof EvidencePreparationStaleError && !this.boundaryCurrent_(id, boundary)) {
@@ -781,6 +806,7 @@ export class SessionRecoveryCoordinator {
       await this.mutate_((queue): void => { queue.resultIds.push(id); });
       this.hooks_.changed();
     }
+    if (this.isSettled_(state)) await this.certify_(id);
     } finally { releaseEvidenceLease(this.filesDir_, manifest.activityId); }
   }
 
@@ -815,5 +841,7 @@ export class SessionRecoveryCoordinator {
       }
     });
     this.gate_ = job.catch((): void => {}); await job;
+    await this.certify_(activityId);
+    await this.flushCatalog_();
   }
 }

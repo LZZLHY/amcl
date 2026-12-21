@@ -9,7 +9,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { PRODUCT_ROOT, parseJson5 } from './product-contract.mjs';
 import { readUniqueZipEntry } from './zip-entry-buffer.mjs';
-import { computeSdl3PatchsetDigest, artifactEmbedsSdl3Patchset } from './sdl3-patchset-digest.mjs';
+import { readSdl3ArtifactLock } from './lib/sdl3-artifact-lock.mjs';
+import { readWindowPatches, readSdl3SourceCopies } from './sdl3-patchset-digest.mjs';
 import { stripComments, stripStringLiterals } from './lib/source-noise.mjs';
 import { graphicsBootstrapIssues } from './graphics-bootstrap-contract.mjs';
 
@@ -19,8 +20,19 @@ export function addedFile(patch, path) {
   if (!section || !section.includes('new file mode')) return '';
   return section.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1)).join('\n') + '\n';
 }
-export function evaluateMirror(header, patch) {
-  return normalize(header) === addedFile(patch, 'src/video/openharmony/desktop_host_api.h') ? [] : ['SDL desktop ABI header differs from the canonical host header'];
+export function checkDesktopHeaderCopies(copies, readHost, readApplied) {
+  const issues = [];
+  // SDK 配方复制四个宿主头。对照实际目的路径、来源，以及应用补丁后参与编译的正文。
+  for (const name of ['desktop_host_api.h', 'desktop_drop_packet.h', 'gamepad_reader.h', 'gamepad_change_query.h']) {
+    const destination = 'src/video/openharmony/' + name;
+    const canonical = 'entry/src/main/cpp/platform/' + name;
+    if (!copies.some(copy => copy.destination === destination && copy.file === canonical)) {
+      issues.push('SDL desktop header source differs: ' + name);
+    } else if (readApplied && normalize(readApplied(destination)) !== normalize(readHost(canonical))) {
+      issues.push('Applied SDL desktop header differs: ' + name);
+    }
+  }
+  return issues;
 }
 export function evaluateEglDispatch(source, header) {
   const issues = [];
@@ -129,10 +141,9 @@ export function evaluateDesktopGraphicsPeerRouting(launcher, glfwCompat, nativeG
 }
 export function checkDesktopSources(root = PRODUCT_ROOT, sdlRepo = '') {
   const read = p => readFileSync(join(root, p), 'utf8');
-  const header = read('entry/src/main/cpp/platform/desktop_host_api.h');
-  const patch = read('prebuilt/sdl3/patches/0010-openharmony-desktop-services.patch');
-  const issues = evaluateMirror(header, patch);
-  if (normalize(read('entry/src/main/cpp/platform/desktop_drop_packet.h')) !== addedFile(patch, 'src/video/openharmony/desktop_drop_packet.h')) issues.push('SDL drop packet ABI mirror differs');
+  const patch = readWindowPatches(root).map(entry => entry.text).join('\n');
+  const readApplied = sdlRepo ? path => readFileSync(join(sdlRepo, path), 'utf8') : undefined;
+  const issues = checkDesktopHeaderCopies(readSdl3SourceCopies(root), read, readApplied);
   for (const path of ['account/src/main/ets/AccountStorage.ets','feature_system/src/main/ets/PreferenceManager.ets','gamecontrol/src/main/ets/LayoutStore.ets']) {
     const code = stripComments(read(path), 'ts');
     if (!code.includes('ProcessPreferences.open(') || /preferences\.getPreferences(?:Sync)?\(/.test(code)) issues.push(`${path}: shared XML bypasses process snapshot ownership`);
@@ -179,7 +190,6 @@ export function checkDesktopSources(root = PRODUCT_ROOT, sdlRepo = '') {
     if (!adapter.includes(`contextOperations->${operation}(`)) issues.push(`Neutral EGL operation missing: ${operation}`);
   }
   if (/\begl[A-Z]\w*\s*\(/.test(adapter)) issues.push('GLFW lifecycle adapter bypasses neutral operations');
-  if (sdlRepo && normalize(header) !== normalize(readFileSync(join(sdlRepo, 'src/video/openharmony/desktop_host_api.h'), 'utf8'))) issues.push('Applied SDL source ABI mirror differs');
   const ability = parseJson5(read('entry/src/main/module.json5')).module.abilities.find(a => a.name === 'GameAbility');
   if (ability?.process !== ':game' || ability?.launchType !== 'singleton') issues.push('GameAbility private process declaration missing');
   for (const [path, needles] of [
@@ -197,12 +207,10 @@ export function checkDesktopSources(root = PRODUCT_ROOT, sdlRepo = '') {
     ['scripts/build-sdl3-ohos.ps1', ['SDL_AMCL_DESKTOP_HOST:BOOL=ON', 'check-desktop-runtime.mjs']],
   ]) for (const needle of needles) if (!read(path).includes(needle)) issues.push(`${path}: missing ${needle}`);
   const sdl = addedFile(patch, 'src/video/openharmony/SDL_amcldesktop.c');
-  for (const needle of ['amclDesktopHostResolve', 'fullscreen_sequence', 'GetDisplayUsableBounds', 'SetClipboardText']) if (!sdl.includes(needle)) issues.push(`SDL desktop adapter missing ${needle}`);
-  // 发布时核对 SDL 实际应用的手柄 reader 与宿主同一 ABI，而非从历史桌面补丁推断设备资格。
-  if (sdlRepo && normalize(read('entry/src/main/cpp/platform/gamepad_reader.h')) !==
-    normalize(readFileSync(join(sdlRepo, 'src/video/openharmony/gamepad_reader.h'), 'utf8'))) issues.push('Applied SDL gamepad reader ABI differs');
-  if (sdlRepo && normalize(read('entry/src/main/cpp/platform/gamepad_change_query.h')) !==
-    normalize(readFileSync(join(sdlRepo, 'src/video/openharmony/gamepad_change_query.h'), 'utf8'))) issues.push('Applied SDL gamepad change query differs');
+  const desktopSource = sdlRepo ? readFileSync(join(sdlRepo, 'src/video/openharmony/SDL_amcldesktop.c'), 'utf8') : sdl;
+  for (const needle of ['amclDesktopHostResolve', 'ObserveFullscreenCompletion(window, &facts)', 'facts->completed < fullscreen_request.sequence', 'GetDisplayUsableBounds', 'SetClipboardText']) {
+    if (!desktopSource.includes(needle)) issues.push(`SDL desktop adapter missing ${needle}`);
+  }
   return issues;
 }
 export function evaluateDesktopManifest(manifest, metadata, validation) {
@@ -287,7 +295,7 @@ function inspectHap(path, nativeBuild, validation, sdk) {
           if (new RegExp(`\\bU\\s+${forbidden}(?:@|$)`, 'm').test(undefinedSymbols)) issues.push(`API26 raw symbol is a mandatory import: ${forbidden}`);
         }
       }
-      if (lib === 'libSDL3.so' && !artifactEmbedsSdl3Patchset(data, computeSdl3PatchsetDigest().sha256)) issues.push('HAP SDL patchset identity missing');
+      if (lib === 'libSDL3.so' && !data.includes(Buffer.from(readSdl3ArtifactLock(PRODUCT_ROOT).get('version_string') + '\0'))) issues.push('HAP SDL version/recipe identity missing');
       libraries[lib] = { size: data.length, sha256: createHash('sha256').update(data).digest('hex'), symbol };
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }

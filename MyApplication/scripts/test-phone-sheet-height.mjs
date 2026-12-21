@@ -27,7 +27,9 @@ const U = 'entry/src/main/ets/components/PhoneSheetHeightSettings.ets';
 const I = 'entry/src/main/ets/pages/Index.ets';
 const T = 'entry/src/main/ets/pages/tabs/SettingsTab.ets';
 const C = 'entry/src/main/ets/pages/tabs/SettingsCatalog.ets';
-const sourceTexts = Object.fromEntries([S, P, D, U, I, T, C].map(file => [file, fs.readFileSync(path.join(sourceRoot, file), 'utf8')]));
+const FRAME = 'entry/src/main/ets/components/LauncherSheetSurface.ets';
+const MOTION = 'entry/src/main/ets/components/LauncherSheetMotion.ets';
+const sourceTexts = Object.fromEntries([S, P, D, U, I, T, C, FRAME, MOTION].map(file => [file, fs.readFileSync(path.join(sourceRoot, file), 'utf8')]));
 const sha = value => createHash('sha256').update(value).digest('hex');
 const initialHashes = Object.fromEntries(Object.entries(sourceTexts).map(([file, source]) => [file, sha(source)]));
 const startedAt = new Date().toISOString(), groups = [];
@@ -35,6 +37,9 @@ const outputBase = assertExternalOutputPath(requestedOutput ?? resolveWorkspaceP
 const output = path.join(outputBase, 'run-' + startedAt.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z') + '-' + process.pid);
 fs.mkdirSync(output, { recursive: true });
 const previousAppStorage = globalThis.AppStorage;
+const previousSheet = globalThis.SheetType, previousBlur = globalThis.BlurStyle;
+globalThis.SheetType = { BOTTOM: 'bottom', CENTER: 'center' };
+globalThis.BlurStyle = { NONE: 'none' };
 const appStorage = new Map([['screenHeightVp', 1000]]);
 globalThis.AppStorage = { get: key => appStorage.get(key) };
 const log = { warn() {}, info() {} };
@@ -317,10 +322,147 @@ try {
     assert.equal(view.saving, false); assert.equal(f.storage().disk.get(KEY), 65);
     assert.deepEqual(host.publications, [[KEY, 65]]); assert.equal(view.percent, 65);
   });
+  await group('手机横屏卡片相对安全区居中，宽高受限，缩窗和百分比不会挤掉四边留白', () => {
+    for (const [width, height, top, bottom] of [[568, 320, 0, 20], [600, 360, 24, 0],
+      [844, 390, 28, 18], [960, 432, 0, 24], [1024, 460, 32, 24], [1280, 700, 44, 28], [340, 240, 12, 10]]) {
+      let last = 0;
+      for (const percent of [50, 65, 80, 95, 100]) {
+        const card = sizes.phoneSheetCard(F.PHONE, width, height, top, bottom, percent);
+        assert.ok(card.width <= 600 && card.width <= width - 32 && card.width > 0);
+        assert.ok(card.height >= last && card.height > 0 && card.bottom >= Math.max(8, bottom));
+        const topGap = height - card.bottom - card.height;
+        assert.ok(topGap >= Math.max(8, top));
+        assert.ok(Math.abs(topGap - card.bottom) <= Math.max(top, bottom));
+        if (percent >= 80) assert.ok(card.height >= (height - top - bottom) * 0.90);
+        const hidden = [], close = () => hidden.push('dismiss');
+        const o = sizes.fitPhoneSheet({ height: 900, width: 600, showClose: true, dragBar: true,
+          preferType: 'center', onWillDismiss: close, onDisappear: close }, card);
+        assert.equal(o.height - card.bottom, card.height);
+        assert.equal(o.width, card.width); assert.equal(o.backgroundColor, '#00000000');
+        assert.equal(o.dragBar, false); assert.equal(o.showClose, false); assert.equal(o.preferType, 'bottom');
+        assert.equal(o.onWillDismiss, close); assert.equal(o.onDisappear, close); assert.deepEqual(hidden, []);
+        last = card.height;
+      }
+    }
+    for (const [form, width, height] of [[F.TABLET, 1024, 600], [F.PC, 1280, 720], [F.PHONE, 390, 844],
+      [F.PHONE, 720, 720], [F.PHONE, 0, 0], [F.PHONE, 750, NaN], [F.PHONE, Infinity, 390]]) {
+      const card = sizes.phoneSheetCard(form, width, height, 0, 16, 80);
+      assert.equal(card, undefined);
+      const original = Object.freeze({ height: '76%', width: 512, dragBar: true, backgroundColor: '#ffddee' });
+      assert.equal(sizes.fitPhoneSheet(original, card), original);
+    }
+    // 确保用户选择仍会改变充裕窗口的可见高度，不能用固定高度冒充比例。
+    assert.equal(sizes.phoneSheetCard(F.PHONE, 1000, 540, 20, 20, 50).height, 310);
+    assert.equal(sizes.phoneSheetCard(F.PHONE, 1000, 540, 20, 20, 80).height, 496);
+  });
+  await group('真实横屏外框在退场开始时逐帧变清晰，嵌套、回弹和过期回调互不干扰', () => {
+    const card = sizes.phoneSheetCard(F.PHONE, 827, 374, 0, 28, 80);
+    assert.deepEqual(card, { width: 529, height: 331, bottom: 28 });
+    const timers = new Map(), animations = []; let next = 0, reduced = false;
+    const run = () => { const due = [...timers.values()]; timers.clear(); due.forEach(fn => fn()); };
+    const store = { get: k => appStorage.get(k), setOrCreate: (k, v) => appStorage.set(k, v) };
+    // 仅替换平台帧与 UIContext，生产模块原样执行。记录被取消的回调，验证迟到帧不能复活背景。
+    const compiled = compiler.transpileModule(sourceTexts[MOTION], { fileName: MOTION,
+      compilerOptions: { module: compiler.ModuleKind.CommonJS, target: compiler.ScriptTarget.ES2020 } });
+    const motion = {};
+    new Function('exports', 'AppStorage', 'setTimeout', 'clearTimeout', compiled.outputText)(
+      motion, store, fn => { timers.set(++next, fn); return next; }, id => timers.delete(id));
+    const Surface = methods(FRAME, ['card_', 'aboutToAppear', 'aboutToDisappear', 'syncBackdrop_'], {
+      DeviceProfile: { form: () => F.PHONE }, phoneSheetCard: sizes.phoneSheetCard,
+      sheetMotion: motion.sheetMotion, UiMotion: { reduced: () => reduced },
+    });
+    const depth = () => appStorage.get('launcherLandscapeSheetDepth') ?? 0;
+    const blur = () => appStorage.get('launcherLandscapeSheetBlur') ?? 0;
+    const context = { vp2px: vp => vp * 3, createAnimator: options => {
+      const animator = { options, play() { animations.push(this); }, cancel() { this.cancelled = true; } };
+      return animator;
+    } };
+    const open = (link = {}, width = 827) => {
+      const events = [];
+      const options = motion.trackLauncherSheet(link, {
+        onWillDisappear: () => events.push('will'), onDisappear: () => events.push('did'),
+        onWillDismiss: action => { if (action.allow) action.dismiss(); else events.push('blocked'); },
+        onHeightDidChange: px => events.push(px),
+      });
+      const surface = Object.assign(new Surface(), { motion: link, safeTop: 0, safeBottom: 28, getUIContext: () => context,
+        windowWidth: width, windowHeight: 374, percent: 80 });
+      surface.aboutToAppear(); surface.syncBackdrop_(); run();
+      return { surface, options, events, link };
+    };
+    const finish = () => { const anim = animations.at(-1); anim.onFrame(anim.options.end); anim.onFinish(); };
+    const parent = open(); assert.equal(depth(), 1); assert.equal(blur(), 0);
+    const entry = animations.at(-1); assert.deepEqual([entry.options.begin, entry.options.end], [0, 16]);
+    entry.onFrame(6); assert.equal(blur(), 6); finish(); assert.equal(blur(), 16);
+    const nested = open(); finish(); assert.equal(depth(), 2);
+    nested.options.onWillDisappear(); run(); animations.at(-1).onFrame(5); assert.equal(blur(), 16);
+    finish(); nested.surface.aboutToDisappear(); run(); assert.equal(depth(), 1); assert.equal(blur(), 16);
+    const px = (card.height + card.bottom) * 3;
+    parent.options.onHeightDidChange(px / 2); assert.equal(blur(), 8);
+    parent.options.onHeightDidChange(px * 0.75); assert.equal(blur(), 12);
+    parent.options.onHeightDidChange(px); assert.equal(blur(), 16);
+    parent.options.onHeightDidChange(px / 2);
+    parent.options.onWillDismiss({ allow: false }); run(); finish();
+    assert.equal(blur(), 16); assert.ok(parent.events.includes('blocked')); assert.ok(parent.events.includes(px / 2));
+    parent.options.onHeightDidChange(px / 2);
+    parent.options.onWillDismiss({ allow: true, dismiss: () => parent.options.onWillDisappear() });
+    assert.equal(blur(), 8, '退出生命周期内不直接写响应式状态'); run();
+    const exit = animations.at(-1); assert.deepEqual([exit.options.begin, exit.options.end], [8, 0]);
+    exit.onFrame(4); assert.equal(blur(), 4); assert.equal(depth(), 1);
+    parent.options.onHeightDidChange(px); assert.equal(blur(), 4);
+    finish(); assert.equal(blur(), 0, '组件仍挂载时已经清晰'); assert.equal(depth(), 1);
+    parent.options.onDisappear(); parent.surface.aboutToDisappear(); run(); assert.equal(depth(), 0);
+    assert.deepEqual(parent.events.slice(-3), ['will', px, 'did']);
+    const fresh = open(parent.link); finish();
+    exit.onFrame(7); parent.options.onWillDisappear(); parent.surface.aboutToDisappear(); run();
+    assert.equal(depth(), 1); assert.equal(blur(), 16);
+    fresh.surface.windowWidth = 360; fresh.surface.syncBackdrop_(); assert.equal(depth(), 0); assert.equal(blur(), 0);
+    fresh.surface.windowWidth = 827; fresh.surface.syncBackdrop_(); run(); finish(); assert.equal(blur(), 16);
+    fresh.options.onWillDisappear(); run(); const retiring = animations.at(-1);
+    fresh.surface.aboutToDisappear(); run(); retiring.onFrame(14); retiring.onFinish();
+    assert.equal(blur(), 0); assert.equal(depth(), 0); assert.ok(retiring.cancelled);
+    reduced = true;
+    const length = animations.length, quiet = open(); assert.equal(blur(), 16);
+    quiet.options.onWillDisappear(); run(); assert.equal(blur(), 0); assert.equal(animations.length, length);
+    quiet.surface.aboutToDisappear(); run();
+    const portrait = open({}, 360); assert.equal(blur(), 0); assert.equal(depth(), 0);
+    portrait.options.onWillDisappear(); portrait.surface.aboutToDisappear(); run(); assert.equal(timers.size, 0);
+  });
+  await group('启动器的每个 bindSheet 都使用共同卡片，包含嵌套登录与独立路由', () => {
+    // 声明式绑定需要保持在各自锚点。使用 SDK 语法树检查所有实际的第二实参，遗漏一个入口就失败。
+    const base = path.join(sourceRoot, 'entry/src/main/ets');
+    const hosts = new Set(), links = new Set();
+    for (const rel of fs.readdirSync(base, { recursive: true })) {
+      if (!rel.endsWith('.ets')) continue;
+      const file = path.join(base, rel), source = fs.readFileSync(file, 'utf8');
+      if (!source.includes('.bindSheet(')) continue;
+      const ast = compiler.createSourceFile(file, source, compiler.ScriptTarget.Latest, true);
+      function walk(node) {
+        if (compiler.isCallExpression(node) && node.expression.name?.getText(ast) === 'bindSheet') {
+          const builder = node.arguments[1];
+          assert.ok(compiler.isCallExpression(builder) && builder.expression.getText(ast) === 'launcherSheetBody',
+            rel + ' 没有接入统一外框');
+          const tracked = node.arguments[2];
+          assert.ok(compiler.isCallExpression(tracked) && tracked.expression.getText(ast) === 'trackLauncherSheet',
+            rel + ' 未连接退出和拖动回调');
+          const bodyLink = builder.arguments[0].properties.find(p => p.name?.getText(ast) === 'motion');
+          assert.equal(bodyLink?.initializer.getText(ast), tracked.arguments[0].getText(ast), '回调和可见外框需是同一锚点');
+          const anchor = rel + ':' + tracked.arguments[0].getText(ast);
+          assert.ok(!links.has(anchor), '嵌套或相邻面板不能复用同一个连接 ' + anchor);
+          links.add(anchor); hosts.add(path.basename(file));
+        }
+        compiler.forEachChild(node, walk);
+      }
+      walk(ast);
+    }
+    for (const name of ['SettingsTab', 'HomeTab', 'ModBrowsePage', 'Index', 'ActivityLogPage', 'DownloadHistoryPage',
+      'AccountListSheet', 'DeveloperAccountPanel', 'SideloadUpdateContent']) {
+      assert.ok(hosts.has(name + '.ets'), name + ' 未覆盖');
+    }
+  });
   await group('设置页真实SheetOptions采用手机高度并保留非手机呈现和关闭接线', () => {
     const catalog = makePureEtsLoader({}, sourceTexts)(C);
     const SheetType = { CENTER: 'center', BOTTOM: 'bottom' };
-    const Class = methods(T, ['sheetOptions_'], { DeviceForm: F, Breakpoint: B, SheetType,
+    const Class = methods(T, ['sheetOptions_'], { DeviceForm: F, Breakpoint: B, SheetType, ...sizes,
       SETTINGS_WIDE_WIDTH: catalog.SETTINGS_WIDE_WIDTH, detailSheetHeightForLayout: sizes.detailSheetHeightForLayout });
     const view = new Class(); let cancelled = 0, disappeared = 0, dismissed = 0;
     Object.assign(view, { deviceForm: F.PHONE, viewportWidth: 1000, bottomSafeHeight: 20, topSafeHeight: 30,
@@ -330,12 +472,22 @@ try {
     assert.equal(phone.width, undefined); phone.onWillDismiss({ dismiss: () => { dismissed++; } }); phone.onDisappear();
     assert.deepEqual([cancelled, disappeared, dismissed], [1, 1, 1]);
     view.phoneSheetHeightPercent = 50; assert.equal(view.sheetOptions_().height, 475);
+    Object.assign(view, { sheetWindowWidth_: 844, sheetWindowHeight_: 390 });
+    const landscape = view.sheetOptions_();
+    assert.equal(landscape.width, 540); assert.equal(landscape.height, 306);
+    assert.equal(landscape.dragBar, false);
+    landscape.onWillDismiss({ dismiss: () => { dismissed++; } }); landscape.onDisappear();
+    assert.deepEqual([cancelled, disappeared, dismissed], [2, 2, 2]);
     view.deviceForm = F.TABLET;
     const tablet = view.sheetOptions_(); assert.equal(tablet.height, '80%'); assert.equal(tablet.preferType, SheetType.CENTER);
     assert.equal(tablet.width, 480);
   });
 } catch (error) { failure = error; }
-finally { if (previousAppStorage === undefined) delete globalThis.AppStorage; else globalThis.AppStorage = previousAppStorage; }
+finally {
+  for (const [key, previous] of [['AppStorage', previousAppStorage], ['SheetType', previousSheet], ['BlurStyle', previousBlur]]) {
+    if (previous === undefined) delete globalThis[key]; else globalThis[key] = previous;
+  }
+}
 
 const finalHashes = Object.fromEntries(Object.keys(sourceTexts).map(file => [file, sha(fs.readFileSync(path.join(sourceRoot, file), 'utf8'))]));
 const sourceStable = JSON.stringify(initialHashes) === JSON.stringify(finalHashes);

@@ -20,7 +20,9 @@ g++ -std=c++17 -O0 -g -pthread -fmax-errors=2 -I"$repo/tests/download-system/stu
   "$src/relay.cpp" "$src/hmac_sha256.cpp" "$curl_lib" \
   -Wl,--wrap=curl_easy_setopt -Wl,--wrap=curl_easy_perform -Wl,--wrap=curl_multi_info_read -o "$build/native-regression"
 # 默认仍运行完整suite；定向开关选择同一生产执行器中的正文、网关或重定向URL场景。
-if [[ "${AMCL_DOWNLOAD_TEST_SUITE:-}" == relay ]]; then
+if [[ "${AMCL_DOWNLOAD_TEST_SUITE:-}" == preparation ]]; then
+  "$build/native-regression" "$build" --preparation-only
+elif [[ "${AMCL_DOWNLOAD_TEST_SUITE:-}" == relay ]]; then
   "$build/native-regression" "$build" --relay-only
 elif [[ "${AMCL_DOWNLOAD_TEST_SUITE:-}" == redirect-url ]]; then
   "$build/native-regression" "$build" --redirect-url-only

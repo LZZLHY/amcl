@@ -13,24 +13,22 @@ import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { stripComments, stripStringLiterals } from './lib/source-noise.mjs';
 import { hasBootstrapLibraryName } from './check-lwjgl-target-manifest.mjs';
-import { parseSdl3PatchSeries } from './sdl3-patchset-digest.mjs';
+import { readWindowPatches } from './sdl3-patchset-digest.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const PATCH = '0013-openharmony-host-runtime-ownership.patch';
 const SOURCE_PATHS = {
   source: 'entry/src/main/cpp/jvm/mc_launcher.cpp',
   bootstrap: 'entry/src/main/cpp/jvm/runtime_bootstrap_contract.h',
   providers: 'entry/src/main/cpp/jvm/hap_native_provider_contract.h',
   profile: 'launch/src/main/ets/LaunchProfileBuilder.ets',
   gameFacts: 'launch/src/main/ets/GraphicsGameFacts.ets',
-  patch: 'prebuilt/sdl3/patches/' + PATCH,
-  series: 'prebuilt/sdl3/patches/series',
 };
 
 /** 完整读取受检输入；负向测试只替换内存文本，不修改工作树或第三方仓库。 */
 export function loadSdlLaunchSources(root = ROOT) {
-  return Object.fromEntries(Object.entries(SOURCE_PATHS)
-    .map(([key, path]) => [key, readFileSync(join(root, path), 'utf8')]));
+  const patch = readWindowPatches(root).map(entry => entry.text).join('\n');
+  return { patch, ...Object.fromEntries(Object.entries(SOURCE_PATHS)
+    .map(([key, path]) => [key, readFileSync(join(root, path), 'utf8')])) };
 }
 
 /** 去掉注释并屏蔽字符串后按平衡括号取函数体，避免注释/日志伪造函数锚点。 */
@@ -164,7 +162,6 @@ export function analyzeSdlLaunchSources(files) {
     ]) && !/\b(?:setenv|unsetenv|putenv)\s*\(\s*(?:"AMCL_SDL_HOST_RUNTIME"|(?:amcl::envslot::)?kSdlHostRuntimeEnv\b)/.test(source));
     check('bridge-descriptor-first', /if\s*\(publishCallbackBridgeHostV1\(session\)\s*!=\s*JNI_OK\)/.test(publish));
 
-    check('host-runtime-patch-active', parseSdl3PatchSeries(files.series).includes(PATCH));
     const sdl = stripComments(patchedFragments(files.patch, 'src/SDL.c'), { lang: 'c' });
     const host = patchedFragments(files.patch, 'src/core/openharmony/SDL_amclhostruntime.h');
     const events = patchedFragments(files.patch, 'src/events/SDL_events.c');
@@ -172,7 +169,7 @@ export function analyzeSdlLaunchSources(files) {
     check('actual-instance-main-ready', ordered(prepare, [
       'SDL_LockSpinlock(&SDL_amclHostLock)', 'AMCL_SdlHostPrepare(&SDL_amclHostRuntime,',
       'SDL_MainThreadID != thread', 'SDL_SetMainReady();', 'SDL_UnlockSpinlock(&SDL_amclHostLock)',
-    ]) && prepare.includes('SDL_getenv_unsafe("AMCL_SDL_HOST_RUNTIME"), pid, tid)')
+    ]) && ordered(prepare, ['descriptor=SDL_getenv_unsafe("AMCL_SDL_HOST_RUNTIME")', 'AMCL_SdlHostReadDescriptor(descriptor,pid,&identity)', 'AMCL_SdlHostPrepare(&SDL_amclHostRuntime,descriptor,pid,tid)'])
       && prepare.includes('if (result == AMCL_SDL_HOST_FIRST)')
       && prepare.includes('return SDL_AMCL_HostError("prepare", result);')
       && !/\b(?:dlopen|dlsym|SDL_InitSubSystem)\s*\(/.test(prepare));
@@ -183,7 +180,7 @@ export function analyzeSdlLaunchSources(files) {
       'runtime->session != session', 'runtime->pid = pid;',
     ]) && accept.includes('AMCL_SDL_HOST_STANDALONE') && accept.includes('AMCL_SDL_HOST_CHANGED'));
     const pump = functionBody(sdl, 'SDL_AMCL_ValidateEventThread');
-    check('release-pump-thread-identity', pump.includes('mode < 0 || SDL_GetCurrentThreadID() != SDL_MainThreadID')
+    check('release-pump-thread-identity', pump.includes('mode < 0 || SDL_GetCurrentThreadID() != SDL_amclHostThread || SDL_amclHostThread!=SDL_MainThreadID')
       && pump.includes('return SDL_AMCL_HostError("event-pump",')
       && pump.includes('SDL_EventsThreadID') && pump.includes('SDL_VideoThreadID'));
     // 事件函数片段只保留补丁提供的前半段；无需伪造函数闭合来取完整函数体。

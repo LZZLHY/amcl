@@ -21,6 +21,7 @@
 // a patch-level PASS proves that the shipped recipe contains the contract;
 // an applied-source PASS proves that the recipe still lands on the pinned SDL.
 
+import { readSdl3SourceCopies } from './sdl3-patchset-digest.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -218,7 +219,7 @@ export function applySparsePatch(files, text, label = '<patch>') {
   }
 }
 
-export function loadPatchSeries(seriesPath) {
+export function loadPatchSeries(seriesPath, projectRoot = root) {
   const full = path.resolve(seriesPath);
   if (!fs.existsSync(full)) throw new Error(`SDL patch series missing: ${full}`);
   const patchDir = path.dirname(full);
@@ -230,11 +231,11 @@ export function loadPatchSeries(seriesPath) {
   // 从锁定的 SDL core、事件及窗口源原文重放。窗口补丁可在多行注释中间结束，
   // 真实基线保留注释结束符，避免后续创建标志函数被稀疏空洞误判为注释。
   // 其他窗口文件仍保留未知行，不能为通过门禁捏造缺失上游源码。
-  const lockText = fs.readFileSync(path.join(root, 'deps.lock'), 'utf8').replaceAll('\r\n', '\n');
+  const lockText = fs.readFileSync(path.join(projectRoot, 'deps.lock'), 'utf8').replaceAll('\r\n', '\n');
   const section = /(?:^|\n)\[sdl3-native\]\n([\s\S]*?)(?=\n\[|$)/.exec(lockText);
   const pin = section && /^\s*commit\s*=\s*([0-9a-f]{40})\b/m.exec(section[1]);
   if (!pin) throw new Error('SDL source pin missing for complete core context');
-  const fixture = loadSdlHostFixture(root, pin[1]);
+  const fixture = loadSdlHostFixture(projectRoot, pin[1]);
   const sparseFiles = new Map([...fixture.buffers].filter(([rel]) => isContractSource(rel))
     .map(([rel, bytes]) => [rel, bytes.toString('utf8').replaceAll('\r\n', '\n').replace(/\n$/, '').split('\n')]));
   for (const name of names) {
@@ -244,6 +245,9 @@ export function loadPatchSeries(seriesPath) {
   }
   const files = new Map([...sparseFiles].map(([rel, lines]) => [rel,
     lines.map(line => line ?? '#error AMCL_UNAVAILABLE_PATCH_CONTEXT').join('\n') + '\n']));
+  for (const { file, destination } of readSdl3SourceCopies(projectRoot)) {
+    if (isContractSource(destination)) files.set(destination, fs.readFileSync(path.join(projectRoot, file), 'utf8'));
+  }
   if (files.size === 0) throw new Error(`no SDL contract sources reconstructed from ${full}`);
   return { files, mode: 'patch-series', input: full, patches: names };
 }
@@ -605,9 +609,12 @@ export function analyzeFiles(files, metadata = {}) {
   const notifyPresentedOnly = sourceFallback
     ? /OPENHARMONY_WINDOW_PRESENTED[\s\S]{0,1200}OPENHARMONY_AMCL_NotifyFramePresented\s*\(/.test(ohCode)
     : /if\s*\([^)]*OPENHARMONY_WINDOW_PRESENTED[^)]*\)[\s\S]{0,600}\bOPENHARMONY_AMCL_NotifyFramePresented\s*\(/.test(notificationText);
+  // 旧实现直接读取序列，新实现将同一笔读数同时用于回执和日志；两条路径均须比较真实自增。
+  const directSequence = /amcl_last_swap_presented\s*=\s*verify\s*\?\s*runtime->presentSequence\(\)\s*>\s*before_present\s*:\s*result/.test(observedText);
+  const sampledSequence = /const\s+Uint64\s+after_present\s*=\s*verify\s*\?\s*runtime->presentSequence\(\)\s*:\s*0\s*;\s*data->amcl_last_swap_presented\s*=\s*verify\s*\?\s*after_present\s*>\s*before_present\s*:\s*result/.test(observedText);
   const evidenceGated = !helperNotifies || (swapText.includes('OPENHARMONY_AMCL_ObservedSwap')
     && /OPENHARMONY_WINDOW_PRESENTED\s*&&\s*data->amcl_last_swap_presented/.test(observedText)
-    && /amcl_last_swap_presented\s*=\s*verify\s*\?\s*runtime->presentSequence\(\)\s*>\s*before_present\s*:\s*result/.test(observedText));
+    && (directSequence || sampledSequence));
   // 观测包装必须真实调用驱动并原样返回结果；不能仅因出现包装函数名就放过空实现。
   const actualSwap = swapText.includes('SDL_EGL_SwapBuffers') || (swapText.includes('OPENHARMONY_AMCL_ObservedSwap')
     && observedSwap && hasAll(observedSwap.body, ['SDL_EGL_SwapBuffersWithError', 'data->egl_surface',
@@ -1164,7 +1171,7 @@ export function main(argv = process.argv.slice(2)) {
     opt = parseArgs(argv);
     loaded = opt.repo
       ? loadRepo(opt.repo)
-      : loadPatchSeries(opt.series ?? path.join(root, 'prebuilt/sdl3/patches/series'));
+      : loadPatchSeries(opt.series ?? path.join(root, 'prebuilt/sdl3/upstream/series'));
     mergeHostActivationSources(loaded);
   } catch (error) {
     console.error(`SDL3 multiwindow contract: FAIL\n  ${error.message}`);

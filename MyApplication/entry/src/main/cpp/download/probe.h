@@ -15,7 +15,7 @@ extern "C" {
 
 /**
  * 返回 libcurl 版本、TLS backend、feature 列表的可读字符串。
- * 例如："libcurl/8.10.1 OpenSSL/3.3.2 IPv6=1 Threaded=1 Protocols=http,https"
+ * 例如："libcurl/8.23.0 OpenSSL/3.5.10 IPv6=1 Threaded=1 Protocols=http,https"
  *
  * 线程安全：内部静态 std::string，多线程并发调用可能返回陈旧指针。
  *           probe 是诊断用途，不在热路径，不考虑并发。

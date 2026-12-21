@@ -10,7 +10,7 @@
 
 导出计划和公开候选检查共用 [账号边界检查](../../tools/lib/public-accounts.mjs)。来源含其他账号实现、代理、账号方法注册或相关生成物时，整次计划失败。请回到独立的微软专用源提交解决，不能先导入再从公开历史删除。旧发行记录和防止恢复已撤销方法的负向测试继续保留，变动这些测试后须核对实际拒绝行为再更新摘要。
 
-当前公开登录审查快照由已核对的公开提交生成，清单中的 snapshotKind 为 public-microsoft-review，sourceRepository 和 sourceRoot 标明真实来源。它沿用原工程包版本，不对应一次安装包交付。originalRelease 保存上一正式版的来源和原清单摘要。后续正式导出须替换为实际的微软专用导出来源，不能把审查快照标成已发布原件。
+此前的公开登录审查快照由已核对的公开提交生成，清单中的 snapshotKind 为 public-microsoft-review，sourceRepository 和 sourceRoot 标明真实来源。它沿用原工程包版本，不对应一次安装包交付。originalRelease 保存上一正式版的来源和原清单摘要。1.0.9 使用独立的微软专用导出提交。原登录审查快照不对应已发布的安装包。
 
 ## 维护者审查与流程权威
 

@@ -100,6 +100,8 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
  }}};
  storage.set('uiAbilityContext',context);
  const native={configureSideloadInstallRoot:()=>true,
+  // 进程可观测性与真实系统同样区分存活、终止和未知。每个虚拟沙箱只由本用例所有。
+  desktopProcessId:()=>101,desktopProcessAlive:pid=>pid===101||pid===102?1:pid===103?-1:0,
   acquireSideloadFileLease:()=>{if(kitfs.accessSync('/sandbox/sideload-update/install-fence.json'))return 0;counters.leases++;return counters.leases+1;},
   releaseSideloadFileLease(){counters.leases--;return true;},mcIsRunning:()=>false,desktopGameProcessState:()=>child,cancelSideloadPow(){},
   async runJavaProcessor(_files,_jdk,_xmx,_cp,_main,args){

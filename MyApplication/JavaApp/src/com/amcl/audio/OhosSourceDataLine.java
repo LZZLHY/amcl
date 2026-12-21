@@ -27,9 +27,18 @@ class OhosSourceDataLine extends OhosDataLine implements SourceDataLine {
     public Control[] getControls() { return new Control[]{gain, pan, mute}; }
 
     public int write(byte[] data, int offset, int length) {
-        AudioFormat current = format; AudioFormats.range(data, offset, length, current.getFrameSize());
-        long value = requireHandle(); if (length == 0) return 0;
-        long operation = transferEpoch;
+        // 同一临界区冻结格式、句柄与写入代次。后端调用不能持锁，返回时也不用新流的通道数换算。
+        final AudioFormat current;
+        final int scale;
+        final long value, operation;
+        synchronized (lock) {
+            current = format;
+            AudioFormats.range(data, offset, length, current.getFrameSize());
+            value = requireHandle();
+            operation = transferEpoch;
+            scale = nativeScale();
+        }
+        if (length == 0) return 0;
         int total = 0, frame = current.getFrameSize();
         // 单次转换上限 16KiB 输入，避免大 TTS 音频产生等长临时副本。
         while (total < length && handle == value && transferEpoch == operation) {
@@ -37,13 +46,13 @@ class OhosSourceDataLine extends OhosDataLine implements SourceDataLine {
             byte[] converted = convert(data, offset + total, size, current);
             int written;
             try { written = backend.write(value, converted, 0, converted.length); }
-            catch (RuntimeException failure) { if (handle == 0) return total; throw failure; }
-            if (written < 0 || written > converted.length || written % (frame * nativeScale()) != 0)
+            catch (RuntimeException failure) { if (handle != value || transferEpoch != operation) return total; throw failure; }
+            if (written < 0 || written > converted.length || written % (frame * scale) != 0)
                 throw new IllegalStateException("Platform returned invalid PCM write count");
-            total += written / nativeScale();
+            total += written / scale;
             if (written != converted.length) break;
         }
-        if (handle == value) observe(); return total;
+        if (handle == value && transferEpoch == operation) observe(); return total;
     }
     /** 输出 canonical little endian stereo；对浮点无穷/NaN 作有界静音，防止污染混音链。 */
     private byte[] convert(byte[] input, int offset, int length, AudioFormat current) {

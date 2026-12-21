@@ -75,30 +75,33 @@ assert.equal(removals,1);assert.equal(leases,0);disk.set(targetPath,50);
 console.log('PASS UI instance delete binds original directory and checks re-use, root, cancellation and lease at commit');
 // 打开实际重命名浮层后，分别占用源/目标租约、替换目录或切换详情，均不能用旧确认提交。
 const lease=loadFiles('feature_core/src/main/ets/version/VersionInstallLease.ets');
-const {validateVersionName}=makePureEtsLoader({'@kit.CoreFileKit':{fileIo},'@kit.PerformanceAnalysisKit':{hilog:{}}})('commons/src/main/ets/utils/FileUtils.ets');
+const {validateVersionName}=makePureEtsLoader({'@kit.ArkTS':{},'@kit.CoreFileKit':{fileIo},'@kit.PerformanceAnalysisKit':{hilog:{}}})('commons/src/main/ets/utils/FileUtils.ets');
 let renames=0;
 const toast=()=>({getPromptAction:()=>({showToast(){}})});
 const renameOwner=receiver('pages/Index.ets','Index',['prepareManagedRename_','renameManagedVersion_'],{
   ...lease,captureFileEntry,fs:fileIo,AppStorage:{get:()=>true},validateVersionName,getTaskActivityOwner:()=>({recordSummary(){}}),
   ActivityCategory:{VERSION_MANAGE:'version'},ActivityStatus:{SUCCESS:'ok',FAILED:'failed'},
-  renameVersion(root,from,to){
+  },{getPrefManager_:()=>renamePrefs,mcRoot:()=>mcRoot,mcVersion:'one',availableVersions:['one'],startupAlive_:true,startupRouteVisible_:true,
+    managementAccess_:()=>({gameBusy:()=>inUse}),scanVersions(){},savePreferences(){},scanInstalledModsCount(){},getUIContext:toast});
+const renamePrefs={
+  async renameInstance(root,from,to,selected,active){
+    assert.ok(selected && active());
     for (const name of [from,to]) assert.throws(()=>lease.claimVersionInstall(root,name,'competing-owner'));
     disk.delete(root+'/versions/'+from);disk.set(root+'/versions/'+to,91);renames++;return {ok:true};
-  }},{mcRoot:()=>mcRoot,mcVersion:'one',getUIContext:toast,availableVersions:['one'],startupAlive_:true,startupRouteVisible_:true,
-    managementAccess_:()=>({gameBusy:()=>inUse}),scanVersions(){},savePreferences(){},scanInstalledModsCount(){}});
+  }};
 const renameSheet=receiver('components/VersionManagerSheet.ets','VersionManagerSheet',['openRename','closeRename','confirmRename'],{
   validateVersionName},{detailVersion:'one',getUIContext:toast,onPrepareRename:from=>renameOwner.prepareManagedRename_(from),
   loadModpackSnapshot_(){},loadVersionJvmArgsState(){}});
 const openRename=()=>{renameSheet.openRename();assert.ok(renameSheet.showRename);renameSheet.renameInput='renamed';};
 for (const held of ['one','renamed']){
-  openRename();const release=lease.claimVersionInstall('/mc',held,'installer');renameSheet.confirmRename();release();
+  openRename();const release=lease.claimVersionInstall('/mc',held,'installer');await renameSheet.confirmRename();release();
   assert.equal(renames,0);renameSheet.closeRename();
 }
 for (const change of [()=>{inUse=true;},()=>{mcRoot='/other';},()=>disk.set(targetPath,63),()=>renameSheet.closeRename(),()=>{renameSheet.detailVersion='other';}]) {
-  openRename();change();renameSheet.confirmRename();assert.equal(renames,0);
+  openRename();change();await renameSheet.confirmRename();assert.equal(renames,0);
   mcRoot='/mc';inUse=false;renameSheet.detailVersion='one';renameSheet.closeRename();
 }
-openRename();const longName='valid'.repeat(20);renameSheet.renameInput=longName;renameSheet.confirmRename();
+openRename();const longName='valid'.repeat(20);renameSheet.renameInput=longName;await renameSheet.confirmRename();
 assert.equal(renames,1);assert.equal(renameSheet.detailVersion,longName);assert.equal(renameOwner.mcVersion,longName);
 for(const name of ['one',longName]) lease.claimVersionInstall('/mc',name,'after-rename')();
 disk.set(targetPath,64);
@@ -214,27 +217,17 @@ console.log('PASS graphics recovery observations bound to root activity, actual 
 
 let admitted=null, accept=true, ctx={filesDir:'/private'}, observed=null, store=false, alternate=null, attempts=0, browser='ok';
 const project={id:'source-id',source:'modrinth',websiteUrl:'https://example.org/project'};
-const registry={getAdapter:()=>admitted,enqueue:task=>{
-  if(!accept)return Promise.reject(Error('admission blocked'));
-  admitted=task;return new Promise(()=>{});
-}};
-const search=receiver('pages/ModBrowsePage.ets','ModBrowsePage',['handleBrowseSkill_','resumeModpack_','runModpackInstall_',
+const search=receiver('pages/ModBrowsePage.ets','ModBrowsePage',['handleBrowseSkill_',
   'openWebsiteFromSheet','openCrossSourceWeb','openExternalUrl_','switchDetailSource'],{
+  installedTargetIdentity:(root,name)=>root==='/external'&&name==='other'?'valid':'',
   LauncherSkillBus:globals.LauncherSkillBus,ResourceKind:{MODPACK:'modpack'},ModSource:{MODRINTH:'modrinth',CURSEFORGE:'curseforge'},GameStorage:{externalMcDir:()=>'/external',sandboxMcDir:()=>'/internal'},supportsCustomResourceSave:()=>true,
-  getDownloadTaskRegistry:()=>registry,ResourceOperation:{claim(){},watch:(files,ref,task)=>{observed={files,ref,task};}},
-  util:{generateRandomUUID:randomUUID},createModpackFileResolver:()=>()=>undefined,CurseForgeFileSourceMode:{OFFICIAL_FIRST:'official'},
-  ModpackInstallTask:class {constructor(arg){this.view={id:'modpack:'+arg.sessionId,startedAtMs:33};}},
   DiagnosticPolicy:{isDeveloperBuild:()=>false},DistributionPolicy:{isStore:()=>store},UnifiedTaskState:{ABORTED:'abort'},AppLogger:{error(){},warn(){}},TAG:'test',LOG_DOMAIN_DOWNLOAD:0},
-  {currentBrowseKind_:()=>'modpack',uiCtx:()=>ctx,showModpackRecovery_:false,showVersionPicker_:false,showLocalModpackDetail_:false,
-    openVersionPicker(){this.showVersionPicker_=true;},sandboxVersions_:['one'],externalVersions_:['other'],scanRootVersions:()=>['other'],
+  {currentBrowseKind_:()=>'modpack',uiCtx:()=>ctx,showVersionPicker_:false,showLocalModpackDetail_:false,
+    async openVersionPicker(){this.showVersionPicker_=true;return true;},sandboxVersions_:['one'],externalVersions_:['other'],
     onPickVersion(loc,version){this.targetLocation_=loc;this.targetVersionId_=version;this.showVersionPicker_=false;},
-    modpackRecovery_:[{id:'original',title:'pack',missingCount:1}],modpackRecoveryVisible_(){return this.showModpackRecovery_;},
-    openModpackRecovery_(){this.showModpackRecovery_=true;},closeModpackRecovery_(){this.showModpackRecovery_=false;},
-    onOpenDownloadTask(){},onlyOfficialModpackFiles_:()=>false,resolveCurseForgeFileMode:()=>'official',
     detailProject_:project,detailFetchEpoch_:1,detailInteractionActive_:()=>true,
     resourceAccess_:()=>({detail:()=>({project}),available:()=>true}),resolveCounterpart:async()=>alternate,
-    toast(){},onStatusMessage(){},refreshModpackRecovery_(){},
-    async confirmDismissModpack_(item){this.modpackRecovery_=this.modpackRecovery_.filter(v=>v.id!==item.id);return "ready";}});
+    toast(){},onStatusMessage(){}});
 const wrongKind=await search.handleBrowseSkill_({},'listResourceTargets',{kind:'mod'});
 assert.equal(wrongKind.reason,'resourcePageChanged');assert.equal(search.showVersionPicker_,false);
 let targets=await search.handleBrowseSkill_({},'listResourceTargets',{kind:'modpack'});assert.deepEqual(targets.external,['other']);
@@ -244,17 +237,63 @@ assert.equal((await search.handleBrowseSkill_({},'selectResourceTarget',{kind:'m
 const chosenTarget=await search.handleBrowseSkill_({},'selectResourceTarget',{kind:'modpack',instance:'other',location:'external'});
 assert.equal(chosenTarget.instance,'other');assert.equal(search.targetVersionId_,'other');
 verifySkillCases('selectResourceTarget',chosenTarget,missingInstance);
-assert.equal((await search.handleBrowseSkill_({},'listModpackRecovery',{})).records[0].missing,1);
-const resume=()=>{search.showModpackRecovery_=true;return search.handleBrowseSkill_({},'continueModpackRecovery',{id:'original'});};
-ctx=undefined;assert.equal((await resume()).state,'unavailable');
-ctx={filesDir:'/private'};admitted={view:{id:'modpack:original',startedAtMs:999,state:'done'}};
+// 原浏览页恢复入口迁入下载管理。保留原请求绑定、旧卡拒绝、被替换回读及确认放弃验证。
+class Pack {
+  constructor(args){this.id=args.sessionId;this.view={id:'modpack:'+this.id,startedAtMs:0};}
+  matchesRecovery(files,id){return files==='/private' && this.id===id;}
+}
+const registry={getAdapter:()=>admitted,get:()=>admitted?.view,restoreInactive(rows){admitted??=rows[0];},
+  isCancelling:()=>false,remove(){admitted=null;},resume(){if(accept==='queued')admitted.view.state='waiting';else if(accept)admitted.view.startedAtMs=33;return Promise.resolve();}};
+const queue = receiver('runtime/ModpackQueue.ets','ModpackQueue',['open','close','operation','dismiss'],{
+  LocalModScanControl:class{cancel(){}isCancelled(){return false;}},
+  getRelayClient:()=>({isEnabled:()=>false}),resolveCurseForgeFileSourcePreference:()=>'',CurseForgeFileSourceMode:{},
+  createModpackFileResolver:()=>undefined,UnifiedTaskState:{WAITING:'waiting',PAUSED:'paused',DONE:'done'},
+  isTerminalState:s=>s==='done',scanModpackRecovery:async()=>[{id:'original',title:'pack',missingCount:1}],
+  ModpackInstallTask:Pack,readModpackRecoveryKind:async()=> 'install',abandonModpackRecovery:async()=>true,
+  util:{generateRandomUUID:randomUUID},ResourceOperation:{claim(){},watch(files,ref,task){observed={files,ref,task};}} },
+  {registry_:registry,generation_:0,removing_:new Set()});
+// 控制请求实际穿过任务面板路由，Stage 输出与 UI 同源；重试后旧引用失效。
+const panel=receiver('launcherskill/TaskPanelSkill.ets','TaskPanelSkill',['run','describe','same','observe'],{
+  textArg,result,LauncherSkillBus:globals.LauncherSkillBus,publicTaskId:(id,ref)=>id,
+  isQueuedRetry:()=>false,TaskCategory:{MC_VERSION:'mc',MODPACK:'modpack'},
+  makeDownloadTaskSnapshot:views=>({all:views,activeCount:0,waitingCount:0,progress:0}),util:{generateRandomUUID:randomUUID}},
+  {ui:{active:()=>true,packQueue:queue,confirm:async()=>true},registry,refs:new Map(),choices:new Map()});
+registry.listAll=()=>admitted?[admitted.view]:[];
+const invoke=(method)=>panel.run(method,{id:'original'});
+const resume=()=>invoke('continueModpackRecovery');
+const closedList=await invoke('listModpackRecovery');assert.equal(closedList.state,'unavailable');
+assert.equal((await resume()).state,'unavailable');
+await queue.open('/private','auto',true);
+const listed=await invoke('listModpackRecovery');assert.equal(listed.records[0].missing,1);
+verifySkillCases('listModpackRecovery',listed,closedList,'L018');
+admitted.view.restored=false;
 const oldCard=await resume();assert.equal(oldCard.state,'needsUser');assert.equal(oldCard.activityId,undefined);assert.equal(observed,null);
-admitted=null;accept=false;assert.equal((await resume()).state,'unknown');assert.equal(admitted,null);
+admitted.view.restored=true;accept=false;const refused=await resume();assert.equal(refused.state,'unknown');
+// 队列已满时原对象已经登记，活动号仍为零。不得再次派发，也不能将其误报为拒绝。
+accept='queued';const queuedRecovery=await resume();assert.equal(queuedRecovery.state,'accepted');
+assert.equal(queuedRecovery.activityId,0);assert.equal((await resume()).state,'needsUser');
+admitted.view.state='paused';
 accept=true;const recovered=await resume();assert.equal(recovered.state,'accepted');assert.equal(recovered.activityId,33);
 assert.equal(recovered.operationRef,observed.ref);assert.equal(admitted,observed.task);
-search.showModpackRecovery_=true;
-assert.equal((await search.handleBrowseSkill_({},'dismissModpackRecovery',{id:'original'})).state,'ready');assert.equal(search.modpackRecovery_.length,0);
-console.log('PASS resource target identifies the correct storage, recovery uses the original persistent record');
+verifySkillCases('continueModpackRecovery',recovered,refused,'L018');
+Object.assign(admitted.view,{title:'My pack',category:'modpack',progress:68,processedBytes:15,plannedBytes:22,verifiedBytes:12,verifiedFiles:1,
+  stages:[{phase:'client',group:'基础游戏',status:'running',current:10,total:20},
+    {phase:'files',status:'running',current:1,total:3,currentFile:'remaining.jar',idleSeconds:7,bytesDone:4,bytesTotal:10}]});
+const ref=(await panel.run('listDownloadQueue',{})).tasks[0].ref;
+const detailed=await panel.run('getDownloadTaskDetail',{ref});assert.equal(detailed.stages.length,2);
+assert.equal(detailed.processedBytes,15);assert.equal(detailed.stages[0].group,'基础游戏');
+assert.equal(detailed.progress,68);assert.equal(detailed.progressPending,false);
+assert.equal(detailed.currentFiles[0],'remaining.jar');assert.equal(detailed.stages[1].idleSeconds,7);
+admitted.view.progressPending=true;
+const preparing=await panel.run('getDownloadTaskDetail',{ref});
+assert.equal(preparing.progressPending,true);assert.equal(Object.hasOwn(preparing,'progress'),false);
+admitted.view.startedAtMs++;
+const staleDetail=await panel.run('getDownloadTaskDetail',{ref});assert.equal(staleDetail.state,'failed');
+verifySkillCases('getDownloadTaskDetail',detailed,staleDetail,'L026');
+const deniedDismiss=await panel.run('dismissModpackRecovery',{id:'unrelated'});assert.equal(deniedDismiss.state,'failed');
+const dismissed=await invoke('dismissModpackRecovery');assert.equal(dismissed.state,'ready');assert.equal(admitted,null);
+verifySkillCases('dismissModpackRecovery',dismissed,deniedDismiss,'L018');
+console.log('PASS resource target identifies the correct storage, download queue resumes the original persistent record');
 const go=(choice)=>search.handleBrowseSkill_({},'resourceProjectSource',{project:project.id,source:project.source,choice,target:'curseforge'});
 ctx={startAbility:async want=>{attempts++;if(browser==='reject')throw Error('browser denied');assert.match(want.uri,/^https:/);}};
 assert.equal((await go('website')).state,'needsUser');

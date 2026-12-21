@@ -1,4 +1,6 @@
 /** 软件更新设置里的常驻账号入口；仅负责展示和Sheet生命周期，授权仍由现有AuthSession执行。 */
+import { LauncherSheetLink, trackLauncherSheet } from './LauncherSheetMotion';
+import { launcherSheetBody } from './LauncherSheetSurface';
 import { common } from '@kit.AbilityKit';
 import { LauncherSkillBus } from '../launcherskill/LauncherSkillBus';
 import { SettingsSkillData, settingFailure, settingKeys, settingText } from '../launcherskill/SettingsSkillValues';
@@ -10,6 +12,8 @@ import { DeveloperLoginContent, developerLoginSheetOptions } from './DeveloperLo
 
 @Component
 export struct DeveloperAccountPanel {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private loginVisibleMotion_: LauncherSheetLink = {};
   @Prop theme: ThemeColors = {} as ThemeColors;
   @Prop @Watch('syncActive_') active: boolean = true;
   @State private model: DeveloperAccountViewModel = new DeveloperAccountViewModel();
@@ -58,7 +62,10 @@ export struct DeveloperAccountPanel {
   }
   build() {
     SettingsGroup({ title: '更新账号', theme: this.theme, content: (): void => { this.accountRow_(); } })
-      .bindSheet(this.model.loginVisible, this.login_(), this.options_())
+      .bindSheet(this.model.loginVisible,
+        launcherSheetBody({ motion: this.loginVisibleMotion_, surface: this.theme.bgCard,
+          content: (): void => { this.login_() } }),
+        trackLauncherSheet(this.loginVisibleMotion_, this.options_()))
   }
   @Builder
   private accountRow_() {

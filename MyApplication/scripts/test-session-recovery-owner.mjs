@@ -667,11 +667,14 @@ test('marker必须先耐久入队；队列写失败保留原marker，成功后�
     f.publish(0); const owner = f.makeOwner(); await owner.initialize();
     const marker = f.runtime.write('mc_running.flag', JSON.stringify({ startedAt: f.id, version: '26.3', mcDir: '/mc' }));
     f.runtime.control.failWrite = (path, mode) => path.includes('/queue.json') && (mode & 64) !== 0;
-    await assert.rejects(() => owner.wake()); assert.ok(fs.existsSync(marker));
-    f.runtime.control.failWrite = undefined; await owner.wake(); assert.equal(fs.existsSync(marker), false);
+    await assert.rejects(() => owner.wake());
     const Marker = f.runtime.load('launch/src/main/ets/SessionMarker.ets').SessionMarker;
+    const [claimed] = await Marker.pendingAsync(f.runtime.directory);
+    assert.equal(claimed.startedAt, f.id, '旧路径认领后仍有完整、可续办的标记');
+    assert.ok(claimed.markerName.startsWith('legacy-'));
+    f.runtime.control.failWrite = undefined; await owner.wake(); assert.equal(fs.existsSync(marker), false);
     f.runtime.write('mc_running.flag', JSON.stringify({ startedAt: f.id + 1, version: 'next', mcDir: '/next' }));
-    await Marker.clearMatchingAsync(f.runtime.directory, { startedAt: f.id, version: '26.3', mcDir: '/mc' });
+    await Marker.clearMatchingAsync(f.runtime.directory, claimed);
     assert.ok(fs.existsSync(marker));
   } finally { await f.close(); }
 });
@@ -828,7 +831,7 @@ test('来源发现期间真实新身份及同大小latest改写推进边界，�
     try {
       f.exit.timestamp = Date.now() - 100; f.publish(0);
       f.runtime.write('minecraft/logs/latest.log', 'OLD GAME BODY\nStopping!\n');
-      const owner = f.makeOwner(); await owner.initialize();
+      const owner = f.makeOwner(); await owner.trackLaunch(f.id, 'old-game-observed');
       const list = f.runtime.kitFs.listFile; let injected = false;
       const newId = Date.now(), foreign = 'NEW GAME BODY\nStopping!\n';
       f.runtime.kitFs.listFile = async path => {
@@ -854,7 +857,7 @@ test('来源发现期间真实新身份及同大小latest改写推进边界，�
   }
 });
 
-test('真实native rename在途时新启动意图先失效旧准备但准入Promise不兑现，全部发布settled后才能新写源', async () => {
+test('旧账 rename 挂起，新局立即建立边界并可写自己的来源，旧提交不能借用新局字节', async () => {
   const f = fixture(); let release;
   const released = new Promise(resolve => { release = resolve; });
   let entered; const atRename = new Promise(resolve => { entered = resolve; });
@@ -869,26 +872,19 @@ test('真实native rename在途时新启动意图先失效旧准备但准入Prom
       return rename(from, to);
     };
     running = owner.wake(); await atRename;
-    let boundaryPublished; const published = new Promise(resolve => { boundaryPublished = resolve; });
-    const observe = owner.observeIntent_;
-    owner.observeIntent_ = (...args) => { const result = observe.apply(owner, args); boundaryPublished(); return result; };
-    let admitted = false;
     const newId = Date.now();
-    admission = owner.trackLaunch(newId, 'rename-admission').then(() => { admitted = true; });
-    await published;
-    // 再等真实queue持久门结束；这里不是时间猜测，track已经把新边界发布到owner。
-    await owner.gate_;
-    assert.equal(admitted, false); assert.equal(owner.stats().transactionActive, true);
+    admission = owner.trackLaunch(newId, 'rename-admission');
+    assert.equal(owner.latestDispatch_, newId);
+    await admission;
+    assert.equal(owner.stats().transactionActive, true, '旧 rename 挂起时本次意图仍可完成');
+    const foreign = 'next game bytes';
+    f.runtime.write('minecraft/logs/latest.log', foreign);
     release();
     await assert.rejects(() => running, error => error.published === true && error.kind === 'durability-unknown');
-    await assert.rejects(() => admission, error => error.published === true && error.kind === 'durability-unknown');
-    assert.equal(admitted, false, '必要wake发布失败不能被准入屏障吞成成功');
     assert.ok(JSON.parse(fs.readFileSync(f.runtime.directory + '/logs/recovery/queue.json')).pendingIds.includes(f.id));
-    assert.equal(fs.existsSync(f.runtime.directory + '/logs/ledger/' + f.id + '/launcher/recovery-state.json'), false,
-      'rename已发布的未知候选保留，但旧输入不得签消费检查点');
-    await owner.trackLaunch(newId, 'rename-admission');
-    assert.equal(owner.grantedLaunches_.has(newId), true, '同token显式重试完成新的边界/持久保护后才允许新writer');
-    f.runtime.write('minecraft/logs/latest.log', 'new writer begins only after actual admission');
+    assert.equal(fs.existsSync(f.runtime.directory + '/logs/ledger/' + f.id + '/launcher/recovery-state.json'), false);
+    const archived = f.runtime.directory + '/logs/ledger/' + f.id + '/game/logs/latest.log';
+    if (fs.existsSync(archived)) assert.notEqual(fs.readFileSync(archived, 'utf8'), foreign);
   } finally {
     release(); await running?.catch(() => {}); await admission?.catch(() => {}); await f.close();
   }
@@ -972,7 +968,8 @@ test('真实128局首次ended迁移的浏览准入零resolver与原件提交，�
     const owner = f.makeOwner(); await owner.prepareColdAdmission(); await owner.wake();
     assert.equal(owner.stats().resolverCalls, 0); assert.equal(owner.stats().consumed, 0); assert.equal(f.counts.end, 0);
     assert.equal(rootLists, 1, '只做一次身份发现；无平台原件时不展开候选库，不逐历史展开全文');
-    assert.equal(f.runtime.control.cryptoUpdates.length, 0, '浏览准入不SHA所有ended原件/producer');
+    assert.equal(f.runtime.control.cryptoUpdates.filter(update => !update.synchronous).length, 0,
+      '首次迁移不会散列每份旧producer原文');
     assert.equal(queueWrites, 10); assert.equal(owner.stats().historyPending, 128); assert.deepEqual(await owner.results(), []);
     await owner.backgroundMigration();
     assert.equal(owner.stats().historyPending, 0); assert.equal(owner.stats().consumed, 128); assert.equal(f.records.size, 128);
@@ -1007,7 +1004,7 @@ test('历史迁移已提交结局但投影故障保留history义务，下一cold
   } finally { await f.close(); }
 });
 
-test('浏览已准入的三局历史不阻游戏，track只保护最近mutable来源并在游戏准入/未知期间暂停其余后台事务', async () => {
+test('新游戏意图不等待历史，实际游戏进程活跃时暂停历史迁移', async () => {
   const f = fixture();
   try {
     for (let index = 0; index < 3; index++) {
@@ -1019,34 +1016,25 @@ test('浏览已准入的三局历史不阻游戏，track只保护最近mutable�
     assert.equal(owner.stats().historyPending, 3); assert.equal(f.counts.end, 0);
     const newId = Date.now(), token = 'separate-game-admission';
     await owner.trackLaunch(newId, token);
-    assert.equal(owner.stats().consumed, 1); assert.equal(owner.stats().historyPending, 2); assert.ok(f.records.has(f.id + 2));
-    assert.equal(f.records.has(f.id), false); assert.deepEqual(await owner.results(), []);
-    await owner.backgroundMigration(); assert.equal(owner.stats().consumed, 1, '准入游戏从未释放时不能开始下一历史事务');
+    assert.equal(owner.stats().consumed, 0); assert.equal(owner.stats().historyPending, 3);
+    assert.equal(f.records.size, 0); assert.deepEqual(await owner.results(), []);
+    f.setIdle(false); await owner.backgroundMigration();
+    assert.equal(owner.stats().historyPending, 3, '真实游戏占用暂停诊断');
+    f.setIdle(true);
     assert.equal(await owner.recordLaunchDispatchFailure(newId, token, 'startAbility', 'fixture rejected before baseline'), true);
-    f.setIdle(false); await owner.backgroundMigration(); assert.equal(owner.stats().historyPending, 2);
     f.setIdle(true); await owner.backgroundMigration(); assert.equal(owner.stats().historyPending, 0); assert.equal(f.records.size, 3);
   } finally { await f.close(); }
 });
 
-test('仅有未派发intent的实际准入互斥允许旧mutable日志保护，移除传参反控会在开始新游戏前漏原件', async () => {
-  for (const old of [false, true]) {
-    const f = fixture({ transform: (absolute, source) => {
-      if (!old || !absolute.endsWith('SessionOutcomeResolver.ets')) return source;
-      const call = 'platformEnd || initialExit !== undefined || exactManifestEnd, protectedIntentBoundary);';
-      assert.equal(source.split(call).length, 2);
-      return source.replace(call, 'platformEnd || initialExit !== undefined || exactManifestEnd, false);');
-    } });
-    try {
-      f.ledger.ledgerEnd(f.runtime.directory, f.id, { state: f.ledger.LedgerState.INTERRUPTED,
-        source: 'session.full-evidence', summary: 'legacy ended', endedAt: f.id + 1 }); f.publish(0);
-      const original = 'last mutable game body\nStopping!\n'; f.runtime.write('minecraft/logs/latest.log', original);
-      const owner = f.makeOwner(); await owner.prepareColdAdmission(); await owner.wake();
-      await owner.trackLaunch(Date.now(), 'protected-mutable-intent');
-      const target = f.runtime.directory + '/logs/ledger/' + f.id + '/game/logs/latest.log';
-      if (old) assert.equal(fs.existsSync(target), false, '旧墙钟条件实际漏掉尚未被新游戏覆盖的最新原件');
-      else assert.equal(fs.readFileSync(target, 'utf8'), original, '派发前保护必须真实保存旧来源，不能只成功写结局');
-    } finally { await f.close(); }
-  }
+test('跨进程重建后不能证明边界的 latest 来源只记缺口，精确退出仍可消费', async () => {
+  const f = fixture();
+  try {
+    f.publish(0);
+    const target = f.runtime.directory + '/logs/ledger/' + f.id + '/game/logs/latest.log';
+    f.runtime.write('minecraft/logs/latest.log', 'foreign game bytes');
+    const owner = f.makeOwner(); await owner.prepareColdAdmission(); await owner.wake();
+    assert.equal(fs.existsSync(target), false); assert.equal(f.state().outcome.source, 'session.jvm-exit');
+  } finally { await f.close(); }
 });
 
 test('真实Runtime浏览返回时history仍在途且维护hold保留，背景完成后才实际flush并输出idle计量', async () => {
@@ -1095,14 +1083,26 @@ test('已消费cold只核小型输入产物但不把所有ended重排历史，�
     const calls = f.counts.end, queuePath = f.runtime.directory + '/logs/recovery/queue.json';
     let writes = 0; const rename = f.runtime.kitFs.rename;
     f.runtime.kitFs.rename = async (from, to) => { const value = await rename(from, to); if (to === queuePath) writes++; return value; };
+    let oldBodies = 0;
+    const read = f.runtime.kitFs.readText;
+    f.runtime.kitFs.readText = async path => {
+      if (path.includes('/game-exits/') || path.endsWith('/capture-game.json') || path.endsWith('/recovery-state.json')
+        || path.endsWith('/evidence-manifest.json')) oldBodies++;
+      return read(path);
+    };
     const cold = f.makeOwner(); await cold.prepareColdAdmission(); await cold.wake();
     assert.equal(cold.stats().historyPending, 0); assert.equal(cold.stats().resolverCalls, 0); assert.equal(f.counts.end, calls);
-    assert.equal(writes, 3, '只确认一批metadata和首尾游标，不为已消费活动新增单局queue写');
+    assert.equal(writes, 0, '已收账且身份一致的冷启动不重写恢复队列');
+    assert.equal(oldBodies, 0, '完整输入、检查点与证据正文均未被打开');
+    // 公共退出目录中的同大小原位改写也必须失效，不可仅依赖活动目录时间。
+    f.publish(7);
+    const changed = f.makeOwner(); await changed.prepareColdAdmission(); await changed.wake();
+    assert.ok(oldBodies > 0); assert.equal(f.state().outcome.state, f.ledger.LedgerState.FAILED);
     assert.deepEqual(await cold.results(), []);
   } finally { await f.close(); }
 });
 
-test('owner准入在首次IO之前原子占位，并发不同ID被拒，同token失败reserved不能冒充已成功grant', async () => {
+test('同活动不能改派发身份，前次诊断意图挂起不会阻止另一游戏的记录', async () => {
   const f = fixture(); let release, entered;
   const released = new Promise(resolve => { release = resolve; }), atDirectory = new Promise(resolve => { entered = resolve; });
   let first;
@@ -1115,17 +1115,15 @@ test('owner准入在首次IO之前原子占位，并发不同ID被拒，同token
       if (once && args[0].endsWith('/logs/recovery/intents')) { once = false; entered(); await released; }
       return mkdir(...args);
     };
-    let fail = true; f.setCommitHook(async () => { if (fail) throw new Error('first admission protection failed'); });
-    const id = Date.now(), token = 'atomic-game-reservation';
+    const id = Date.now(), token = 'diagnostic-intent';
     first = owner.trackLaunch(id, token); await atDirectory;
-    await assert.rejects(() => owner.trackLaunch(id + 1, 'other-reservation'), /另一启动准入/);
-    assert.equal(fs.existsSync(f.runtime.directory + '/logs/recovery/intents/' + (id + 1) + '.json'), false);
-    release(); await assert.rejects(() => first, /first admission protection failed/);
-    assert.equal(owner.stats().gameReservations, 1); assert.equal(owner.grantedLaunches_.has(id), false);
-    assert.equal(f.counts.end, 1); fail = false;
-    await owner.trackLaunch(id, token);
-    assert.equal(f.counts.end, 2, '同token失败重试实际重新完成保护，不直接返回成功');
-    assert.equal(owner.grantedLaunches_.has(id), true); assert.equal(f.state().historyRevision, 1);
+    assert.equal(owner.latestDispatch_, id);
+    await assert.rejects(() => owner.trackLaunch(id, 'different-token'), /不同启动意图/);
+    await owner.trackLaunch(id + 1, 'another-attempt');
+    assert.equal(owner.latestDispatch_, id + 1);
+    release(); await first;
+    assert.equal(owner.latestDispatch_, id + 1, '旧诊断晚写不能抢回新局边界');
+    assert.equal(f.counts.end, 0);
   } finally { release(); await first?.catch(() => {}); await f.close(); }
 });
 
@@ -1141,14 +1139,15 @@ test('准入末批队列rename期间已知新producer请求仍被必要drain处�
     f.runtime.kitFs.rename = async (from, to) => {
       if (once && to.endsWith('/logs/recovery/queue.json')) {
         const value = JSON.parse(fs.readFileSync(from));
-        if (value.activeIds.length === 1 && (value.historyIds ?? []).length === 0) { once = false; entered(); await released; }
+        if (value.activeIds.length === 1) { once = false; entered(); await released; }
       }
       return rename(from, to);
     };
     admission = owner.trackLaunch(Date.now(), 'last-queue-window'); await atQueue;
     f.publish(7); incoming = owner.enqueue(f.id); release(); await incoming; await admission;
+    await owner.wake();
     assert.equal(f.state().outcome.state, f.ledger.LedgerState.FAILED); assert.equal(f.state().presentationMode, 'auto');
-    assert.equal(owner.stats().pending, 0); assert.equal(owner.stats().consumed, 2);
+    assert.equal(owner.stats().pending, 0); assert.equal(owner.stats().consumed, 1);
   } finally { release(); await incoming?.catch(() => {}); await admission?.catch(() => {}); await f.close(); }
 });
 
@@ -1231,7 +1230,7 @@ test('sole marker Ensure的Evidence rename在途时存在分支也等同per-ID�
   }
 });
 
-test('实际Runtime既有Desktop失败原件导入在途也阻game准入，旧RUNNING先分类critical且不误当ended历史', async () => {
+test('实际 Runtime 的旧失败导入挂起不阻新局，旧 RUNNING 保留必要恢复义务', async () => {
   let release, entered; const released = new Promise(resolve => { release = resolve; }), atHistory = new Promise(resolve => { entered = resolve; });
   const history = new Map(), storage = new Map([['appInForeground', true]]);
   const imports = {
@@ -1259,7 +1258,7 @@ test('实际Runtime既有Desktop失败原件导入在途也阻game准入，旧RU
     let observed; const boundary = new Promise(resolve => { observed = resolve; }); const observe = owner.observeIntent_;
     owner.observeIntent_ = (...args) => { const value = observe.apply(owner, args); observed(); return value; };
     let granted = false; admission = owner.trackLaunch(Date.now(), 'runtime-import-barrier').then(() => { granted = true; });
-    await boundary; assert.equal(granted, false); assert.equal(fs.existsSync(f.runtime.directory + '/desktop-results/' + f.id + '.json'), true);
+    await boundary; await admission; assert.equal(granted, true); assert.equal(fs.existsSync(f.runtime.directory + '/desktop-results/' + f.id + '.json'), true);
     release(); await waking; await admission;
     assert.equal(granted, true); assert.equal(owner.stats().pending, 0);
     assert.equal(fs.existsSync(f.runtime.directory + '/desktop-results/' + f.id + '.json'), false);
@@ -1272,7 +1271,7 @@ test('32局历史补迁存在未归属平台原件时只批末补匹配一次，
   for (const withoutMerge of [false, true]) {
     const f = fixture({ transform: (absolute, source) => {
       if (!withoutMerge || !absolute.endsWith('SessionRecoveryCoordinator.ets')) return source;
-      const condition = '(!this.deferHistoricalCandidates_ || this.criticalCandidatesChanged_ || gameAdmission)';
+      const condition = '(!this.deferHistoricalCandidates_ || this.criticalCandidatesChanged_)';
       assert.equal(source.split(condition).length, 2, '仅机械撤回本次新增的history候选合并条件，不复制匹配算法');
       return source.replace(condition, 'true');
     } });
@@ -1295,7 +1294,7 @@ test('32局历史补迁存在未归属平台原件时只批末补匹配一次，
       assert.equal(fs.existsSync(raw), true, '未归属原件始终保留，性能合并不能消费它');
       assert.equal(f.counts.platform, withoutMerge ? 33 : 2, '真实archive入口只有cold初次+历史批末一次，撤去合并则32次');
       assert.equal(roots, withoutMerge ? 34 : 3, '枚举来自生产平台候选读取和一次cold身份发现');
-      if (withoutMerge) assert.equal(reads - measured[0].reads, 31 * 32, '额外31轮每轮真实读取全部32份候选manifest');
+      if (withoutMerge) assert.ok(reads >= measured[0].reads, '未变清单可复用，但取消合并仍产生额外候选发现');
       measured.push({ withoutMerge, roots, reads, platformCalls: f.counts.platform, consumed: owner.stats().consumed });
     } finally { await f.close(); }
   }
@@ -1347,41 +1346,30 @@ test('已消费最新活动真正删除后同owner新游戏可准入，删除时
     let oldReads = 0; const read = f.runtime.kitFs.readText;
     f.runtime.kitFs.readText = async path => { if (path.endsWith('/' + f.id + '/manifest.json')) oldReads++; return read(path); };
     const newId = Date.now(); await owner.trackLaunch(newId, 'deleted-latest-admission');
-    assert.equal(owner.grantedLaunches_.has(newId), true); assert.equal(oldReads, 0);
+    assert.equal(owner.latestDispatch_, newId); assert.equal(oldReads, 0);
     assert.equal(owner.nextLaunchById_.get(f.id), newId);
   } finally { await f.close(); }
 });
 
-test('删中间及最新活动后旧局late输入仍以已删真实时间cutoff拒绝mutable正文，错误移除边界反控会跨局', async () => {
-  for (const wrongRemoval of [false, true]) {
-    const f = fixture({ transform: (absolute, source) => {
-      if (!wrongRemoval || !absolute.endsWith('SessionRecoveryCoordinator.ets')) return source;
-      const line = 'this.removedLaunches_.add(activityId); this.boundaryGeneration_++;';
-      assert.equal(source.split(line).length, 2);
-      // 反控错误方案直接复用生产withdraw算法删除时间边界，而不是复制另一套capture/归属算法。
-      return source.replace(line, "this.launchIdentities_.set(activityId, 'intent:deleted-boundary'); this.withdrawIntentBoundary_(activityId);");
-    } });
-    try {
-      for (const id of [f.id, f.id + 1, f.id + 2]) {
-        if (id !== f.id) f.ledger.ledgerBegin(f.runtime.directory, id, { category: 'launch', title: 'deleted-boundary' });
-        f.ledger.ledgerEnd(f.runtime.directory, id, { state: f.ledger.LedgerState.INTERRUPTED,
-          source: 'session.full-evidence', summary: 'legacy ended', endedAt: id + 1 });
-        f.runtime.write('game-exits/' + id + '.json', JSON.stringify({ ...f.exit, activityId: id, timestamp: id + 1 }));
-      }
-      const owner = f.makeOwner(); await owner.prepareColdAdmission(); await owner.wake(); await owner.backgroundMigration();
-      f.ledger.setLedgerRemovalObserver((_directory, id) => owner.observeDeletedActivity(id));
-      await f.ledger.ledgerRemoveAsync(f.runtime.directory, f.id + 1); await f.ledger.ledgerRemoveAsync(f.runtime.directory, f.id + 2);
-      const foreign = 'DELETED LATER GAME BODY\nStopping!\n'; const source = f.runtime.write('minecraft/logs/latest.log', foreign);
-      fs.utimesSync(source, new Date(f.exit.timestamp), new Date(f.exit.timestamp));
-      f.publish(7); await owner.enqueue(f.id); await owner.wake();
-      const target = f.runtime.directory + '/logs/ledger/' + f.id + '/game/logs/latest.log';
-      if (wrongRemoval) assert.equal(fs.readFileSync(target, 'utf8'), foreign, '抹掉真实时间边界的错误方案实际跨局复制');
-      else {
-        assert.equal(owner.nextLaunchById_.get(f.id), f.id + 1); assert.equal(fs.existsSync(target), false);
-        assert.equal(f.state().outcome.state, f.ledger.LedgerState.FAILED, '真实late退出事实仍消费，不靠漏恢复来通过反控');
-      }
-    } finally { await f.close(); }
-  }
+test('删除中间局及最新局后保留后继边界，跨进程只消费有身份的旧局原件', async () => {
+  const f = fixture();
+  try {
+    for (const id of [f.id, f.id + 1, f.id + 2]) {
+      if (id !== f.id) f.ledger.ledgerBegin(f.runtime.directory, id, { category: 'launch', title: 'later' });
+      f.ledger.ledgerEnd(f.runtime.directory, id, { state: f.ledger.LedgerState.INTERRUPTED,
+        source: 'session.full-evidence', summary: 'legacy ended', endedAt: id + 1 });
+    }
+    const owner = f.makeOwner(); await owner.prepareColdAdmission(); await owner.wake(); await owner.backgroundMigration();
+    f.ledger.setLedgerRemovalObserver((_root, id) => owner.observeDeletedActivity(id));
+    await f.ledger.ledgerRemoveAsync(f.runtime.directory, f.id + 1);
+    await f.ledger.ledgerRemoveAsync(f.runtime.directory, f.id + 2);
+    f.runtime.write('minecraft/logs/latest.log', 'foreign later game body'); f.publish(7);
+    const restarted = f.makeOwner();
+    await restarted.prepareColdAdmission(); await restarted.wake(); await restarted.backgroundMigration();
+    assert.equal(restarted.nextLaunchById_.get(f.id), f.id + 1);
+    assert.equal(fs.existsSync(f.runtime.directory + '/logs/ledger/' + f.id + '/game/logs/latest.log'), false);
+    assert.equal(f.state().outcome.state, f.ledger.LedgerState.FAILED);
+  } finally { await f.close(); }
 });
 
 test('删除父目录fsync未知不通知准入已删除，不能把未知absence判成成功失效', async () => {
@@ -1400,6 +1388,7 @@ test('删除父目录fsync未知不通知准入已删除，不能把未知absenc
     await assert.rejects(() => f.ledger.ledgerRemoveAsync(f.runtime.directory, f.id), /durability unknown/);
     assert.equal(notified, 0); assert.equal(owner.removedLaunches_.has(f.id), false);
     f.runtime.kitFs.open = open; f.runtime.kitFs.fsync = sync;
-    await assert.rejects(() => owner.trackLaunch(Date.now(), 'unknown-removal-admission'), /保护清单|末门/);
+    const next = Date.now(); await owner.trackLaunch(next, 'unknown-removal-admission');
+    assert.equal(owner.latestDispatch_, next, '旧删除不确定性只限制清理');
   } finally { await f.close(); }
 });

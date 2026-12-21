@@ -1,4 +1,5 @@
 import { DesktopGameResults } from '../runtime/DesktopGameResults'
+import { MessageLifecycle } from '../announcements/MessageLifecycle';
 import { GameRunAdmission } from '../runtime/GameRunAdmission'
 import { SharedProcessGameLease } from 'feature_core'
 import { GameSessionHost, GameFrontendLease, getGameSessionHost, phoneGameRestartApi } from '../runtime/GameSessionHost'
@@ -139,7 +140,7 @@ const PHYSICAL_KEY_HANDLED_NO_FINAL_EDGE: number = 1
 const PHYSICAL_KEY_OWNERLESS_REPEAT: number = 4
 const PHYSICAL_KEY_OWNERLESS_UP: number = 5
 const PHYSICAL_KEY_DUPLICATE_DOWN: number = 6
-const DESKTOP_KEY_RETIREMENT_ATTEMPTS: number = 4
+const PHYSICAL_KEY_RETIREMENT_ATTEMPTS: number = 4
 const PHYSICAL_KEY_TYPED_ROUTE_HANDLED: number = 11
 
 // 同一局可能重建前端。仅记录这局已发出过通知的路线，不延长宿主寿命或修改路由决议。
@@ -168,11 +169,11 @@ struct McGamePage {
   @State surfaceContextGeneration: number = 0
   @State pageInputActive: boolean = true
   private inputOverlayPaused: boolean = false
+  // 保存文字输入是否暂时拥有焦点，仅在退出文字会话时重新请求游戏焦点。
+  private textHadFocus_: boolean = false
   @State private resolutionFailed: boolean = false
   private pageVisible: boolean = true
   private surfaceFocused: boolean = true
-  /** 桌面实体键盘有独立于工具控件的焦点；移动端继续沿用页面键盘入口。 */
-  private readonly desktopKeyboardFocus_: boolean = ProductInputProfile.selection().desktopWindow
   private gameWindowReady: boolean = false
   /** 只用于声明 Surface 是否不透明；不接管任何 surface 生命周期回调。 */
   private mcSurfaceController: XComponentController = new XComponentController()
@@ -232,11 +233,11 @@ struct McGamePage {
   // 修饰键仍取跨设备聚合快照，锁存键不参与聚合（见 composeGlfwMods 注释）。
   private heldKeys: PhysicalHeldKeyTracker = new PhysicalHeldKeyTracker()
   /** 只冻结本次失焦时的原持有。后续真实同键Down必须等原松键收口。 */
-  private desktopKeyRetirements_: PhysicalKeyOwner[] = []
-  private desktopKeyRetirementLease_: GameFrontendLease | undefined = undefined
-  private desktopKeyRetirementAttempts_: number = 0
+  private physicalKeyRetirements_: PhysicalKeyOwner[] = []
+  private physicalKeyRetirementLease_: GameFrontendLease | undefined = undefined
+  private physicalKeyRetirementAttempts_: number = 0
   // 本次离开渲染区只登记一次重新获焦后的恢复机会；父/子获焦和工具关闭共享。
-  private desktopKeyRetirementOnRefocus_: boolean = false
+  private physicalKeyRetirementOnRefocus_: boolean = false
   // Phase 3.2：native 是 held/reset 的权威所有者；页面缓存只服务修饰键和 repeat 分类。
   // blur/overflow/surface reset 可在页面不 hide 时清 native 状态，因此每个实体键事件先比较
   // 完整 cancel 后发布的单调 epoch。变化时丢弃缓存，禁止恢复后的首个 Down 被误标 Repeat。
@@ -268,8 +269,8 @@ struct McGamePage {
   // 经过判断的相同，而不是漏写。
   private physicalKbmEnd: InputEnd = new CallbackInputEnd(
     AmclInputSource.PhysicalKbm, 'PhysicalHeldKeyTracker',
-    (reason: string) => { this.heldKeys.clear() },
-    (reason: string) => { this.heldKeys.clear() })
+    (_reason: string) => { this.clearPhysicalKeys_() },
+    (_reason: string) => { this.clearPhysicalKeys_() })
   // 触屏可能被 ArkUI 再合成为 MouseEvent；无物理鼠标时必须整条丢弃，避免绕过 Native 菜单事务。
   // Gate 0 evidence seam: ordinary product builds resolve this once to false,
   // so the mouse hot path performs only a local boolean branch. Diagnostic
@@ -533,12 +534,18 @@ struct McGamePage {
       // GameAbility/Host退休，页面重建不取消正在等待用户选择的原请求。
       if (activityId > 0) GameDialogRuntime.attach(this.getUIContext(), activityId)
       this.frontendLease = this.sessionHost.attach(this.context, activityId, {
+      onWindowFocus: (): void => {
+        // 窗口返回时重查曾暂时不可用的外设，不依赖用户再拔插一次。
+        getInputDeviceMonitor().refreshCapability()
+        this.restoreGameKeyboardFocus_()
+      },
       onState: (grabbed: boolean, active: boolean): void => {
         this.isInGame = grabbed
         this.pageInputActive = active
       },
       onMaintenance: (): void => {
-        this.flushDesktopKeyRetirements()
+        this.flushPhysicalKeyRetirements()
+        this.reconcileTextFocus_()
         // 几何由当前前端资源绑定提供，图形观测沿现有边界；输入核心维护已由宿主独立执行。
         try {
           this.syncInputSurfaceContext(this.gameWindowCoordinator.snapshot(), 'window-heartbeat')
@@ -625,6 +632,7 @@ struct McGamePage {
       this.syncInputSurfaceContext(windowSnapshot, 'window-enter')
       this.gameWindowReady = true
       this.updatePageInputActive()
+      this.restoreGameKeyboardFocus_()
       this.installWindowInputFilters()
       this.launchLogger_().info(TAG,
         `Game window entered: id=${windowSnapshot.windowId} display=${windowSnapshot.displayId} ` +
@@ -1053,6 +1061,7 @@ struct McGamePage {
     this.windowRestoreRequestedForHide = false
     this.gameWindowReady = true
     this.updatePageInputActive()
+    this.restoreGameKeyboardFocus_()
   }
 
   private updatePageInputActive(): void {
@@ -1067,7 +1076,8 @@ struct McGamePage {
 
   build() {
     Stack() {
-      // 桌面在渲染面接收键盘导航，工具按钮、编辑器和无障碍控件保留自己的焦点。
+      // 提供真实的可获焦叶子。库模式 XComponent 的组件事件在 Native 侧，实体键
+      // 统一由下方公共祖先接收。内层只维护渲染区焦点，不再按产品拆分投递。
       Stack() {
         // MC 渲染区域
         XComponent({
@@ -1076,6 +1086,7 @@ struct McGamePage {
           libraryname: 'entry',
           controller: this.mcSurfaceController
         })
+          .focusable(true)
           .width('100%')
           .height('100%')
           // 显式钉住不透光纯黑底色：SURFACE 类型默认就是它，但底色一旦变成半透明，RS 会
@@ -1129,17 +1140,11 @@ struct McGamePage {
       }
       .id('mc-game-keyboard-surface')
       .width('100%').height('100%')
-      .focusable(this.desktopKeyboardFocus_)
-      .defaultFocus(this.desktopKeyboardFocus_)
-      .focusOnTouch(this.desktopKeyboardFocus_)
-      .onFocus((): void => { this.rearmDesktopKeyRetirements() })
-      .onBlur((): void => { this.retireDesktopHeldKeys() })
-      .onKeyEvent((e: KeyEvent): boolean => {
-        if (!this.desktopKeyboardFocus_) return false
-        const acceptedNavigation: boolean = this.handleKeyEvent(e)
-        if (acceptedNavigation) e.stopPropagation()
-        return acceptedNavigation
-      })
+      .focusable(true)
+      .defaultFocus(true)
+      .focusOnTouch(true)
+      .onFocus((): void => { this.rearmPhysicalKeyRetirements() })
+      .onBlur((): void => { this.retirePhysicalHeldKeys() })
 
       // 触摸事件主路径：XComponent native DispatchTouchEvent 回调 (render.cpp)
       // 备用路径：ArkTS onTouch 直接绑在 XComponent 上（文档说 libraryname 存在时不生效，
@@ -1179,14 +1184,10 @@ struct McGamePage {
           onInputPause: (paused: boolean): void => {
             const returningFromTool: boolean = this.inputOverlayPaused && !paused
             this.inputOverlayPaused = paused
-            if (paused) this.retireDesktopHeldKeys()
+            if (paused) this.retirePhysicalHeldKeys()
             this.updatePageInputActive()
-            if (returningFromTool) this.rearmDesktopKeyRetirements()
-            if (this.desktopKeyboardFocus_ && returningFromTool && this.pageVisible && this.gameWindowReady &&
-                !this.resolutionFailed && !getImeActivationGate().isActive()) {
-              try { this.getUIContext().getFocusController().requestFocus('mc-game-keyboard-surface') }
-              catch (error) { this.launchLogger_().warn(TAG, '游戏工具关闭后恢复键盘焦点失败', error, LOG_DOMAIN_LAUNCH) }
-            }
+            if (returningFromTool) this.rearmPhysicalKeyRetirements()
+            if (returningFromTool) this.restoreGameKeyboardFocus_()
           }
         })
       }
@@ -1209,25 +1210,28 @@ struct McGamePage {
     // （详见下方滚轮那段）。挂着的理由是它只是四条滚轮候选通道之一，谁赢由运行期仲裁决定。
     // 全部 try/catch 兜底，不影响触摸主路径。
     .focusable(true)
-    .defaultFocus(!this.desktopKeyboardFocus_)
     .onFocus(() => {
       this.inputRuntime.resumeAfterLifecycle()
       this.surfaceFocused = true
       this.updatePageInputActive()
-      this.rearmDesktopKeyRetirements()
+      this.rearmPhysicalKeyRetirements()
     })
     .onBlur(() => {
       // Window/page focus loss must close the formal desktop IME session; the
       // zero-sized DesktopPhysicalTextInput itself never requests ArkUI focus.
       this.surfaceFocused = false
-      this.retireDesktopHeldKeys()
+      this.retirePhysicalHeldKeys()
       this.updatePageInputActive()
     })
     // 焦点组只防止走出游戏页，组内仍可走焦。原生手柄的窗口副本须在默认导航前消费。
     .focusScopeId('mc_game_focus', true, false)
     .onKeyPreIme((e: KeyEvent): boolean => this.consumeNativeGamepadKey_(e))
-    .onKeyEvent((e: KeyEvent) => {
-      if (!this.desktopKeyboardFocus_) this.handleKeyEvent(e)
+    .onKeyEvent((e: KeyEvent): boolean => {
+      // 桌面、平板和手机共用一个出口。键盘走焦落在其他游戏子树时仍能冒泡到这里。
+      // 仅消费已经由游戏接收的导航键，保留系统快捷键、工具及文字输入的默认处理。
+      const acceptedNavigation: boolean = this.handleKeyEvent(e)
+      if (acceptedNavigation) e.stopPropagation()
+      return acceptedNavigation
     })
     .onMouse((e: MouseEvent) => {
       this.handleMouseEvent(e)
@@ -1428,9 +1432,39 @@ struct McGamePage {
     })
   }
 
+  /** 启动层退出、工具关闭和窗口返回后请求下一帧重新落到游戏画面，不抢文字框焦点。 */
+  private restoreGameKeyboardFocus_(): void {
+    if (!this.mcStarted || !this.pageVisible || !this.gameWindowReady || this.inputOverlayPaused ||
+      this.resolutionFailed || !this.sessionHost.accepts(this.frontendLease) ||
+      isEntrySoftTextInputRequested() || getImeActivationGate().isActive()) return
+    try {
+      this.getUIContext().getFocusController().requestFocus('mc-game-keyboard-surface')
+    } catch (error) {
+      this.notePageStepFault_('frontend', 'keyboard-focus', error)
+    }
+  }
+
+  /** 文字条和系统输入法可异步结束。退出后只请求一次，不在每次心跳中抢占焦点。 */
+  private reconcileTextFocus_(): void {
+    const active: boolean = isEntrySoftTextInputRequested() || getImeActivationGate().isActive()
+    if (this.textHadFocus_ === active) return
+    this.textHadFocus_ = active
+    if (active) this.retirePhysicalHeldKeys()
+    else this.restoreGameKeyboardFocus_()
+  }
+
+  /** 原始持有与待确认的松键属于同一次输入代次，不能在 reset 后重放到新按下。 */
+  private clearPhysicalKeys_(): void {
+    this.heldKeys.clear()
+    this.physicalKeyRetirements_ = []
+    this.physicalKeyRetirementLease_ = undefined
+    this.physicalKeyRetirementAttempts_ = 0
+    this.physicalKeyRetirementOnRefocus_ = false
+  }
+
   /** 工具接管、走焦时只退休本页已经持有的实体键，不依赖后续真实UP。 */
-  private retireDesktopHeldKeys(): void {
-    if (!this.desktopKeyboardFocus_ || !this.mcStarted || this.heldKeys.ownerCount() === 0) return
+  private retirePhysicalHeldKeys(): void {
+    if (!this.mcStarted || this.heldKeys.ownerCount() === 0) return
     const frontend: GameFrontendLease | undefined = this.frontendLease
     if (!this.sessionHost.accepts(frontend)) return
     this.reconcileNativeResetEpoch()
@@ -1438,69 +1472,71 @@ struct McGamePage {
     const owners = this.heldKeys.keyOwners()
     let added: boolean = false
     for (let i = 0; i < owners.length; i++) {
-      if (this.queueDesktopKeyRetirement(owners[i], frontend)) added = true
+      if (this.queuePhysicalKeyRetirement(owners[i], frontend)) added = true
     }
-    this.desktopKeyRetirementOnRefocus_ = this.desktopKeyRetirements_.length > 0
-    if (added) this.flushDesktopKeyRetirements()
+    this.physicalKeyRetirementOnRefocus_ = this.physicalKeyRetirements_.length > 0
+    if (added) this.flushPhysicalKeyRetirements()
   }
 
   /** 工具里可能已经松开原键，恢复本前端输入资格时补一次有界维护。 */
-  private rearmDesktopKeyRetirements(): void {
+  private rearmPhysicalKeyRetirements(): void {
     const frontend: GameFrontendLease | undefined = this.frontendLease
-    if (!this.desktopKeyRetirementOnRefocus_ || this.desktopKeyRetirementLease_ !== frontend ||
+    if (!this.physicalKeyRetirementOnRefocus_ || this.physicalKeyRetirementLease_ !== frontend ||
         !this.sessionHost.accepts(frontend) || !this.pageInputActive || this.inputOverlayPaused) return
-    this.desktopKeyRetirementOnRefocus_ = false
-    if (this.desktopKeyRetirements_.length === 0 || this.desktopKeyRetirementAttempts_ > 0) return
-    this.desktopKeyRetirementAttempts_ = DESKTOP_KEY_RETIREMENT_ATTEMPTS
-    this.flushDesktopKeyRetirements()
+    this.physicalKeyRetirementOnRefocus_ = false
+    if (this.physicalKeyRetirements_.length === 0 || this.physicalKeyRetirementAttempts_ > 0) return
+    this.physicalKeyRetirementAttempts_ = PHYSICAL_KEY_RETIREMENT_ATTEMPTS
+    this.flushPhysicalKeyRetirements()
   }
 
   /** 真UP失败和走焦共用同一原owner队列；重复失败不得给旧请求续维护预算。 */
-  private queueDesktopKeyRetirement(owner: PhysicalKeyOwner, frontend: GameFrontendLease | undefined): boolean {
+  private queuePhysicalKeyRetirement(owner: PhysicalKeyOwner, frontend: GameFrontendLease | undefined): boolean {
     if (!this.sessionHost.accepts(frontend) || !this.heldKeys.hasOwner(owner.deviceId, owner.keyCode)) return false
-    if (this.desktopKeyRetirementLease_ !== frontend) {
-      this.desktopKeyRetirementLease_ = frontend
-      this.desktopKeyRetirements_ = []
-      this.desktopKeyRetirementOnRefocus_ = false
+    if (this.physicalKeyRetirementLease_ !== frontend) {
+      this.physicalKeyRetirementLease_ = frontend
+      this.physicalKeyRetirements_ = []
+      this.physicalKeyRetirementOnRefocus_ = false
     }
-    if (this.desktopRetirementIndex(owner.deviceId, owner.keyCode) >= 0) return false
-    this.desktopKeyRetirements_.push(owner)
-    this.desktopKeyRetirementAttempts_ = DESKTOP_KEY_RETIREMENT_ATTEMPTS
+    if (this.physicalRetirementIndex(owner.deviceId, owner.keyCode) >= 0) return false
+    this.physicalKeyRetirements_.push(owner)
+    this.physicalKeyRetirementAttempts_ = PHYSICAL_KEY_RETIREMENT_ATTEMPTS
     return true
   }
 
-  private desktopRetirementIndex(deviceId: number, keyCode: number): number {
-    return this.desktopKeyRetirements_.findIndex((owner: PhysicalKeyOwner): boolean =>
+  private physicalRetirementIndex(deviceId: number, keyCode: number): number {
+    return this.physicalKeyRetirements_.findIndex((owner: PhysicalKeyOwner): boolean =>
       owner.deviceId === deviceId && owner.keyCode === keyCode)
   }
 
   /** 复用会话维护时钟有界重试。耗尽仍保留未确认的原持有，由真实UP继续收口。 */
-  private flushDesktopKeyRetirements(): void {
-    const frontend: GameFrontendLease | undefined = this.desktopKeyRetirementLease_
-    if (this.desktopKeyRetirements_.length === 0 || this.desktopKeyRetirementAttempts_ === 0 ||
+  private flushPhysicalKeyRetirements(): void {
+    const frontend: GameFrontendLease | undefined = this.physicalKeyRetirementLease_
+    if (this.physicalKeyRetirements_.length === 0 || this.physicalKeyRetirementAttempts_ === 0 ||
         !this.sessionHost.accepts(frontend)) return
     this.reconcileNativeResetEpoch()
-    this.desktopKeyRetirementAttempts_--
-    for (let i = this.desktopKeyRetirements_.length - 1; i >= 0; i--) {
+    if (this.physicalKeyRetirementLease_ !== frontend || this.physicalKeyRetirements_.length === 0 ||
+        !this.sessionHost.accepts(frontend)) return
+    this.physicalKeyRetirementAttempts_--
+    for (let i = this.physicalKeyRetirements_.length - 1; i >= 0; i--) {
       if (!this.sessionHost.accepts(frontend)) return
-      this.tryRetireDesktopKey(i, frontend)
+      this.tryRetirePhysicalKey(i, frontend)
     }
-    if (this.desktopKeyRetirements_.length > 0 && this.desktopKeyRetirementAttempts_ === 0) {
-      this.launchLogger_().warn(TAG, '桌面松键暂未确认，等待原实体键边沿', undefined, LOG_DOMAIN_LAUNCH)
+    if (this.physicalKeyRetirements_.length > 0 && this.physicalKeyRetirementAttempts_ === 0) {
+      this.launchLogger_().warn(TAG, '实体松键暂未确认，等待原实体键边沿', undefined, LOG_DOMAIN_LAUNCH)
     }
   }
 
-  private desktopUpConfirmed(outcome: number): boolean {
+  private physicalUpConfirmed(outcome: number): boolean {
     return outcome === PHYSICAL_KEY_EMITTED || outcome === PHYSICAL_KEY_HANDLED_NO_FINAL_EDGE ||
       outcome === PHYSICAL_KEY_OWNERLESS_UP || outcome === PHYSICAL_KEY_TYPED_ROUTE_HANDLED
   }
 
   /** 只有接纳或确认无owner可清页缓存。错误/拒绝保留原键等待回读或重试。 */
-  private tryRetireDesktopKey(index: number, frontend: GameFrontendLease | undefined, lockState: number = 0): boolean {
-    if (frontend !== this.desktopKeyRetirementLease_ || !this.sessionHost.accepts(frontend)) return false
-    const owner = this.desktopKeyRetirements_[index]
+  private tryRetirePhysicalKey(index: number, frontend: GameFrontendLease | undefined, lockState: number = 0): boolean {
+    if (frontend !== this.physicalKeyRetirementLease_ || !this.sessionHost.accepts(frontend)) return false
+    const owner = this.physicalKeyRetirements_[index]
     if (!this.heldKeys.hasOwner(owner.deviceId, owner.keyCode)) {
-      this.desktopKeyRetirements_.splice(index, 1)
+      this.physicalKeyRetirements_.splice(index, 1)
       return true
     }
     // 只扣本次释放，其他设备仍持有同修饰键时保留其位；维护没有平台锁存快照。
@@ -1513,28 +1549,28 @@ struct McGamePage {
     } catch (_) {
       return false
     }
-    if (!this.sessionHost.accepts(frontend) || this.desktopKeyRetirements_[index] !== owner) return false
-    if (!this.desktopUpConfirmed(outcome)) return false
+    if (!this.sessionHost.accepts(frontend) || this.physicalKeyRetirements_[index] !== owner) return false
+    if (!this.physicalUpConfirmed(outcome)) return false
     this.heldKeys.noteSyntheticRelease(owner.deviceId, owner.keyCode)
-    this.desktopKeyRetirements_.splice(index, 1)
+    this.physicalKeyRetirements_.splice(index, 1)
     return true
   }
 
   /** 新Down必须先收口旧同键和会污染修饰态的旧持有。其它真实UP不经过这里。 */
-  private resolveDesktopRetirementsBeforeDown(deviceId: number, keyCode: number, lockState: number,
+  private resolvePhysicalRetirementsBeforeDown(deviceId: number, keyCode: number, lockState: number,
     frontend: GameFrontendLease | undefined): boolean {
     let resolved: boolean = true
     const held: Set<number> = new Set<number>()
     const lockedMods: number = composeGlfwMods(held, lockState)
-    for (let i = this.desktopKeyRetirements_.length - 1; i >= 0; i--) {
+    for (let i = this.physicalKeyRetirements_.length - 1; i >= 0; i--) {
       if (!this.sessionHost.accepts(frontend)) return false
-      const owner = this.desktopKeyRetirements_[i]
+      const owner = this.physicalKeyRetirements_[i]
       // 只算held贡献，排除lockState本身携带的真实锁存位。
       held.add(owner.keyCode)
       const modifier: boolean = composeGlfwMods(held, lockState) !== lockedMods
       held.clear()
       if ((modifier || (owner.deviceId === deviceId && owner.keyCode === keyCode)) &&
-          !this.tryRetireDesktopKey(i, frontend, lockState)) resolved = false
+          !this.tryRetirePhysicalKey(i, frontend, lockState)) resolved = false
     }
     return resolved && this.sessionHost.accepts(frontend)
   }
@@ -1572,14 +1608,19 @@ struct McGamePage {
     // 旧前端的晚到事件不得借同局仍活跃的来源/新窗口产生输入。
     const originalFrontend: GameFrontendLease | undefined = this.frontendLease
     if (!this.sessionHost.accepts(originalFrontend)) return false
-    if (!this.mcStarted || !this.pageInputActive) return false
+    if (!this.mcStarted || !this.pageInputActive || this.inputOverlayPaused) return false
     try {
       // 平台键事实先冻结，随后复位/详情探针的同步回入不能把原事件解释成新连接输入。
       const ohosKey = (e.keyCode as number) ?? 0
       // Phase（fix/input-system §N4）：用 KeyType 枚举替代裸数字 1/2，避免 SDK 升
       // 级改变枚举值时静默失效。
       const isDown = e.type === KeyType.Down
-      const isUp = e.type === KeyType.Up
+      // 新按下无论在随后的哪一层被拒，都不能继承上次成功的 Esc 去重时间。
+      if (isDown && glfwKeyFromOhos(ohosKey) === GLFW_KEY_ESCAPE) this.lastEscFromKeyAt = 0
+      // 取消只终结这个设备实际按下的键，不把同码的另一把键盘一起释放。
+      const cancelled: boolean = deviceInfo.sdkApiVersion >= 26 && e.type === KeyType.CANCEL
+      const isUp = e.type === KeyType.Up || cancelled
+      if (!isDown && !isUp) return false
       // 系统可能把手柄导航键编码为键盘方向键。保留实体键盘的方向键，
       // 其余手柄副本交给原生设备接口，避免再进入键鼠事件流。
       if (e.keySource === KeySource.JOYSTICK || this.isGamepadNavigationEvent_(e) ||
@@ -1599,28 +1640,31 @@ struct McGamePage {
       // 同一个键会各自持有 owner，先抬起的那把不会提前释放聚合键；拔掉某把键盘时也只
       // 释放它自己的 owner。归一化到非负整数，拿不到时落 0，native trace 计 missing。
       const deviceId = normalizeDeviceId(rawDeviceId)
-      if (this.desktopKeyboardFocus_ && this.desktopKeyRetirementLease_ === originalFrontend &&
-          this.desktopKeyRetirements_.length > 0) {
+      // 聊天或文字条先处理键盘。原来由游戏按下的键仍须交回 UP/CANCEL，不能跨输入框卡住。
+      if (isEntrySoftTextInputRequested() && !(isUp && this.heldKeys.hasOwner(deviceId, ohosKey))) return false
+      if (cancelled && !this.heldKeys.hasOwner(deviceId, ohosKey)) return false
+      if (this.physicalKeyRetirementLease_ === originalFrontend &&
+          this.physicalKeyRetirements_.length > 0) {
         if (isUp) {
-          const prior = this.desktopRetirementIndex(deviceId, ohosKey)
+          const prior = this.physicalRetirementIndex(deviceId, ohosKey)
           if (prior >= 0) {
-            this.tryRetireDesktopKey(prior, originalFrontend, originalLockState)
+            this.tryRetirePhysicalKey(prior, originalFrontend, originalLockState)
             return false
           }
         } else if (isDown &&
-            !this.resolveDesktopRetirementsBeforeDown(deviceId, ohosKey, originalLockState, originalFrontend)) {
+            !this.resolvePhysicalRetirementsBeforeDown(deviceId, ohosKey, originalLockState, originalFrontend)) {
           return false
         }
       }
       // 锁存状态只能来自平台。三个字段都缺失时 composeOhosLockState 返回 0（未知），
       // native 计 MissingField::LockState，GLFW mods 才退回"按住即锁定"的显式降级。
       const lockState = originalLockState
-      const desktopOwnedUp: boolean = isUp && this.desktopKeyboardFocus_ && this.heldKeys.hasOwner(deviceId, ohosKey)
+      const ownedUp: boolean = isUp && this.heldKeys.hasOwner(deviceId, ohosKey)
 
       // repeat 分类必须与 core 的 owner 维度一致：同一 (device,key) 的第二次 Down 是
       // 平台自动重复，不新增 owner；不同设备的同键 Down 是独立的首次按下。
       //
-      // Down先记账，让本次Shift Down自己带修饰位；桌面UP在真实事务确认前保留原owner，
+      // Down先记账，让本次Shift Down自己带修饰位；所有设备的 UP 在真实事务确认前保留原owner，
       // 只用扣除本owner后的快照发布mods。若失败，沿同一前端的松键队列继续收口。
       //
       // 未持有的 UP 仍然照常上报：native core 与 legacy edge router 各自记录
@@ -1643,11 +1687,11 @@ struct McGamePage {
             LOG_DOMAIN_LAUNCH)
         }
       } else if (isUp) {
-        if (this.desktopKeyboardFocus_ && this.heldKeys.wasSyntheticallyReleased(deviceId, ohosKey)) return false
-        if (!desktopOwnedUp) this.heldKeys.noteUp(deviceId, ohosKey)
+        if (this.heldKeys.wasSyntheticallyReleased(deviceId, ohosKey)) return false
+        if (!ownedUp) this.heldKeys.noteUp(deviceId, ohosKey)
       }
-      // 修饰键取跨设备聚合的held快照+平台锁存位；桌面已持有UP先算松开效果，再等真实回执。
-      const heldForMods: Set<number> = desktopOwnedUp
+      // 修饰键取跨设备聚合的 held 快照及平台锁存位。各端都等 Native 确认后再退休。
+      const heldForMods: Set<number> = ownedUp
         ? this.heldKeys.heldKeysAfterRelease(deviceId, ohosKey) : this.heldKeys.heldKeys()
       const mods = composeGlfwMods(heldForMods, lockState)
       // 两个输出平面的动作码由同一次判定产出，**必须同分类**：typed 判 REPEAT 而 legacy
@@ -1670,22 +1714,29 @@ struct McGamePage {
         physicalOutcome = testNapi.physicalKeyTransaction(
           ohosKey, 0, 0, shadowAction, mods, lockState, deviceId, glfwKey, glfwAction)
       } catch (error) {
-        if (desktopOwnedUp) this.queueDesktopKeyRetirement(new PhysicalKeyOwner(deviceId, ohosKey), originalFrontend)
+        if (ownedUp) this.queuePhysicalKeyRetirement(new PhysicalKeyOwner(deviceId, ohosKey), originalFrontend)
+        // 抛错时可能已经跨过 Native 边界，按原身份安排一次可确认的释放，禁止永久当作 repeat。
+        if (isDown && downKind === HeldKeyDownKind.FirstDown) {
+          this.queuePhysicalKeyRetirement(new PhysicalKeyOwner(deviceId, ohosKey), originalFrontend)
+        }
         throw error as Error
       }
-      if (desktopOwnedUp) {
-        if (!this.sessionHost.accepts(originalFrontend)) return false
-        if (this.desktopUpConfirmed(physicalOutcome)) this.heldKeys.noteUp(deviceId, ohosKey)
-        else this.queueDesktopKeyRetirement(new PhysicalKeyOwner(deviceId, ohosKey), originalFrontend)
+      if (!this.sessionHost.accepts(originalFrontend)) return false
+      if (ownedUp) {
+        if (this.physicalUpConfirmed(physicalOutcome)) {
+          if (cancelled) this.heldKeys.noteSyntheticRelease(deviceId, ohosKey)
+          else this.heldKeys.noteUp(deviceId, ohosKey)
+        }
+        else this.queuePhysicalKeyRetirement(new PhysicalKeyOwner(deviceId, ohosKey), originalFrontend)
       }
       const nativeOwnsDown: boolean =
         physicalOutcome === PHYSICAL_KEY_EMITTED ||
         physicalOutcome === PHYSICAL_KEY_HANDLED_NO_FINAL_EDGE ||
         physicalOutcome === PHYSICAL_KEY_DUPLICATE_DOWN ||
         physicalOutcome === PHYSICAL_KEY_TYPED_ROUTE_HANDLED
-      if (isDown && !nativeOwnsDown && (!this.desktopKeyboardFocus_ ||
-          downKind === HeldKeyDownKind.FirstDown || physicalOutcome === PHYSICAL_KEY_OWNERLESS_REPEAT)) {
-        // 桌面只回滚这次新建的owner，或Native证实没有owner的重复；已有持有不能随拒收丢失。
+      if (isDown && !nativeOwnsDown &&
+          (downKind === HeldKeyDownKind.FirstDown || physicalOutcome === PHYSICAL_KEY_OWNERLESS_REPEAT)) {
+        // 只回滚这次新建的 owner，或 Native 证实没有 owner 的重复。已有持有不能随拒收丢失。
         this.heldKeys.noteUp(deviceId, ohosKey)
       }
       if (!nativeOwnsDown && physicalOutcome !== PHYSICAL_KEY_EMITTED &&
@@ -1700,7 +1751,7 @@ struct McGamePage {
       // Phase E（键鼠适配 2026-05-29）：物理键盘 ESC 在某些 OHOS 版本会同时触发
       // onBackPress（系统把它当 BACK 语义）。记下时间戳，让 onBackPress 在窗口
       // 内 silent 跳过，避免给 MC 发两次 ESC（菜单刚弹出又被关）。
-      if (glfwKey === GLFW_KEY_ESCAPE && isDown) {
+      if (glfwKey === GLFW_KEY_ESCAPE && isDown && nativeOwnsDown) {
         this.lastEscFromKeyAt = Date.now()
         this.launchLogger_().info(TAG, `physical ESC down at ${this.lastEscFromKeyAt}, suppress onBackPress for ${McGamePage.ESC_BACKPRESS_DEBOUNCE_MS}ms`, LOG_DOMAIN_LAUNCH)
       }
@@ -1813,13 +1864,14 @@ struct McGamePage {
       getPhysicalPointerEcho().note(
         e.windowX as number, e.windowY as number)
     }
-    if (!this.mcStarted) return
+    // 工具接管和失焦时不开始新的物理操作。已按下按钮的松开仍交原通道配对。
+    if (!this.mcStarted || ((!this.pageInputActive || this.inputOverlayPaused) && e.action !== MouseAction.Release)) return
     try {
       // 输入所有权边界：纯触屏设备的唯一 owner 是 Native XComponent Touch。
       // ArkUI 生成的 MouseEvent 是同一物理手势的二次投递，若继续送 NAPI，会直接生成普通
       // MOUSE_BUTTON/CURSOR_DELTA，绕开 MENU_POINTER 的有序坐标、present barrier 和跨层手指作废。
       // hasMouse() 而不是 capabilityNow().mouse：后者每个 Move 样本都要新建一个对象。
-      if (!getInputDeviceMonitor().hasMouse()) {
+      if (!getInputDeviceMonitor().hasMouse() && e.action !== MouseAction.Release) {
         return
       }
 
@@ -2031,7 +2083,7 @@ struct McGamePage {
     // 这条合成滑动仍然会落到 XComponent 上，不抑制就会被解释成空白 look（滚轮转视角）。
     try { testNapi.noteAxisPanActive(true) } catch (e2) { /* 老 native 兼容 */ }
     this.probeWheelPan('update', offsetY, delta)
-    if (!this.mcStarted) return
+    if (!this.mcStarted || !this.pageInputActive || this.inputOverlayPaused) return
 
     // ---- 单一所有者门控（2026-08-19 新增，修"滚轮方向反了且时好时坏"）----
     //
@@ -2109,7 +2161,7 @@ struct McGamePage {
       }
     } catch (e2) { /* 老 native 无此入口时不影响滚轮功能 */ }
 
-    if (!this.mcStarted) return
+    if (!this.mcStarted || !this.pageInputActive || this.inputOverlayPaused) return
     try {
       if (!getInputDeviceMonitor().hasMouse()) return
       // 所有权统一向 native 策略层申请（与轴驱动 Pan 通道共用同一张优先级表），
@@ -2613,6 +2665,15 @@ struct McGamePage {
       return
     }
     let profile = builder.build()
+    if (profile?.vulkanSurfaceRecovery === true) {
+      try {
+        await new RuntimeDeployer(this.context).deployVulkanSurfaceRecovery(filesDir)
+      } catch (error) {
+        this.statusText = '部署 Vulkan 窗口恢复组件失败：' + (error as Error).message
+        await this.recordLaunchFailure_(mcVersion, this.statusText)
+        return
+      }
+    }
     this.graphicsCurrentVersion_ = mcVersion
     this.graphicsHistoryScope_ = graphicsEnvironment.graphicsHistoryScope ?? ''
     if (profile !== null && profile.graphicsPlan !== undefined) {
@@ -2752,6 +2813,9 @@ struct McGamePage {
       }
       this.mcStarted = true
       this.sessionHost.markRunning()
+      // 只有真实游戏调用成功才增加本地次数，重复绑定窗口不记账。
+      MessageLifecycle.recordGame(this.context, sessionStartedAt)
+      this.restoreGameKeyboardFocus_()
       // Phase 3.3：native session 已建立，补报启动前就已接入的设备。
       // 必须在 mcStarted 之后：更早 publish 只会被 ingress 记成 stale consumer 噪声。
       this.publishInitialDeviceInventory()

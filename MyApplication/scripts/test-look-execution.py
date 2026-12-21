@@ -34,8 +34,8 @@ def run_two_image(options,output,build,cpp,sources,callback):
     beforeHashes={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked}
     if options.image_negative=='resume':
         original=cpp/'input/delivery/look_execution.cpp';body=original.read_text(encoding='utf-8')
-        before='bool replacing=it!=r.consumers.end()&&!backendRestartOnly;'
-        assert body.count(before)==1;body=body.replace(before,'bool replacing=it!=r.consumers.end(); /* 负控：撤backend-only首笔保护。 */',1)
+        before='bool replacing=it!=r.consumers.end()&&!it->second.detached&&!sameControl;'
+        assert body.count(before)==1;body=body.replace(before,'bool replacing=it!=r.consumers.end()&&!it->second.detached; /* 负控：撤同一控制资源首笔保护。 */',1)
         body=re.sub(r'#include "([^\"]+)"',lambda match:'#include "'+(original.parent/match[1]).resolve().as_posix()+'"',body)
         mutated=build/'mutated_look.cpp';mutated.write_text(body,encoding='utf-8')
         sources=[mutated if p==original else p for p in sources]
@@ -167,6 +167,13 @@ def main(options):
         run_two_image(options,output/'two-image',build/'two-image',cpp,sources,callback)
         return
     fixture=(cpp/'tests/host/look_transport_test.cpp.in').read_text(encoding='utf-8').replace('@LOOK_CALLBACK@',callback)
+    # 从生产 GLFW 提取完整接收路径，保留提前拒收、真实回执与原相对模式判断。
+    if options.target=='all':
+        def glfw_function(signature):
+            begin=glfw.index(signature)
+            return glfw[begin:glfw.index('\n}',begin)+2]
+        physical_calls=[callback,glfw_function('static void typedCaptureSink('),glfw_function('static void typedRelativeSink(')]
+        (build/'glfw_physical.inc').write_text('\n'.join(physical_calls),encoding='utf-8')
     touch=(cpp/'platform/touch_input.cpp').read_text(encoding='utf-8')
     gyroStart=touch.index('namespace {\n/** 仅保存租约身份')
     gyroEnd=touch.index('// ==================== 阶段 2.8：char 事件',gyroStart)
@@ -243,7 +250,8 @@ def main(options):
             cpp/'platform/legacy_output_runtime.cpp',cpp/'platform/legacy_physical_edge_router.cpp']
         if target=='native_touch':targetSources += [cpp/'platform/input_source.cpp']
         if target=='physical':targetSources += [cpp/'input/adapters/backend_input_bridge.cpp',cpp/'input/adapters/glfw_input_adapter.cpp',
-            cpp/'input/adapters/backend_keymaps.cpp',cpp/'platform/physical_wheel_quantizer.cpp',cpp/'platform/input_source.cpp']
+            cpp/'input/adapters/glfw_source_plane_aggregate.cpp',cpp/'input/adapters/glfw_typed_look_route.cpp',
+            cpp/'platform/physical_wheel_quantizer.cpp',cpp/'platform/input_source.cpp']
         if target=='clock' and clock_owner is not None:
             targetSources=[clock_owner if p==cpp/'input/delivery/look_execution.cpp' else p for p in targetSources]
         compiledInputs.update(path for path in targetSources if path.is_relative_to(ROOT))
@@ -259,6 +267,7 @@ def main(options):
         # OFF产品含诊断；实际OFF裁剪仍由transport/双映像原编译分支和对象审计承接。
         if target=='latency':project+='target_compile_definitions(latency PRIVATE AMCL_INPUT_TRACE=1 AMCL_INPUT_LATENCY_HOST_TESTING AMCL_INPUT_LATENCY_SAMPLE_INTERVAL=1)\n'
         if target=='native_touch':project+='target_compile_definitions(native_touch PRIVATE NOMINMAX AMCL_DESKTOP_EVENT_BRIDGE=1)\n'
+        if target=='physical':project+='target_include_directories(physical PRIVATE "'+build.as_posix()+'")\n'
         if target=='physical':project+='target_compile_definitions(physical PRIVATE AMCL_GLFW_TYPED_PHYSICAL_DEFAULT=1 AMCL_GLFW_RAW_RELATIVE_VERIFIED=1 AMCL_GLFW_API26_RAW_MOUSE_MOTION=1 AMCL_GATE0_EVIDENCE_IDS="host-typed-look-fixture")\n'
     (build/'CMakeLists.txt').write_text(project,encoding='utf-8')
     if os.name=='nt' and options.target=='all':

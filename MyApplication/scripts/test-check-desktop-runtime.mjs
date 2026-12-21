@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { evaluateDiagnosticMetadata } from './check-diagnostics-contract.mjs';
 import { desktopDependencyIssues } from './check-desktop-runtime.mjs';
-import { evaluateMirror, evaluateDesktopManifest, evaluateNativeBuild, hasDefinedSymbol, evaluateEglDispatch, evaluateDesktopCompletionSources, evaluateDesktopGraphicsPeerRouting } from './check-desktop-runtime.mjs';
-const header = readFileSync(new URL('../entry/src/main/cpp/platform/desktop_host_api.h', import.meta.url), 'utf8');
-const patch = readFileSync(new URL('../prebuilt/sdl3/patches/0010-openharmony-desktop-services.patch', import.meta.url), 'utf8');
+import { checkDesktopHeaderCopies, evaluateDesktopManifest, evaluateNativeBuild, hasDefinedSymbol, evaluateEglDispatch, evaluateDesktopCompletionSources, evaluateDesktopGraphicsPeerRouting } from './check-desktop-runtime.mjs';
+import { readSdl3SourceCopies } from './sdl3-patchset-digest.mjs';
 const callbacks = readFileSync(new URL('../entry/src/main/cpp/glfw/glfw_callbacks.cpp', import.meta.url), 'utf8');
 const page = readFileSync(new URL('../entry/src/main/ets/pages/McGamePage.ets', import.meta.url), 'utf8');
 const ability = readFileSync(new URL('../entry/src/main/ets/gameability/GameAbility.ets', import.meta.url), 'utf8');
@@ -73,9 +72,12 @@ assert.ok(evaluateDesktopCompletionSources(callbacks,page.replace('this.sessionH
 assert.ok(evaluateDesktopCompletionSources(callbacks,page,ability.replaceAll('testNapi.desktopGamepadFocus(false);','')).length);
 assert.ok(evaluateDesktopCompletionSources(callbacks,page,ability.replace('testNapi.desktopGamepadFocus(false, false);',
   'testNapi.desktopGamepadFocus(false);')).some(issue => issue.includes('onDestroy()')));
-assert.deepEqual(evaluateMirror(header, patch), []);
-assert.ok(evaluateMirror(header.replace('int32_t connected', 'int64_t connected'), patch).length);
-assert.ok(evaluateMirror(header, '').length);
+const copies = readSdl3SourceCopies();
+const host = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+const applied = path => host(copies.find(copy => copy.destination === path).file);
+assert.deepEqual(checkDesktopHeaderCopies(copies, host, applied), []);
+assert.ok(checkDesktopHeaderCopies(copies, host, path => applied(path).replace('int32_t connected', 'int64_t connected')).length);
+assert.ok(checkDesktopHeaderCopies(copies.filter(copy => !copy.destination.endsWith('/desktop_drop_packet.h')), host).length);
 assert.deepEqual(evaluateEglDispatch('#include "egl_dispatch.h"\neglSwapBuffers(d,s);', '#define eglSwapBuffers(...) dispatch(__VA_ARGS__)'), []);
 assert.ok(evaluateEglDispatch('#include "egl_dispatch.h"\neglSwapBuffers(d,s);', '').length);
 assert.ok(evaluateEglDispatch('eglSwapBuffers(d,s);', '#define eglSwapBuffers(...) dispatch(__VA_ARGS__)').length);

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // rebuild-sdl3-ohos-history.mjs
+// 历史移植提交的归因/重建工具。当前 HAP 的两种 SDL 角色由 scripts/build-sdl3-ohos.ps1 读取官方锁构建。
 // 在 upstream/main 之上把 OpenMinecraft-Dev/SDL 的 OHOS 移植重建成一条**干净、可评审、
 // 保留原作者署名**的提交序列（SDL3_MIGRATION_PLAN.md §七 Phase 1 第 2 步 / Task#7）。
 //

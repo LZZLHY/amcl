@@ -35,7 +35,7 @@ const TAG = 'CapePreview';
 /**
  * 披风纹理里「外面（别人看到的那面）」的源矩形：
  *   x=1, y=1, w=10, h=16
- * 本地共享库首期只接受标准64×32披风。既有远端纹理仍按该固定UV裁片展示，
+ * 官方披风预览按标准 64×32 纹理的固定 UV 裁片展示，
  * 不能由图片能解码推出任意高清尺寸均已适配；增加格式前要独立核验UV缩放。
  */
 const CAPE_SRC_X = 1;
@@ -114,7 +114,7 @@ export struct CapePreview {
     if (!this._alive) return;
     const epoch = ++this._fetchEpoch;
     if (this.capeUrl.length === 0) {
-      // 当前账号未选择披风时清除裁图。
+      // 当前账号未选择官方披风时清除裁图，避免显示上一个账号的预览。
       this._capePM = null;
       this._failed = false;
       this._lastFetchedUrl = '';

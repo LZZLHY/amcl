@@ -230,6 +230,68 @@ inline void cancelAndResumeUnknown(download::DownloadEngine& engine, const std::
     std::cout << "PASS cancelled unknown-size prefix stays unknown in v1 meta and resumes at exact saved offset" << std::endl;
 }
 
+/** 复现定时刷盘与点击暂停之间又收到正文。即使在首个周期内停止，也要恢复最后已落盘的字节。 */
+inline void pausedKnownPrefix(download::DownloadEngine& engine, const std::filesystem::path& root) {
+    for (int mode = 0; mode < 3; ++mode) {
+        const auto target = root / ("pause-known-" + std::to_string(mode));
+        const auto bytes = payload(kObjectBytes);
+        write(target, "USER-KEEP");
+        HttpFixture source("127.0.0.147", bytes, HttpFixture::Mode::HoldFirstPrefix, target);
+        auto cfg = configuration(root, target, {source.url()}, bytes, true);
+        cfg.files[0].ordered_version_download = true;
+        auto task = engine.reserveTask(cfg);
+        assert(task && engine.startTask(task->taskId()));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while ((!task->prepared() || task->files()[0]->downloadedBytes() < static_cast<int64_t>(kPrefixBytes)) &&
+               std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        assert(task->prepared());
+        const auto file = task->files()[0];
+        assert(file->downloadedBytes() == static_cast<int64_t>(kPrefixBytes));
+        const auto snapshot = file->snapshotForMeta();
+        assert(snapshot.execution_active && snapshot.segments.size() == 1);
+        download::DownloadMeta older;
+        older.url_primary = source.url();
+        older.url_sources = {source.url()};
+        older.file_size = snapshot.file_size;
+        older.check = cfg.files[0].check;
+        older.created_at = "2026-12-20T00:00:00Z";
+        older.segments.push_back({0, snapshot.segments[0].end, 65536});
+        if (mode != 1) assert(file->persistResumeMeta(older, snapshot.storage_generation));
+        const auto part = target.string() + ".amcl.part";
+        if (mode == 2) {
+            // 暂存文件被用户替换，新路径没有资格继承本轮进度，最后一个旧断点也不得被覆盖。
+            std::filesystem::rename(part, part + ".held");
+            write(part, "FOREIGN");
+        }
+        assert(engine.cancelTask(task->taskId()));
+        source.release_prefix = true;
+        waitForSettled(task);
+        assert(task->state() == download::LoadState::Aborted && readFixtureFile(target) == "USER-KEEP");
+        // 已晚到的周期快照不能把暂停保存的值写回旧位置。
+        assert(file->persistResumeMeta(older, snapshot.storage_generation));
+        auto meta = download::readMetaFile(target.string() + ".download-meta");
+        const int64_t offset = meta ? meta->segments.front().done : -1;
+        if (mode == 2) {
+            assert(offset == 65536 && readFixtureFile(part) == "FOREIGN");
+            purgeSettled(engine, task->taskId());
+            continue;
+        }
+        if (offset != static_cast<int64_t>(kPrefixBytes))
+            std::cerr << "pause checkpoint old=" << offset << " written=" << kPrefixBytes << std::endl;
+        assert(offset == static_cast<int64_t>(kPrefixBytes));
+        purgeSettled(engine, task->taskId());
+        // 与安装器一致，先回收旧 ID，再以相同的下载意图建立新任务。
+        auto resumed = engine.reserveTask(cfg);
+        assert(engine.startTask(resumed->taskId()));
+        waitForSettled(resumed);
+        assert(resumed->state() == download::LoadState::Finished && readFixtureFile(target) == bytes);
+        assert(source.recordedOffsets() == std::vector<int64_t>({0, static_cast<int64_t>(kPrefixBytes)}));
+        assert(!std::filesystem::exists(target.string() + ".download-meta"));
+        purgeSettled(engine, resumed->taskId());
+    }
+    std::cout << "PASS pause saves exact durable prefix before/after first tick, prevents stale overwrite and refuses replaced staging" << std::endl;
+}
+
 /**
  * 旧版失败close留下的v1记录：假total保留，而open-ended段done可能已重置或缩小。
  * 真实reader仍须接受旧格式，但不能再信其总长；保留meta声明的有效前缀，分别以一次

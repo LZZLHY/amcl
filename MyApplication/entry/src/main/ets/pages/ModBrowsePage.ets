@@ -2,19 +2,20 @@
  * 浏览页的普通错误文字与图标使用错误前景色，原生缺失清单按钮使用主题操作文字色；
  * 只调整显示角色，不改变搜索、安装恢复、排序和复制清单的原有判断及回调。
  */
+import { fitPhoneSheet, phoneSheetCard, PhoneSheetCard } from 'commons';
+import { LauncherSheetLink, trackLauncherSheet } from '../components/LauncherSheetMotion';
+import { launcherSheetBody } from '../components/LauncherSheetSurface';
 import { ProductQaResources } from 'entry/ProductQaResources';
 import { LauncherSkillBus } from '../launcherskill/LauncherSkillBus';
 import { BrowseSkill } from '../launcherskill/BrowseSkill';
-import { ResourceOperation } from '../launcherskill/ResourceOperation';
-import { util } from '@kit.ArkTS';
 import { ResourceBrowseAccess, ResourceDetailSelection, ResourceEnqueued, ResourceDependencyChoice, LocalPackDraft } from '../runtime/ResourceBrowseAccess';
 import { DiagnosticPolicy, DistributionPolicy } from 'commons';
 /**
  * ModBrowsePage.ets — 模组、光影、资源包与整合包的共享下载浏览页。
  *
  * 搜索栏常驻，二级面板管理加载器/排序；其他资源保留原目标版本选择，网络状态只替换结果区。
- * 整合包使用适应实际内容宽度的卡片网格，新安装沿用设置的全局存储根，本地导入与恢复
- * 在筛选收起、加载、空结果或错误时仍可用。恢复使用持久记录的原根，不迁移已有实例。
+ * 整合包使用适应实际内容宽度的卡片网格，新安装沿用设置的全局存储根。本地导入在筛选
+ * 收起、加载、空结果或错误时仍可用。未完成安装由下载管理按原实例和原安装根恢复。
  * 详情选版、可选前置与统一任务由现有仓库/安装服务负责，页面销毁不拥有后台安装生命周期。
  * 当前行为与验收入口见 docs/guides/download-system.md。
  */
@@ -29,8 +30,7 @@ import { GameStorage } from 'feature_system';
 import { VersionPickerSheet } from '../components/VersionPickerSheet';
 import { APP_NAME, APP_VERSION } from 'commons';
 // DownloadManager 仍需 instance() 构造 Repository；DownloadTaskView 不再直接消费
-import { DownloadManager } from 'feature_core';
-import { UnifiedTaskView } from 'feature_core';
+import { DownloadManager, readLocalVersionInventory, installedTargetIdentity } from 'feature_core';
 import { ModInstallTask, ModInstallRequest, dependencyPlanErrors, isModVersionCompatible } from 'mods';
 import { getMetadataCacheStore } from 'feature_core';
 // 来源约束优先于网关自动排序（见 resolveModrinthMode）。
@@ -68,16 +68,17 @@ import { IRemoteModRepository, SortBy } from 'mods';
 import { ModrinthSourceMode } from 'mods';
 import { ModCard } from '../components/ModCard';
 import { ModpackCard } from '../components/ModpackCard';
+import { ResourceBrowserRows } from '../components/ResourceBrowserRows';
 import { loadModTranslationStores, ModTranslationStores,
   getCachedTranslationStores, onTranslationStoresUpdated, offTranslationStoresUpdated } from '../services/ModTranslationLoader';
 // v6.5 (2026-05-22)：ModBrowsePage 不再推送 ModDlState 给 Index；改为 registry.enqueue。
 import { ModDetailSheet, ModDetailDepRow } from '../components/ModDetailSheet';
 import { getDownloadTaskRegistry } from 'feature_core';
 import { ResourceInstallTask } from 'mods';
-import { ModpackInstallTask, abandonModpackRecovery, readModpackRecoveryKind,
+import { ModpackInstallTask,
   sanitizeVersionName, validateModpackVersionName, displayTitleOf } from 'mods';
 import { ModpackNameInput } from '../components/ModpackNameInput';
-import { createModpackFileResolver, scanModpackRecovery, LocalModScanControl, ModpackRecoveryItem, CurseForgeFileSourceMode,
+import { createModpackFileResolver, CurseForgeFileSourceMode,
   resolveModrinthSourcePreference, resolveCurseForgeFileSourcePreference } from 'mods';
 import { isIsolatedModpackInstance } from 'commons';
 import { UnifiedDownloadAdapter, UnifiedTaskState, newVersionInstallOwner } from 'feature_core';
@@ -123,11 +124,21 @@ interface InstalledPrimaryRef {
 
 @Component
 export struct ModBrowsePage {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private detailSheetMotion_: LauncherSheetLink = {};
+  private versionPickerMotion_: LauncherSheetLink = {};
+  private localModpackDetailMotion_: LauncherSheetLink = {};
   /** 由偏好所有者发布的确认比例；改变后重新计算手机资源详情和导入面板高度。 */
+  @StorageProp('screenWidthVp') private sheetWindowWidth_: number = 0;
+  @StorageProp('screenHeightVp') private sheetWindowHeight_: number = 0;
   @StorageProp('phoneSheetHeightPercent') private phoneSheetHeightPercent_: number = 80;
   @Prop theme: ThemeColors = {} as ThemeColors;
   /** 原生Tabs保留隐藏内容，显式可见性阻止离页后的动画续体继续消费旧手势。 */
   @Prop @Watch('onRetreatHostVisible_') hostVisible: boolean = true;
+  /** 三类列表和整合包网格共用同一浏览信号，弹层与类别侧栏不参与。 */
+  onBrowse?: () => void;
+  onDockCovered?: (covered: boolean) => void;
+  onDockDialog?: (open: boolean) => void;
   /** .minecraft 根目录绝对路径（不带尾部 /） */
   @Prop @Watch('onResourceTargetPropsChanged_') mcDir: string = '';
   /** 当前选中的已装 MC 版本 id（用于目标目录计算 + 默认筛选） */
@@ -180,20 +191,10 @@ export struct ModBrowsePage {
   @State private customModLoaderInput_: string = '';
   @State private sortInput_: SortBy = SortBy.DOWNLOADS;
   private sortExplicit_: boolean = false;
-  @State private modpackRecovery_: ModpackRecoveryItem[] = [];
-  @State private showModpackRecovery_: boolean = false;
-  @State private modpackRecoveryLoading_: boolean = false;
-  @State private modpackRecoveryFailed_: boolean = false;
-  /** 一次只确认一条放弃操作；同一记录在处理期间不能从此面板重复恢复。 */
-  @State private modpackDismissId_: string = '';
-  /** 只保留当前可见恢复面板的扫描；运行中有新请求时至多补扫一次。 */
-  private modpackRecoveryScan_: LocalModScanControl | undefined = undefined;
-  private modpackRecoveryPending_: boolean = false;
-  /** 面板退场后，尚未弹出的确认框和未处理的确认结果随该轮会话失效。 */
-  private modpackRecoveryEpoch_: number = 0;
-
   /** ctrl.getState() 的快照，UI 渲染用 */
   @State private view_: ModSearchState = makeInitialSearchState();
+  /** 搜索切换和续页均更新同一个数据源，避免浏览过的卡片一直持有图片。 */
+  private readonly resultRows_: ResourceBrowserRows = new ResourceBrowserRows();
 
   /** 正在下载中的卡片 id 集合（允许多个不同资源并发；同一资源不重复入队）。 */
   private downloadingProjectIds_: Set<string> = new Set<string>();
@@ -201,7 +202,7 @@ export struct ModBrowsePage {
   // ===================== 详情 Sheet 状态（Phase R-3 收尾） =====================
 
   /** 详情 sheet 显示开关 */
-  @State private showDetailSheet_: boolean = false;
+  @State @Watch('notifyDockCover_') private showDetailSheet_: boolean = false;
   /** 仅表示版本目录请求失败；安装目标、文件地址与依赖错误另存，不影响完整目录浏览。 */
   @State private detailError_: string = '';
   /** 安装准备独立于详情展示；异步扫描、补地址或解依赖期间禁止提交安装。 */
@@ -216,6 +217,8 @@ export struct ModBrowsePage {
   @State private detailDependenciesResolved_: boolean = false;
   /** 准备成功时绑定的真实安装目标，防止相同 MC/loader 的另一个实例误用旧计划。 */
   private detailPreparedMcDir_: string = '';
+  private detailTargetIdentity_: string = '';
+  private pickerEpoch_: number = 0;
   private detailPreparedVersionId_: string = '';
   /** 只在当前文件通过另存准备后置位，安装计划的旧 ready 不得打开保存窗口。 */
   private detailPreparedForResourceSave_: boolean = false;
@@ -299,7 +302,7 @@ export struct ModBrowsePage {
   private instanceTargetPicked_: boolean = false;
 
   /** 版本选择 Sheet 显隐 */
-  @State private showVersionPicker_: boolean = false;
+  @State @Watch('notifyDockCover_') private showVersionPicker_: boolean = false;
   /** 沙箱根 versions/ 下真实存在的版本（openVersionPicker 时扫描刷新） */
   @State private sandboxVersions_: string[] = [];
   /** 外部根 versions/ 下真实存在的版本（外部不可用时为空） */
@@ -476,7 +479,6 @@ export struct ModBrowsePage {
     this.closeDetail();
     this.kindIdx_ = next;
     this.syncDefaultResourceTarget_();
-    if (next !== 3) this.closeModpackRecovery_();
     // 同一个浏览器跨类别复用，不能将模组的Loader/目标高度带到没有这些层的资源页。
     this.resetRetreatGeometry_();
     this.applyFiltersToController();
@@ -491,6 +493,7 @@ export struct ModBrowsePage {
   }
 
   aboutToDisappear() {
+    this.onDockCovered?.(false);
     this.localPickerGeneration_++;
     // 卸载沿用草稿 owner 的一次性清理，绑定的可见性状态由原生容器退场。
     this.dismissLocalDraft_();
@@ -504,7 +507,7 @@ export struct ModBrowsePage {
     this.retreatPolicy_.reset();
     // 析构中禁止修改 @State。仅退休会话和异步身份，视图快照随组件销毁自然释放。
     this.detailDisposed_ = true;
-    this.retireModpackRecoveryScan_();
+    this.pickerEpoch_++;
     this.invalidateDetailWork_();
     this.detailSession_ = 0;
     this.detailPresentedSession_ = 0;
@@ -562,6 +565,12 @@ export struct ModBrowsePage {
 
   // ===================== 构建 UI（v2 重构）=====================
 
+  /** 详情与后续嵌套面板使用主窗口，不用当前列表或父弹层的内容宽度。 */
+  private phoneCard_(): PhoneSheetCard | undefined {
+    return phoneSheetCard(this.deviceForm, this.sheetWindowWidth_, this.sheetWindowHeight_,
+      this.topSafeHeight, this.bottomSafeHeight, this.phoneSheetHeightPercent_);
+  }
+
   build() {
     Column() {
       // ============== Pinned 搜索框（始终渲染，不受 loading/error/empty 状态切换影响） ==============
@@ -569,7 +578,7 @@ export struct ModBrowsePage {
       // 包括其 header（搜索框），TextInput 重挂载会触发 onChange 形成无限循环。
       this.PinnedSearchHeader()
 
-      // 导入与恢复为浏览操作，收起筛选或离线时仍可达；没有持久任务时不展示恢复入口。
+      // 本地导入独立于筛选和联网状态，未完成安装只从下载管理进入。
       if (this.kindIdx_ === 3) {
         this.ModpackImportRow()
       }
@@ -578,48 +587,49 @@ export struct ModBrowsePage {
 
       // ============== ModDetailSheet 锚点 ==============
       Column().width(0).height(0)
-        .bindSheet($$this.showDetailSheet_, this.ModDetailSheetBuilder(), {
-          height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
-          // 一多：仅平板/PC 宽屏限宽（手机返回 undefined，绝不给底部抽屉加宽度）
-          width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
-          // 平板/PC 居中卡片不再显示系统关闭按钮（会与 sheet 内功能按钮重叠）；底部抽屉用拖拽条
-          dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
-          showClose: false,
-          backgroundColor: this.theme.bgPrimary,
-          blurStyle: BlurStyle.NONE,
-          preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
-          onWillAppear: this.detailWillAppearCallback_(),
-          onWillDisappear: this.detailWillDisappearCallback_(),
-          onDisappear: this.detailDidDisappearCallback_(),
-        })
+        .bindSheet($$this.showDetailSheet_,
+          launcherSheetBody({ motion: this.detailSheetMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.ModDetailSheetBuilder() } }),
+          trackLauncherSheet(this.detailSheetMotion_, fitPhoneSheet({
+            height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
+            // 平板和电脑沿用系统宽度，手机横屏统一由 fitPhoneSheet 设置卡片宽度。
+            width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
+            // 平板/PC 居中卡片不再显示系统关闭按钮（会与 sheet 内功能按钮重叠）；底部抽屉用拖拽条
+            dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
+            showClose: false,
+            backgroundColor: this.theme.bgPrimary,
+            blurStyle: BlurStyle.NONE,
+            preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
+            onWillAppear: this.detailWillAppearCallback_(),
+            onWillDisappear: this.detailWillDisappearCallback_(),
+            onDisappear: this.detailDidDisappearCallback_(),
+          }, this.phoneCard_())))
 
       // ============== VersionPickerSheet 锚点（选安装目标版本） ==============
       Column().width(0).height(0)
-        .bindSheet($$this.showModpackRecovery_, this.ModpackRecoveryPanel(), {
-          height: this.deviceForm === DeviceForm.PHONE
-            ? detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_)
-            : '70%', showClose: false, backgroundColor: this.theme.bgPrimary,
-          onWillDisappear: (): void => { this.retireModpackRecoveryScan_(); },
-        })
-
+        .bindSheet($$this.showVersionPicker_,
+          launcherSheetBody({ motion: this.versionPickerMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.VersionPickerBuilder() } }),
+          trackLauncherSheet(this.versionPickerMotion_, fitPhoneSheet({
+            height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
+            width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
+            dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
+            showClose: false,
+            backgroundColor: this.theme.bgPrimary,
+            blurStyle: BlurStyle.NONE,
+            preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
+            onDisappear: () => { this.showVersionPicker_ = false },
+          }, this.phoneCard_())))
       Column().width(0).height(0)
-        .bindSheet($$this.showVersionPicker_, this.VersionPickerBuilder(), {
-          height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
-          width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
-          dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
-          showClose: false,
-          backgroundColor: this.theme.bgPrimary,
-          blurStyle: BlurStyle.NONE,
-          preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
-          onDisappear: () => { this.showVersionPicker_ = false },
-        })
-      Column().width(0).height(0)
-        .bindSheet($$this.showLocalModpackDetail_, this.LocalModpackDetailBuilder_(), {
-          height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
-          width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
-          showClose: false, backgroundColor: this.theme.bgPrimary,
-          preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
-        })
+        .bindSheet($$this.showLocalModpackDetail_,
+          launcherSheetBody({ motion: this.localModpackDetailMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.LocalModpackDetailBuilder_() } }),
+          trackLauncherSheet(this.localModpackDetailMotion_, fitPhoneSheet({
+            height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
+            width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
+            showClose: false, backgroundColor: this.theme.bgPrimary,
+            preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
+          }, this.phoneCard_())))
     }
     .width('100%')
     .height('100%')
@@ -643,115 +653,130 @@ export struct ModBrowsePage {
   private BrowseResults_() {
     // 结果容器可按加载/错误/空态替换；上方操作区的身份和可达性保持不变。
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.view_.hits.length === 0) {
-        // 空态仍在辅助区下方提供可操作空间，避免覆盖层挡住重试/清筛选入口。
+      // 缓存命中时，清空与新首屏可能合并在同一帧。只有查询条件实际换代才重建
+      // 滚动容器，避免新分类沿用旧列表的中段位置。分页和收展继续保留同一容器。
+      ForEach([this.resourceContextRevision_], (_revision: number) => {
+        this.ResultBody_()
+      }, (revision: number): string => revision.toString())
+
+      // 四类资源的辅助层均覆盖在稳定结果视口上，正文尺寸不再随收展改变。
+      Stack({ alignContent: Alignment.TopStart }) {
         Column() {
-          if (this.view_.loading) this.LoadingBlock('正在搜索...')
-          else if (this.view_.errorMessage !== null) {
-            this.ErrorBlock(describeSearchFailureForUser(this.view_.errorKind, this.view_.httpStatus, this.view_.errorMessage))
-          } else this.EmptyBlock()
-        }.id('mod-empty-state-viewport').width('100%').height('100%').padding({ top: this.retreatListInset_() })
-      } else if (this.kindIdx_ === 3) {
-        this.ModpackResultsGrid()
-      } else {
-        List({ space: 8, scroller: this.retreatScroller_ }) {
-          // 三类资源均使用真正参与内容滚动的固定首项；收展不能改它的高度。
-          ListItem() { Column().width('100%').height('100%') }
-              .height(retreatLeadItemHeight(this.retreatListInset_(), 8))
-              .id('mod-retreat-content-inset').focusable(false)
-              .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
-          ForEach(this.view_.hits, (p: RemoteProject) => {
-            ListItem() {
-              Row() {
-                ModCard({
-                  theme: this.theme,
-                  project: p,
-                  onTap: (project: RemoteProject) => {
-                    this.openDetail(project);
-                  },
-                })
-              }
-              .width('100%')
-            }
-          }, (p: RemoteProject) => p.source + ':' + p.id)
-
-          // 底部"加载更多"
-          if (this.view_.hasMore) {
-            ListItem() {
-              Row() {
-                if (this.view_.loading) {
-                  LoadingProgress().width(20).height(20).color(this.theme.actionText)
-                  Text('加载中...').fontSize(12).fontColor(this.theme.textHint).margin({ left: 8 })
-                } else {
-                  Text('上滑加载更多').fontSize(12).fontColor(this.theme.textHint)
-                }
-              }
-              .width('100%').height(40).justifyContent(FlexAlign.Center)
-            }
-          }
-
-          // 底部"全部展示完"
-          if (!this.view_.hasMore && this.view_.hits.length > 0) {
-            ListItem() {
-              Text('—— 已展示 ' + this.view_.hits.length + ' / ' + this.view_.totalHits + ' ——')
-                .fontSize(11)
-                .fontColor(this.theme.textHint)
-                .width('100%')
-                .textAlign(TextAlign.Center)
-                .padding({ top: 8, bottom: 16 })
-            }
-          }
+          if (this.kindIdx_ !== 3) this.RetreatTarget_()
+          if (!this.headerCollapsed_) this.ModRetreatFilters_()
+        }.width('100%').backgroundColor(this.theme.bgPrimary).clip(true)
+        if (this.retreatAnimating_ && this.retreatHitHeight_ > 0) {
+          // 仅无子控件的透明保护层使用Block，不能阻断正常辅助控件的子节点命中。
+          Column().width('100%').height(this.retreatHitHeight_).hitTestBehavior(HitTestMode.Block)
         }
-        .width('100%')
-        .height('100%')
-        .id('resource-browser-results')
-        // 扩大视口后即使内容恰好装满，也保留反向输入；短内容仍由退让资格禁止收起。
-        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-        .padding({ left: 16, right: 16, bottom: 16 })
-        .onScrollStart(() => {
-          // 新滚动开始不应在上一层动画中提前解除同向锁；动画完成会自行重新接收位移。
-          if (!this.retreatAnimating_) this.retreatPolicy_.reset();
-        })
-        .onScrollFrameBegin((offset: number, state: ScrollState): OnScrollFrameBeginHandlerResult => {
-          return this.consumeRetreatFrame_(offset, state);
-        })
-        .onTouch((event: TouchEvent) => { this.observeRetreatTouch_(event); })
-        .onReachStart(() => { this.restoreRetreatAtStart_(); })
-        .onDidScroll((offset: number, state: ScrollState) => { this.observeRetreatPosition_(offset, state); })
-        .onScrollStop(() => { this.observeRetreatStop_(); })
-        .onScrollIndex((first: number, last: number) => {
-          // 辅助区展开时的视口作为资格基准；完全收起后仍允许反向恢复。
-          if (this.retreatHidden_ === 0) {
-            this.retreatListFirst_ = first;
-            this.retreatListLast_ = last;
-            // 三类List均有固定首占位，真实资源索引从1开始；不能把占位算作资源。
-            this.retreatScrollable_ = first > 1 || last < this.view_.hits.length;
-          }
-        })
-        .onReachEnd(() => {
-          if (this.view_.hasMore && !this.view_.loading) {
-            this.loadNextPage();
-          }
-        })
-      }
-        // 四类资源的辅助层均覆盖在稳定结果视口上，正文尺寸不再随收展改变。
-        Stack({ alignContent: Alignment.TopStart }) {
-          Column() {
-            if (this.kindIdx_ !== 3) this.RetreatTarget_()
-            if (!this.headerCollapsed_) this.ModRetreatFilters_()
-          }.width('100%').backgroundColor(this.theme.bgPrimary).clip(true)
-          if (this.retreatAnimating_ && this.retreatHitHeight_ > 0) {
-            // 仅无子控件的透明保护层使用Block，不能阻断正常辅助控件的子节点命中。
-            Column().width('100%').height(this.retreatHitHeight_).hitTestBehavior(HitTestMode.Block)
-          }
-        }.id('mod-retreat-overlay').width('100%')
-        .height(this.retreatAnimating_ ? this.retreatHitHeight_
-          : (this.retreatListInset_() > 0 ? this.retreatOverlayHeight_() : LayoutPolicy.fixAtIdealSize))
-        .clip(true)
-        .hitTestBehavior(this.retreatAnimating_ || this.retreatOverlayHeight_() > 0 ? HitTestMode.Default : HitTestMode.None)
+      }.id('mod-retreat-overlay').width('100%')
+      // 切换分类时新增层尚未测量。展开状态按内容排版，避免沿用上一分类的总高，
+      // 再把压缩后的目标卡高度写回缓存。只有正在退让或动画保护时才限制覆盖范围。
+      .height(this.retreatAnimating_ ? this.retreatHitHeight_
+        : (this.retreatHidden_ > 0 ? this.retreatOverlayHeight_() : LayoutPolicy.fixAtIdealSize))
+      .clip(true)
+      .hitTestBehavior(this.retreatAnimating_ || this.retreatOverlayHeight_() > 0 ? HitTestMode.Default : HitTestMode.None)
     }.id('resource-browser-viewport').width('100%')
     .layoutWeight(1)
     .clip(true)
+  }
+
+  /** 只替换查询结果，搜索框、安装目标和筛选层仍由外部的稳定节点承载。 */
+  @Builder
+  private ResultBody_() {
+    if (this.view_.hits.length === 0) {
+      // 空态仍在辅助区下方提供可操作空间，避免覆盖层挡住重试/清筛选入口。
+      Column() {
+        if (this.view_.loading) this.LoadingBlock('正在搜索...')
+        else if (this.view_.errorMessage !== null) {
+          this.ErrorBlock(describeSearchFailureForUser(this.view_.errorKind, this.view_.httpStatus, this.view_.errorMessage))
+        } else this.EmptyBlock()
+      }.id('mod-empty-state-viewport').width('100%').height('100%').padding({ top: this.retreatListInset_() })
+    } else if (this.kindIdx_ === 3) {
+      this.ModpackResultsGrid()
+    } else {
+      List({ space: 8, scroller: this.retreatScroller_ }) {
+        // 三类资源均使用真正参与内容滚动的固定首项；收展不能改它的高度。
+        ListItem() { Column().width('100%').height('100%') }
+            .height(retreatLeadItemHeight(this.retreatListInset_(), 8))
+            .id('mod-retreat-content-inset').focusable(false)
+            .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        LazyForEach(this.resultRows_, (p: RemoteProject) => {
+          ListItem() {
+            Row() {
+              ModCard({
+                theme: this.theme,
+                project: p,
+                onTap: (project: RemoteProject) => {
+                  this.openDetail(project);
+                },
+              })
+            }
+            .width('100%')
+          }
+        }, (p: RemoteProject): string => this.resultRows_.key(p))
+
+        // 底部"加载更多"
+        if (this.view_.hasMore) {
+          ListItem() {
+            Row() {
+              if (this.view_.loading) {
+                LoadingProgress().width(20).height(20).color(this.theme.actionText)
+                Text('加载中...').fontSize(12).fontColor(this.theme.textHint).margin({ left: 8 })
+              } else {
+                Text('上滑加载更多').fontSize(12).fontColor(this.theme.textHint)
+              }
+            }
+            .width('100%').height(40).justifyContent(FlexAlign.Center)
+          }
+        }
+
+        // 底部"全部展示完"
+        if (!this.view_.hasMore && this.view_.hits.length > 0) {
+          ListItem() {
+            Text('—— 已展示 ' + this.view_.hits.length + ' / ' + this.view_.totalHits + ' ——')
+              .fontSize(11)
+              .fontColor(this.theme.textHint)
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .padding({ top: 8, bottom: 16 })
+          }
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .id('resource-browser-results')
+      .cachedCount(3)
+      // 扩大视口后即使内容恰好装满，也保留反向输入；短内容仍由退让资格禁止收起。
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      .padding({ left: 16, right: 16, bottom: 16 })
+      .onScrollStart(() => {
+        this.retreatPolicy_.beginBrowse();
+        // 新滚动开始不应在上一层动画中提前解除同向锁；动画完成会自行重新接收位移。
+        if (!this.retreatAnimating_) this.retreatPolicy_.reset();
+      })
+      .onScrollFrameBegin((offset: number, state: ScrollState): OnScrollFrameBeginHandlerResult => {
+        return this.consumeRetreatFrame_(offset, state);
+      })
+      .onTouch((event: TouchEvent) => { this.observeRetreatTouch_(event); })
+      .onReachStart(() => { this.restoreRetreatAtStart_(); })
+      .onDidScroll((offset: number, state: ScrollState) => { this.observeRetreatPosition_(offset, state); })
+      .onScrollStop(() => { this.observeRetreatStop_(); })
+      .onScrollIndex((first: number, last: number) => {
+        // 辅助区展开时的视口作为资格基准；完全收起后仍允许反向恢复。
+        if (this.retreatHidden_ === 0) {
+          this.retreatListFirst_ = first;
+          this.retreatListLast_ = last;
+          // 三类List均有固定首占位，真实资源索引从1开始；不能把占位算作资源。
+          this.retreatScrollable_ = first > 1 || last < this.view_.hits.length;
+        }
+      })
+      .onReachEnd(() => {
+        if (this.view_.hasMore && !this.view_.loading) {
+          this.loadNextPage();
+        }
+      })
+    }
   }
 
   /** 模组、光影与资源包复用完整目标层；整合包创建独立实例，不显示安装目标。 */
@@ -771,7 +796,7 @@ export struct ModBrowsePage {
     }
     .id('mod-retreat-target')
     .width('100%').justifyContent(FlexAlign.Start)
-    .height(this.retreatTargetHeight_ > 0
+    .height((this.retreatAnimating_ || this.retreatHidden_ > 0) && this.retreatTargetHeight_ > 0
       ? this.retreatTargetVisible_() : LayoutPolicy.fixAtIdealSize)
     .clip(true)
     .enabled(this.retreatTargetHeight_ <= 0
@@ -782,6 +807,7 @@ export struct ModBrowsePage {
 
   /** 新查询、显式操作或尺寸变化恢复原手动布局，不改变筛选、目标或结果身份。 */
   private resetRetreat_(): void {
+    this.retreatPolicy_.endBrowse();
     this.retreatReturning_ = false;
     this.retreatTouchActive_ = false;
     this.retreatAnimationEpoch_++;
@@ -805,16 +831,17 @@ export struct ModBrowsePage {
     }
   }
 
+  /** 系统无交互事件不统计软键盘输入。编辑与资源弹层结束后才能恢复底栏计时。 */
+  private notifyDockCover_(): void {
+    this.onDockCovered?.(this.hostVisible && (this.retreatSearchFocused_ || this.showDetailSheet_ ||
+      this.showVersionPicker_ || this.showLocalModpackDetail_));
+  }
+
   /** 离开下载主Tab或宿主页隐藏时使旧完成回调失效，不改变查询、筛选或正文位置。 */
   private onRetreatHostVisible_(): void {
     this.retreatHostActive_ = this.hostVisible;
+    this.notifyDockCover_();
     this.resetRetreat_();
-    if (!this.inited_) return;
-    if (this.hostVisible) {
-      this.refreshModpackRecovery_();
-    } else {
-      this.retireModpackRecoveryScan_();
-    }
   }
 
   /** 只观察List自己的触点生命周期，不拦截或竞争原滚动手势。 */
@@ -831,6 +858,7 @@ export struct ModBrowsePage {
 
   /** 原生stop可能先于新手势结束，只有没有活动触点时才取消剩余位移预算。 */
   private observeRetreatStop_(): void {
+    this.retreatPolicy_.endBrowse();
     if (!this.retreatTouchActive_) this.retreatPolicy_.cancelQueuedContinuation();
     this.restoreRetreatAtStart_(!this.retreatTouchActive_);
   }
@@ -838,6 +866,9 @@ export struct ModBrowsePage {
   /** 完成实际位移后再核对位置，覆盖惯性、回弹及不经过frameBegin的滚动条回顶。 */
   private observeRetreatPosition_(offset: number, state: ScrollState): void {
     if (!this.retreatHostActive_) return;
+    if (this.onBrowse && this.retreatPolicy_.didBrowse(offset, state === ScrollState.Scroll && this.retreatInputEnabled_())) {
+      this.onBrowse();
+    }
     if (offset < -0.01) this.retreatReturning_ = true;
     else if (state === ScrollState.Scroll && offset > 0.01) this.retreatReturning_ = false;
     this.restoreRetreatAtStart_();
@@ -897,7 +928,7 @@ export struct ModBrowsePage {
 
   private retreatInputEnabled_(): boolean {
     return this.retreatHostActive_ && !this.retreatSearchFocused_
-      && !this.showDetailSheet_ && !this.showVersionPicker_ && !this.showModpackRecovery_
+      && !this.showDetailSheet_ && !this.showVersionPicker_
       && !this.showLocalModpackDetail_ && this.retreatAnchorInset_ >= 0
       && this.view_.hits.length > 0 && (this.retreatContentOverflows_() || this.retreatHidden_ > 0);
   }
@@ -908,6 +939,9 @@ export struct ModBrowsePage {
     const last: number = this.kindIdx_ === 3 ? this.retreatGridLast_ : this.retreatListLast_;
     if (!Number.isFinite(first) || !Number.isFinite(last) || first < 0 || last < 0) return this.retreatScrollable_;
     const lead: number = this.kindIdx_ === 3 && this.retreatListInset_() <= 0 ? 0 : 1;
+    // 新查询还没收到首个可见范围时，旧列表的深处索引不能让短结果也自动收起。
+    // 原生索引包含可选的首占位和末尾一条状态提示。
+    if (first > last || last > this.view_.hits.length + lead) return false;
     return this.view_.hits.length > 0 && (first > lead || last < this.view_.hits.length + lead - 1);
   }
 
@@ -1015,7 +1049,7 @@ export struct ModBrowsePage {
     }
     .id('mod-retreat-loader').width('100%').justifyContent(FlexAlign.Start)
     .padding({ left: 16, right: 16 })
-    .height(this.retreatLoaderHeight_ > 0
+    .height((this.retreatAnimating_ || this.retreatHidden_ > 0) && this.retreatLoaderHeight_ > 0
       ? retreatLayerHeight(this.retreatLoaderHeight_, this.retreatHidden_, this.retreatSortHeight_) : LayoutPolicy.fixAtIdealSize)
     .clip(true)
     .enabled(!this.retreatAnimating_ && this.retreatHidden_ <= this.retreatSortHeight_)
@@ -1042,7 +1076,7 @@ export struct ModBrowsePage {
     }
     .id('mod-retreat-sort').width('100%').justifyContent(FlexAlign.Start)
     .padding({ left: 16, right: 16 })
-    .height(this.retreatSortHeight_ > 0
+    .height((this.retreatAnimating_ || this.retreatHidden_ > 0) && this.retreatSortHeight_ > 0
       ? retreatLayerHeight(this.retreatSortHeight_, this.retreatHidden_, 0) : LayoutPolicy.fixAtIdealSize)
     .clip(true)
     .enabled(!this.retreatAnimating_ && this.retreatHidden_ <= 0)
@@ -1101,12 +1135,12 @@ export struct ModBrowsePage {
           .id('modpack-retreat-content-inset').focusable(false)
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
       }
-      ForEach(this.view_.hits, (project: RemoteProject) => {
+      LazyForEach(this.resultRows_, (project: RemoteProject) => {
         GridItem() {
           ModpackCard({ theme: this.theme, project: project,
             onTap: (selected: RemoteProject) => { this.openDetail(selected); } })
         }.width('100%')
-      }, (project: RemoteProject): string => project.source + ':' + project.id)
+      }, (project: RemoteProject): string => this.resultRows_.key(project))
       GridItem() {
         Column() {
           Row({ space: 8 }) {
@@ -1123,9 +1157,13 @@ export struct ModBrowsePage {
     }.columnsTemplate(this.modpackColumnsTemplate_()).columnsGap(12).rowsGap(12)
     .width('100%').height('100%').padding({ left: 16, right: 16 })
     .id('modpack-browser-results')
+    .cachedCount(2)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-    .onScrollStart(() => { if (!this.retreatAnimating_) this.retreatPolicy_.reset(); })
+    .onScrollStart(() => {
+      this.retreatPolicy_.beginBrowse();
+      if (!this.retreatAnimating_) this.retreatPolicy_.reset();
+    })
     .onScrollFrameBegin((offset: number, state: ScrollState): OnScrollFrameBeginHandlerResult => {
       return this.consumeRetreatFrame_(offset, state);
     })
@@ -1173,6 +1211,7 @@ export struct ModBrowsePage {
     ModDetailSheet({
       theme: this.theme,
       project: this.detailProject_,
+      projectKindLabel: this.kindLabelOf(this.detailProject_.kind),
       selectedVersion: this.detailSelectedVersion_,
       primaryFile: this.detailPrimaryFile_,
       dependencies: this.detailDeps_,
@@ -1190,8 +1229,9 @@ export struct ModBrowsePage {
       modpackNameError: this.detailModpackNameError_,
       onModpackNameChange: (value: string): void => { this.updateDetailModpackName_(value); },
       scanInfo: this.detailScanInfo_,
-      // 浏览时目标卡允许退让，实际安装动作旁继续显示同一父页校验的目标身份。
-      installTargetLabel: this.kindIdx_ !== 3 ? (this.targetVersionId_ || '未选择版本') : '',
+      // 跨分类结果只允许浏览，不能把本页实例显示为它的安装去向。
+      installTargetLabel: this.kindIdx_ !== 3 && this.detailProject_.kind === this.currentBrowseKind_()
+        ? (this.targetVersionId_ || '未选择版本') : '',
       installTargetLocation: this.targetLocation_ === 'external' ? '外部' : '沙箱',
       onInstall: () => { this.confirmInstallFromSheet() },
       onOpenWebsite: () => { this.openWebsiteFromSheet() },
@@ -1263,6 +1303,7 @@ export struct ModBrowsePage {
 
   /** 系统下拉、关闭按钮和返回手势最终都改变双向绑定的显示状态。 */
   private onLocalModpackVisibility_(): void {
+    this.notifyDockCover_();
     if (!this.showLocalModpackDetail_) this.dismissLocalDraft_();
   }
 
@@ -1302,167 +1343,6 @@ export struct ModBrowsePage {
     });
   }
 
-  /** 只有恢复面板可见才读取候选。分类浏览和后台安装终态不为预先统计名单做扫描。 */
-  private refreshModpackRecovery_(): void {
-    if (this.detailDisposed_ || !this.hostVisible || this.kindIdx_ !== 3 || !this.showModpackRecovery_) return;
-    const ctx = this.uiCtx();
-    if (ctx === undefined) return;
-    this.modpackRecoveryPending_ = true;
-    if (this.modpackRecoveryScan_ !== undefined) return;
-    const scan = new LocalModScanControl();
-    this.modpackRecoveryScan_ = scan;
-    this.modpackRecoveryLoading_ = true;
-    this.modpackRecoveryFailed_ = false;
-    void this.readModpackRecovery_(ctx.filesDir, scan);
-  }
-
-  /** 安装终态若与扫描重叠，丢弃可能早于终态的结果并补读；已退休的扫描不能写入新分类。 */
-  private async readModpackRecovery_(filesDir: string, scan: LocalModScanControl): Promise<void> {
-    try {
-      while (!scan.isCancelled() && this.modpackRecoveryPending_) {
-        this.modpackRecoveryPending_ = false;
-        try {
-          const items = await scanModpackRecovery(filesDir, scan);
-          if (!scan.isCancelled() && !this.modpackRecoveryPending_) this.modpackRecovery_ = items;
-        } catch (e) {
-          if (!scan.isCancelled() && !this.modpackRecoveryPending_) {
-            AppLogger.warn(TAG, '读取整合包恢复记录失败', e as Error, LOG_DOMAIN_DOWNLOAD);
-            this.modpackRecoveryFailed_ = true;
-          }
-        }
-      }
-    } finally {
-      if (this.modpackRecoveryScan_ === scan) {
-        this.modpackRecoveryScan_ = undefined;
-        this.modpackRecoveryLoading_ = false;
-      }
-    }
-  }
-
-  /** 离开可见范围时撤销提交资格；销毁阶段只操作普通字段，避免修改 ArkUI 状态。 */
-  private retireModpackRecoveryScan_(): void {
-    this.modpackRecoveryEpoch_++;
-    this.modpackRecoveryPending_ = false;
-    this.modpackRecoveryScan_?.cancel();
-    this.modpackRecoveryScan_ = undefined;
-  }
-
-  /** 先展示恢复面板，再发起只读扫描。 */
-  private openModpackRecovery_(): void {
-    this.showModpackRecovery_ = true;
-    this.refreshModpackRecovery_();
-  }
-
-  /** 主动关闭面板或选择恢复时撤销这一轮尚未返回的结果。 */
-  private closeModpackRecovery_(): void {
-    this.showModpackRecovery_ = false;
-    this.retireModpackRecoveryScan_();
-  }
-
-  private resumeModpack_(item: ModpackRecoveryItem, observe: boolean = false): Record<string,Object> {
-    if (this.modpackDismissId_ === item.id) return { 'state':'unavailable','reason':'recoveryChanged' };
-    const ctx = this.uiCtx();
-    if (ctx === undefined) return { 'state':'unavailable','reason':'contextUnavailable' };
-    const registry = getDownloadTaskRegistry();
-    this.closeModpackRecovery_();
-    let id = 'modpack:' + item.id;
-    if (registry.getAdapter(id) !== null) {
-      this.onOpenDownloadTask(id);
-      return { 'state':'needsUser','reason':'existingTaskRequiresReview','taskId':id };
-    }
-    let task = new ModpackInstallTask({ title: item.title, sessionId: item.id,
-      filesDir: ctx.filesDir, mcDir: item.mcDir, existingVersions: this.availableVersions,
-      requireConfirmation: true, officialFilesOnly: this.onlyOfficialModpackFiles_(),
-      resolveCfFile: createModpackFileResolver(this.cacheRemoteMeta, this.onlyOfficialModpackFiles_(),
-        this.resolveCurseForgeFileMode() === CurseForgeFileSourceMode.OFFICIAL_FIRST) });
-    // 只有实际登记的本次 adapter 能签发受理；同号旧卡或异步拒绝均不能充当成功。
-    const ref = observe ? util.generateRandomUUID() : '';
-    if (observe) {
-      ResourceOperation.claim(ctx.filesDir, ref);
-      this.runModpackInstall_(task, undefined, (adapter, completion): void =>
-        ResourceOperation.watch(ctx.filesDir, ref, adapter, completion));
-    } else {
-      this.runModpackInstall_(task);
-    }
-    const owned = registry.getAdapter(id) === task;
-    return { 'state':owned ? 'accepted' : 'unknown','reason':owned ? 'originalTaskAdmitted' : 'admissionUnconfirmed',
-      'taskId':id,'activityId':owned ? task.view.startedAtMs : 0,'operationRef':ref };
-  }
-
-  /** 同一面板关闭或切出分类后，迟到结果不能弹窗或刷新离屏列表。 */
-  private modpackRecoveryVisible_(): boolean {
-    return !this.detailDisposed_ && this.hostVisible && this.kindIdx_ === 3 && this.showModpackRecovery_;
-  }
-
-  /** 只为选中的会话读取提交状态。确认后交给任务层重验并持久化，UI 不直接操作文件。 */
-  private async confirmDismissModpack_(item: ModpackRecoveryItem): Promise<string> {
-    if (!this.modpackRecoveryVisible_() || this.modpackDismissId_.length > 0) return 'unknown';
-    const ctx = this.uiCtx();
-    if (ctx === undefined) return 'unknown';
-    const epoch = this.modpackRecoveryEpoch_;
-    const name = item.versionName.length > 0 ? item.versionName : item.title;
-    this.modpackDismissId_ = item.id;
-    try {
-      const kind = await readModpackRecoveryKind(ctx.filesDir, item.id);
-      if (epoch !== this.modpackRecoveryEpoch_ || !this.modpackRecoveryVisible_()) return 'unknown';
-      const repair = kind === 'repair';
-      const action = repair ? '不再补齐' : '放弃安装';
-      const choice = await this.getUIContext().getPromptAction().showDialog({
-        title: action + '「' + name + '」？',
-        message: repair ? '此版本将从继续安装列表移除。已安装的实例、存档和配置会保留。'
-          : '本次安装将停止并从列表移除。以后仍可从整合包详情重新安装。',
-        buttons: [
-          { text: '返回', color: this.theme.textSecondary as string },
-          { text: action, color: this.theme.errorText as string },
-        ],
-      }).catch((): undefined => undefined);
-      if (choice?.index !== 1) return 'cancelled';
-      if (epoch !== this.modpackRecoveryEpoch_ || !this.modpackRecoveryVisible_()) return 'unknown';
-      const cleaned = await abandonModpackRecovery(ctx.filesDir, item.id, kind);
-      if (!this.modpackRecoveryVisible_()) return 'unknown';
-      // 持久标记已经写入。先移除该条，再废弃可能早于放弃动作的扫描结果并重读。
-      this.modpackRecovery_ = this.modpackRecovery_.filter((candidate: ModpackRecoveryItem): boolean => candidate.id !== item.id);
-      this.refreshModpackRecovery_();
-      if (epoch === this.modpackRecoveryEpoch_) {
-        this.toast((repair ? '已停止补齐' : '已放弃安装') + (cleaned ? '' : '，部分临时文件已保留'));
-      }
-      return 'ready';
-    } catch (e) {
-      const error = e as Error;
-      AppLogger.warn(TAG, '放弃整合包恢复失败', error, LOG_DOMAIN_DOWNLOAD);
-      if (this.modpackRecoveryVisible_()) {
-        this.refreshModpackRecovery_();
-        if (epoch === this.modpackRecoveryEpoch_) this.toast('处理安装记录失败：' + error.message);
-      }
-      return 'failed';
-    } finally {
-      if (!this.detailDisposed_) this.modpackDismissId_ = '';
-    }
-  }
-
-  @Builder
-  ModpackRecoveryRow() {
-    // 固定入口无需为显示数量或判断显隐提前读取磁盘。
-    Button('继续安装')
-      .height(28).fontSize(12).fontColor(this.theme.actionText)
-      .backgroundColor(this.theme.primaryLight)
-      .padding({ left: 12, right: 12 })
-      .responseRegion({ x: 0, y: -8, width: '100%', height: 44 })
-      .onClick(() => { this.openModpackRecovery_(); })
-  }
-
-  @Builder
-  ModpackRecoveryPanel() {
-    Column() {
-    // 复用完整模态标题，系统showClose关闭以避免两个叉号；原恢复入口保持原动作。
-    ImmersiveTitleScaffold({ title: '继续安装与补齐', theme: this.theme, modal: true,
-      closeLabel: '关闭安装恢复列表', surfaceColor: this.theme.bgPrimary,
-      onClose: (): void => { this.closeModpackRecovery_(); },
-      content: (): void => { this.ImmersiveTitleContent2_(); }
-    })
-    }.width('100%').height('100%')
-  }
-
   private sortLabel_(): string {
     if (this.sortInput_ === SortBy.RELEVANCE) return '按相关度';
     if (this.sortInput_ === SortBy.NEWEST) return '按发布时间';
@@ -1477,6 +1357,7 @@ export struct ModBrowsePage {
     // 当前主题色板提供字面量颜色；窄类型菜单的降级值也跟随主题，不额外固定蓝色。
     let menuColor: string = typeof textColor === 'string' ? textColor : this.theme.actionText as string;
     this.getUIContext().getPromptAction().showActionMenu({
+      onWillAppear: (): void => { this.onDockDialog?.(true) }, onDidDisappear: (): void => { this.onDockDialog?.(false) },
       title: '排序方式', buttons: [
         { text: '相关度', color: menuColor }, { text: '下载量', color: menuColor },
         { text: '最新发布', color: menuColor }, { text: '最近更新', color: menuColor }],
@@ -1560,6 +1441,8 @@ export struct ModBrowsePage {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
+      // 标题、实例名与版本各占一行。动画过程中只允许外壳裁剪，三行本身保持自然高度。
+      .height(LayoutPolicy.fixAtIdealSize)
 
       // "切换" 按钮 —— 弹出 VersionPickerSheet
       Row({ space: 4 }) {
@@ -1575,9 +1458,10 @@ export struct ModBrowsePage {
       .backgroundColor(this.theme.primaryLight)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
-      .onClick(() => { this.openVersionPicker() })
+      .onClick(() => { this.openVersionPicker().catch(() => { this.toast('读取安装目标失败，请重试') }) })
     }
     .width('100%')
+    .height(LayoutPolicy.fixAtIdealSize)
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .backgroundColor(this.theme.bgCard)
     .borderRadius(14)
@@ -1601,8 +1485,8 @@ export struct ModBrowsePage {
         this.queryInput_ = value;
         this.debouncedSearch();
       },
-      onInputFocus: (): void => { this.retreatSearchFocused_ = true; this.resetRetreat_(); },
-      onInputBlur: (): void => { this.retreatSearchFocused_ = false; },
+      onInputFocus: (): void => { this.retreatSearchFocused_ = true; this.notifyDockCover_(); this.resetRetreat_(); },
+      onInputBlur: (): void => { this.retreatSearchFocused_ = false; this.notifyDockCover_(); },
       onClear: (): void => {
         this.queryInput_ = '';
         this.applyFiltersToController();
@@ -1684,38 +1568,28 @@ export struct ModBrowsePage {
     return AppStorage.get<common.UIAbilityContext>('uiAbilityContext');
   }
 
-  /**
-   * 扫描某个 .minecraft 根下 versions/ 里真实存在的版本（含有效 <id>.jar，>1MB），降序返回。
-   * 与 VersionSettingsPage.scanVersions 同一判定口径，保证"真实存在的版本号"一致。
-   */
-  private scanRootVersions(root: string): string[] {
-    let versionsDir = root + '/versions';
-    let result: string[] = [];
-    try {
-      let entries = fs.listFileSync(versionsDir);
-      for (let name of entries) {
-        let jarPath = versionsDir + '/' + name + '/' + name + '.jar';
-        try {
-          let st = fs.statSync(jarPath);
-          if (st.size > 1024 * 1024) result.push(name);
-        } catch (e) { /* 无 jar，跳过 */ }
-      }
-    } catch (e) { /* versions 目录不存在 */ }
-    result.sort((a: string, b: string) => (a > b ? -1 : (a < b ? 1 : 0)));
-    return result;
-  }
-
-  /** 打开版本选择 Sheet：现扫一遍沙箱 / 外部两根的真实版本再弹出 */
-  private openVersionPicker(): void {
-    let ctx = this.uiCtx();
-    let sandboxRoot = ctx !== undefined ? GameStorage.sandboxMcDir(ctx) : this.mcDir;
-    let extRoot = GameStorage.externalMcDir();
-    this.sandboxRoot_ = sandboxRoot;
-    this.externalRoot_ = extRoot;
-    this.sandboxVersions_ = sandboxRoot.length > 0 ? this.scanRootVersions(sandboxRoot) : [];
-    this.externalVersions_ = extRoot.length > 0 ? this.scanRootVersions(extRoot) : [];
-    this.externalAvailable_ = extRoot.length > 0;
+  /** 两个根共用首页的异步库存。切页、变更分类或重开时不发布旧扫描结果。 */
+  private async openVersionPicker(): Promise<boolean> {
+    const epoch = ++this.pickerEpoch_;
+    const kind = this.kindIdx_;
+    const ctx = this.uiCtx();
+    const sandbox = ctx !== undefined ? GameStorage.sandboxMcDir(ctx) : this.mcDir;
+    const external = GameStorage.externalMcDir();
+    const versions = async (root: string): Promise<string[]> => {
+      if (!root) return [];
+      const inventory = await readLocalVersionInventory(root, (): string[] => []);
+      return inventory.installed.sort((a: string, b: string): number => a === b ? 0 : a > b ? -1 : 1);
+    };
+    const lists = await Promise.all<string[]>([versions(sandbox), versions(external)]);
+    if (epoch !== this.pickerEpoch_ || kind !== this.kindIdx_ || this.detailDisposed_ || !this.hostVisible ||
+      this.showDetailSheet_ || this.showLocalModpackDetail_) return false;
+    this.sandboxRoot_ = sandbox;
+    this.externalRoot_ = external;
+    this.sandboxVersions_ = lists[0];
+    this.externalVersions_ = lists[1];
+    this.externalAvailable_ = external.length > 0;
     this.showVersionPicker_ = true;
+    return true;
   }
 
   /**
@@ -1730,6 +1604,7 @@ export struct ModBrowsePage {
       this.toast('该存储位置不可用');
       return;
     }
+    if (!installedTargetIdentity(root, versionId)) { this.toast('安装目标已变化，请重新选择'); return; }
     this.targetLocation_ = location;
     this.targetMcDir_ = root;
     this.targetVersionId_ = versionId;
@@ -1940,10 +1815,18 @@ export struct ModBrowsePage {
    * 防止 UI 旧状态、空加载器/MC 标签的通配行为或目标变动绕过安装边界。
    */
   private detailInstallIssue(v: RemoteVersion): string {
+    // 来源可把同一个项目列入多种分类。按项目主类型解释文件，不能把本页的“另存”
+    // 静默改为向已有实例安装。准备和最终确认都从这里复核，版本目录仍可查看。
+    if (this.detailProject_.kind !== this.currentBrowseKind_()) {
+      return '此项目属于' + this.kindLabelOf(this.detailProject_.kind) + '，请切换到对应分类后再下载';
+    }
     if (v.isServerPack === true) return '服务端整合包不能安装到客户端';
     const saveResourceFile = this.usesCustomResourceSave_(this.detailProject_.kind);
     if (this.detailProject_.kind !== ResourceKind.MODPACK && !saveResourceFile) {
       if (!this.hasValidCurrentVersion() || this.targetMcDir_.length === 0) return '请先选择已安装的 MC 实例；仍可浏览全部版本';
+      const actual = installedTargetIdentity(this.targetMcDir_, this.targetVersionId_);
+      if (!actual) return '安装目标已失效，请重新选择实例';
+      if (this.detailTargetIdentity_ && actual !== this.detailTargetIdentity_) return '安装目标已变化，请重新选择版本';
       if (this.detailProject_.kind === ResourceKind.MOD) {
         const loader = resolveInstalledLoader(this.targetMcDir_, this.targetVersionId_);
         const game = resolveInstalledMcVersion(this.targetMcDir_, this.targetVersionId_);
@@ -2315,7 +2198,6 @@ export struct ModBrowsePage {
     if (capture !== undefined) capture(task, completion);
     completion.then(() => {
       if (lockId !== undefined) this.downloadingProjectIds_.delete(lockId);
-      this.refreshModpackRecovery_();
       if (task.view.state !== UnifiedTaskState.DONE) {
         this.onStatusMessage(task.view.currentLabel);
         return;
@@ -2383,14 +2265,15 @@ export struct ModBrowsePage {
       + ' 项未能装上（不影响其余内容，可手动补齐）：\n\n' + lines.join('\n') + tail;
     try {
       this.getUIContext().getPromptAction().showDialog({
+        onWillAppear: (): void => { this.onDockDialog?.(true) }, onDidDisappear: (): void => { this.onDockDialog?.(false) },
         title: '整合包部分内容缺失',
         message: msg,
         buttons: [
           { text: '复制清单', color: this.theme.actionText as string },
           { text: '知道了', color: this.theme.textSecondary as string },
         ],
-      }).then((res: promptAction.ShowDialogSuccessResponse) => {
-        if (res.index === 0) this.copyMissingList_(versionName, missing);
+      }).then(async (res: promptAction.ShowDialogSuccessResponse): Promise<void> => {
+        if (res.index === 0) await this.copyMissingList_(versionName, missing);
       }).catch(() => { /* 用户关闭，忽略 */ });
     } catch (e) {
       this.toast(versionName + ' 安装完成（' + missing.length + ' 项缺失）');
@@ -2398,7 +2281,7 @@ export struct ModBrowsePage {
   }
 
   /** 把完整缺失清单（名称 — 原因 — 下载地址）复制到剪贴板，方便用户手动补齐。 */
-  private copyMissingList_(versionName: string, missing: ModpackMissingItem[]): void {
+  private async copyMissingList_(versionName: string, missing: ModpackMissingItem[]): Promise<void> {
     let parts: string[] = ['整合包「' + versionName + '」缺失清单（共 ' + missing.length + ' 项）:'];
     for (let m of missing) {
       let line = '- ' + m.name + ' — ' + m.reason;
@@ -2407,7 +2290,8 @@ export struct ModBrowsePage {
     }
     try {
       let data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, parts.join('\n'));
-      pasteboard.getSystemPasteboard().setData(data);
+      // 写入可以异步失败。收到系统确认后才提示成功，拒绝时沿用复制失败提示。
+      await pasteboard.getSystemPasteboard().setData(data);
       this.toast('缺失清单已复制到剪贴板');
     } catch (e) {
       this.toast('复制失败');
@@ -2467,11 +2351,13 @@ export struct ModBrowsePage {
     const isolation = this.versionIsolation;
     const optionalIds = this.detailOptionalIds_.slice();
     const old = this.detailInstalledPrimary_;
+    const identity = installedTargetIdentity(mcDir, versionId);
+    if (!identity || (this.detailTargetIdentity_ && identity !== this.detailTargetIdentity_)) throw new Error('安装目标已失效，请重新选择实例');
     this.downloadingProjectIds_.add(project.id);
     try {
       // Registry在producer前建立固定attempt；页面不另造startedAt或打开另一条scope。
       if (project.kind === ResourceKind.MOD) {
-        const request: ModInstallRequest = { mcDir: mcDir, versionId: versionId, versionIsolation: isolation, root: picked,
+        const request: ModInstallRequest = { targetIdentity: identity, mcDir: mcDir, versionId: versionId, versionIsolation: isolation, root: picked,
           title: project.title, router: router, optionalIds: optionalIds, oldPath: old?.filePath, wasEnabled: old?.enabled };
         const task = new ModInstallTask(request);
         const completion = getDownloadTaskRegistry().enqueue(task);
@@ -2479,7 +2365,7 @@ export struct ModBrowsePage {
         await completion;
       } else {
         const task = new ResourceInstallTask({ projectTitle: project.title, iconUrl: project.iconUrl,
-          request: { kind: project.kind, mcDir: mcDir, versionId: versionId, versionIsolation: isolation, primary: primary, dependencies: [] } });
+          request: { targetIdentity: identity, kind: project.kind, mcDir: mcDir, versionId: versionId, versionIsolation: isolation, primary: primary, dependencies: [] } });
         const completion = getDownloadTaskRegistry().enqueue(task);
         if (capture !== undefined) capture(task, completion);
         await completion;
@@ -2558,7 +2444,7 @@ export struct ModBrowsePage {
     })
   }
 
-  /** 整合包稳定操作行：统计、轻量导入与有任务时才出现的恢复入口，不跟随筛选收起。 */
+  /** 整合包统计和本地导入不随筛选收起，也不触发恢复记录扫描。 */
   @Builder
   ModpackImportRow() {
     Row({ space: 8 }) {
@@ -2581,7 +2467,6 @@ export struct ModBrowsePage {
           this.toast('导入失败：' + (e.message !== undefined ? e.message : String(e)));
         });
       })
-      this.ModpackRecoveryRow()
     }
     .width('100%').alignItems(VerticalAlign.Center)
     .padding({ left: 16, right: 16, bottom: 8 })
@@ -2677,8 +2562,8 @@ export struct ModBrowsePage {
     const kind=this.currentBrowseKind_();
     if (method==='listResourceTargets') {
       if (args['kind'] !== kind) return { 'state':'failed','reason':'resourcePageChanged' };
-      if (this.showDetailSheet_ || this.showModpackRecovery_ || this.showLocalModpackDetail_) return {'state':'needsUser','reason':'panelBusy'};
-      this.openVersionPicker();
+      if (this.showDetailSheet_ || this.showLocalModpackDetail_) return {'state':'needsUser','reason':'panelBusy'};
+      if (!await this.openVersionPicker()) return {'state':'failed','reason':'resourcePageChanged'};
       return {'state':'ready','kind':kind,'target':this.targetVersionId_,'location':this.targetLocation_,
         'sandbox':this.sandboxVersions_,'external':this.externalVersions_,'customSave':supportsCustomResourceSave(kind)};
     }
@@ -2692,26 +2577,9 @@ export struct ModBrowsePage {
       if (typeof version!=='string' || (location!=='external' && location!=='sandbox')) return {'state':'failed','reason':'invalidArguments'};
       const actualRoot=location==='external'?GameStorage.externalMcDir():this.uiCtx()?GameStorage.sandboxMcDir(this.uiCtx()!):this.mcDir;
       const listed=location==='external'?this.externalVersions_:this.sandboxVersions_;
-      if (!listed.includes(version) || !actualRoot || !this.scanRootVersions(actualRoot).includes(version)) return {'state':'failed','reason':'instanceChanged'};
+      if (!listed.includes(version) || !actualRoot || !installedTargetIdentity(actualRoot,version)) return {'state':'failed','reason':'instanceChanged'};
       this.onPickVersion(location as string,version as string);
       return {'state':'ready','instance':this.targetVersionId_,'location':this.targetLocation_};
-    }
-    if (method==='listModpackRecovery' || method==='continueModpackRecovery' || method==='dismissModpackRecovery') {
-      if (kind!==ResourceKind.MODPACK || this.showDetailSheet_ || this.showVersionPicker_ || this.showLocalModpackDetail_) return {'state':'needsUser','reason':'modpackPageRequired'};
-      if (method==='listModpackRecovery') {
-        if (!this.showModpackRecovery_) this.openModpackRecovery_();
-        if (this.modpackRecoveryLoading_) return {'state':'initializing'};
-        if (this.modpackRecoveryFailed_) return {'state':'failed','reason':'recoveryScanFailed'};
-        return {'state':'ready','records':this.modpackRecovery_.map((r):Record<string,Object>=>({'id':r.id,'instance':r.versionName,'title':r.title,'missing':r.missingCount}))};
-      }
-      const item=this.modpackRecovery_.find(r=>r.id===args['id']);
-      if (!this.modpackRecoveryVisible_() || !item || this.modpackRecoveryLoading_ || this.modpackDismissId_) return {'state':'failed','reason':'recoveryChanged'};
-      if (method==='continueModpackRecovery') {
-        return this.resumeModpack_(item,true);
-      }
-      LauncherSkillBus.awaitingUser(method);
-      const dismissed=await this.confirmDismissModpack_(item);
-      return {'state':dismissed,'id':item.id};
     }
     if (method==='resourceProjectSource') {
       const info=this.resourceAccess_().detail();
@@ -2738,7 +2606,7 @@ export struct ModBrowsePage {
 
   /** 真实筛选或目标换代会退休旧计划，即使用户随后又切回原值。翻译刷新沿用同一代。 */
   private appliedResourceContext_: string = '';
-  private resourceContextRevision_: number = 0;
+  @State private resourceContextRevision_: number = 0;
   private searchWork_: Promise<void> | null = null;
 
   private resourceContext_(): string {
@@ -2751,7 +2619,7 @@ export struct ModBrowsePage {
     return {
       available: (): boolean => this.inited_ && !this.detailDisposed_ && this.hostVisible
         && AppStorage.get<boolean>('appInForeground') === true && AppStorage.get<boolean>('amclHostPageVisible') === true
-        && !this.showVersionPicker_ && !this.showModpackRecovery_,
+        && !this.showVersionPicker_,
       kind: (): ResourceKind => this.currentBrowseKind_(),
       filesDir: (): string => this.uiCtx()?.filesDir ?? '',
       contextKey: (): string => JSON.stringify([this.resourceContextRevision_,this.resourceContext_()]),
@@ -2789,7 +2657,9 @@ export struct ModBrowsePage {
       submitLocal: (capture: ResourceEnqueued): void => this.confirmLocalModpack_(capture),
       submit: (capture: ResourceEnqueued): void => this.confirmInstallFromSheet(capture),
       confirmDependencies: async (project:string,files:string[],target:string):Promise<boolean>=>{
-        const decision=await this.getUIContext().getPromptAction().showDialog({title:'安装「'+project+'」及所选依赖？',
+        const decision=await this.getUIContext().getPromptAction().showDialog({
+          onWillAppear: (): void => { this.onDockDialog?.(true) }, onDidDisappear: (): void => { this.onDockDialog?.(false) },
+          title:'安装「'+project+'」及所选依赖？',
           message:'目标：'+target+'\\n依赖：'+files.join('、'),buttons:[
           {text:'取消',color:this.theme.textSecondary as string},{text:'安装',color:this.theme.actionText as string}]}).catch(():undefined=>undefined);
         return decision?.index===1;
@@ -2862,7 +2732,10 @@ export struct ModBrowsePage {
   private syncViewFromController(): void {
     let ctrl = this.ctrl_;
     if (ctrl === null) return;
-    this.view_ = ctrl.getState();
+    // 先交给懒列表未经 @State 包装的对象，避免观察代理改变续页前缀的引用身份。
+    const next = ctrl.getState();
+    this.resultRows_.replace(next.hits);
+    this.view_ = next;
     if (this.view_.hits.length === 0) this.resetRetreat_();
   }
 
@@ -2967,6 +2840,9 @@ export struct ModBrowsePage {
     this.detailPreparedMcDir_ = '';
     this.detailPreparedVersionId_ = '';
     this.detailPreparedForResourceSave_ = false;
+    // 实际文件身份贯穿异步获取、确认与任务出队。自定义另存和新装整合包不要求已有实例。
+    this.detailTargetIdentity_ = project.kind === ResourceKind.MODPACK || this.usesCustomResourceSave_(project.kind)
+      ? '' : installedTargetIdentity(this.targetMcDir_, this.targetVersionId_);
     this.detailInstallError_ = this.detailInstallIssue(v);
     if (this.detailInstallError_.length > 0 || primary === null) return;
 
@@ -3049,53 +2925,5 @@ export struct ModBrowsePage {
         .enabled(this.localModpackNameError_.length === 0 && this.localModpackArchive_.length > 0)
         .onClick((): void => { this.confirmLocalModpack_(); })
     }.width('100%').height('100%').padding(16).alignItems(HorizontalAlign.Start)
-    }
-
-  /** 保留原正文的父组件状态与业务回调；具名content只转调此真正@Builder，避免this漂移。 */
-  @Builder
-  private ImmersiveTitleContent2_() {
-    Column({ space: 12 }) {
-      if (this.modpackRecoveryLoading_) {
-        Text('正在读取恢复记录…').fontColor(this.theme.textSecondary)
-      } else if (this.modpackRecoveryFailed_) {
-        Text('读取恢复记录失败').fontColor(this.theme.textSecondary)
-        Button('重试').onClick(() => this.refreshModpackRecovery_())
-      } else if (this.modpackRecovery_.length === 0) {
-        Text('没有需要继续的安装').fontColor(this.theme.textSecondary)
-      } else {
-        List({ space: 8 }) {
-          ForEach(this.modpackRecovery_, (item: ModpackRecoveryItem) => {
-            ListItem() {
-              Row({ space: 4 }) {
-                Column({ space: 4 }) {
-                  Text(item.versionName.length > 0 ? item.versionName : item.title)
-                    .fontSize(15).fontColor(this.theme.textPrimary).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(item.confirmed ? ('继续原实例 · ' + item.missingCount + ' 项待处理') : '清单已保存 · 待确认安装')
-                    .fontSize(12).fontColor(this.theme.textSecondary)
-                }
-                .layoutWeight(1).padding({ left: 14, top: 10, bottom: 10 }).alignItems(HorizontalAlign.Start)
-                .enabled(this.modpackDismissId_ !== item.id).focusable(true)
-                .onClick(() => { this.resumeModpack_(item); })
-
-                // 恢复区与叉号是兄弟节点，点击叉号不会触发恢复。
-                Button({ type: ButtonType.Circle }) {
-                  if (this.modpackDismissId_ === item.id) {
-                    LoadingProgress().width(16).height(16).color(this.theme.textSecondary)
-                  } else {
-                    AppIcon({ name: AppIconName.Close, iconSize: 16, color: this.theme.textSecondary })
-                  }
-                }
-                .width(44).height(44).backgroundColor(Color.Transparent)
-                .accessibilityText(this.modpackDismissId_ === item.id ? '正在处理安装记录'
-                  : '放弃「' + (item.versionName.length > 0 ? item.versionName : item.title) + '」的继续安装')
-                .enabled(this.modpackDismissId_.length === 0)
-                .onClick(() => { void this.confirmDismissModpack_(item); })
-              }
-              .width('100%').padding({ right: 6 }).backgroundColor(this.theme.bgCard).borderRadius(12)
-            }
-          }, (item: ModpackRecoveryItem): string => item.id)
-        }.layoutWeight(1).width('100%')
-      }
-    }.padding(20).width('100%').height('100%')
     }
 }

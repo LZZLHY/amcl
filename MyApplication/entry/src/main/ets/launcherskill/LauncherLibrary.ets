@@ -19,6 +19,8 @@ export function safeName(value: string): boolean {
 }
 export interface LibraryUi {
   homeSummary: () => Data;
+  // 首页外观只取受限的布景或时段，确认和回读由当前窗口统一执行。
+  configureScene: (choice: string) => Promise<Data>;
   showCatalogVersion: (game:string,category:string)=>void;
   graphicsResult: (activity:number)=>Data;
   effectiveSettings: (version:string)=>Data;
@@ -213,8 +215,12 @@ export class LauncherLibrary {
       return result('needsUser',reason);
     }
     if (method==='getLauncherHome') return this.ui.homeSummary();
+    if (method==='configureHomeScene') {
+      if (Object.keys(args).length!==1 || typeof args['choice']!=='string') return result('failed','invalidSceneChoice');
+      return this.ui.configureScene(args['choice'] as string);
+    }
     if (method==='focusRunningGame') {
-      if (!this.ui.runningAllowed()) return result('needsUser','gameAdmissionRequired');
+      // 已存在的窗口由原聚焦入口核实，不重复申请只针对新游戏的运行授权。
       return await this.ui.focus()?result('accepted','existingWindowFocusRequested'):result('failed','existingSessionUnavailable');
     }
     if (method==='getGraphicsRecovery') {
@@ -308,7 +314,7 @@ export class LauncherLibrary {
       const current=await port.inventory();
       if (!this.ui.current() || !port.ready() || port.root()!==root || owner.gameBusy() || current.error ||
           ((!current.installed.includes(name) && inventory.installed.includes(name)) || (!current.orphans.includes(name) && inventory.orphans.includes(name))) || targets.some((v,i)=>stamps.resolve(root,dir,'versions',folder,refs[i])!==v)) return result('failed','instanceChanged');
-      if (rename) return rename(name,renamed)?{'state':'ready','instance':renamed}:result('failed','renameFailed');
+      if (rename) return await rename(name,renamed)?{'state':'ready','instance':renamed}:result('failed','renameFailed');
       const epoch=owner.prompt(name);
       if (!owner.pending(name,epoch)) return result('failed','instanceChanged');
       return await owner.remove()?{'state':'ready','removed':name}:result('failed','deleteFailed');
@@ -316,7 +322,7 @@ export class LauncherLibrary {
     if (!safeName(name) || !inventory.installed.includes(name)) return result('failed','instanceNotInstalled');
     if (method==='inspectGameInstance') {
       const identity=inspectInstalledVersion(root,name) ?? await inspectLegacyVanilla(root,name,textArg(args,'gameVersion'));
-      if (!this.ui.current() || !port.ready() || port.root()!==root) return result('unknown','instanceChanged');
+      if (!this.ui.current() || blocked() || port.root()!==root) return result('unknown','instanceChanged');
       return identity===null?result('unknown','identityUnproven'):{'state':'ready','instance':name,'gameVersion':identity.gameVersion,'loader':identity.loader,'loaderVersion':identity.loaderVersion};
     }
     if (method==='selectGameInstance') {

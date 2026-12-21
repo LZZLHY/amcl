@@ -29,11 +29,11 @@ import {
   DownloadTaskRegistry, getDownloadTaskRegistry,
 } from 'feature_core';
 import {
-  ActivityCategory, UnifiedTaskView, UnifiedTaskState, TaskCategory, stateLabel, isActiveState,
+  ActivityCategory, UnifiedTaskView, UnifiedTaskState, TaskCategory, stateLabel, isActiveState, isModpackPublishing,
 } from 'feature_core';
 import { McVersionTask } from 'feature_core';
 import { ResourceFileProvider, ResourceFileEntry } from 'mods';
-import { ModpackInstallTask, ModpackFile, ModpackProblem, ModpackPackageCandidate, modpackFileKey } from 'mods';
+import { ModpackInstallTask, ModpackFile, ModpackPackageCandidate, modpackFileKey } from 'mods';
 import { DownloadPhase, PhaseDetailModel } from 'feature_core';
 import { ThemeColors } from 'commons';
 import { AppIconName } from 'commons';
@@ -45,7 +45,8 @@ import { formatBytes, formatEta, formatSpeed } from 'commons';
 // ============================================================
 
 function phaseColor(theme: ThemeColors, status: string): ResourceColor {
-  if (status === 'done')    return theme.successText
+  if (status === 'done' || status === 'reused') return theme.successText
+  if (status === 'waiting' || status === 'partial') return theme.warningText
   if (status === 'error')   return theme.errorText
   if (status === 'running') return theme.actionText
   return theme.textHint
@@ -58,7 +59,8 @@ function phaseLabelColor(theme: ThemeColors, status: string): ResourceColor {
 }
 
 function phaseIcon(status: string): AppIconName {
-  if (status === 'done')    return AppIconName.CheckCircle
+  if (status === 'done' || status === 'reused') return AppIconName.CheckCircle
+  if (status === 'paused') return AppIconName.Pause
   if (status === 'error')   return AppIconName.Error
   if (status === 'running') return AppIconName.ArrowDown
   return AppIconName.Time
@@ -68,16 +70,23 @@ function phaseRightText(p: PhaseDetailModel): string {
   if (p.status === 'done')    return '100%'
   if (p.status === 'pending') return '待执行'
   if (p.status === 'error')   return '失败'
-  if (p.total > 0) return Math.round(100 * p.current / p.total) + '%'
+  if (p.status === 'reused') return '已复用'
+  if (p.status === 'waiting') return '待选择'
+  if (p.status === 'paused') return '已暂停'
+  if (p.status === 'stopped') return '已停止'
+  if (p.status === 'skipped') return '已跳过'
+  if (p.status === 'partial') return '待补齐'
+  if (p.total > 0) return Math.min(99, Math.floor(100 * Math.max(0,
+    p.fraction > 0 ? p.fraction : p.current / p.total))) + '%'
   return '进行中'
 }
 
 // ============================================================
-//  MC 阶段行 —— @ObjectLink PhaseDetailModel，进度原地更新（不重建 → 不抽搐）
+//  普通版本和整合包共享阶段行 —— @ObjectLink PhaseDetailModel，进度原地更新（不重建 → 不抽搐）
 // ============================================================
 
 @Component
-struct McPhaseRowComp {
+struct InstallPhaseRow {
   @ObjectLink phase: PhaseDetailModel
   @Prop theme: ThemeColors
 
@@ -92,7 +101,10 @@ struct McPhaseRowComp {
       // 阶段模型已经绑定到真正执行的加载器。
       case DownloadPhase.MODLOADER: return p.label || '安装 ModLoader'
       case DownloadPhase.MERGE:     return '合并版本'
-      default:                       return p.phase
+      default:
+        if (p.unit === 'bytes' && p.total > 0) return p.label + ' · ' + formatBytes(p.total)
+        if (p.unit === 'files' && p.total > 0) return p.label + ' · ' + p.current + ' / ' + p.total
+        return p.label || p.phase
     }
   }
 
@@ -117,8 +129,8 @@ struct McPhaseRowComp {
 
       if (this.phase.status === 'running' && this.phase.total > 0) {
         Progress({
-          value: Math.max(0, Math.min(this.phase.current, this.phase.total)),
-          total: this.phase.total,
+          value: Math.max(0, Math.min(1, this.phase.fraction > 0 ? this.phase.fraction : this.phase.current / this.phase.total)),
+          total: 1,
           type: ProgressType.Linear,
         })
           .width('100%')
@@ -129,17 +141,21 @@ struct McPhaseRowComp {
       if (this.phase.status === 'running' && this.phase.message && this.phase.message.length > 0) {
         Row({ space: 6 }) {
           AppIcon({ name: AppIconName.ArrowDown, iconSize: 11, color: this.theme.actionText })
-          Text('正在下载 ' + this.phase.message)
+          Text(this.phase.message)
             .fontSize(11)
             .fontColor(this.theme.textSecondary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+          if (this.phase.speedBps > 0) {
+            Text(formatSpeed(this.phase.speedBps)).fontSize(11).fontColor(this.theme.actionText)
+          }
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
       }
     }
+    .id('install-phase-' + this.phase.phase)
     .width('100%')
     .padding(14)
     .backgroundColor(this.theme.bgCard)
@@ -261,6 +277,12 @@ export struct TaskDetailView {
   @Prop theme: ThemeColors
   @Prop bottomSafeHeight: number = 0
   @State private packSelectionRevision_: number = 0
+  // 展开偏好属于本次详情。未手动操作的组完成后自动折叠，错误和待选择始终可见。
+  @State private openedGroups_: string[] = []
+  @State private closedGroups_: string[] = []
+  /** 与列表共享操作和失败处理，组件只决定显示哪个按钮。 */
+  onControl: (view: UnifiedTaskView, command: string) => void = () => {}
+  onRemove: (view: UnifiedTaskView) => void = () => {}
 
   /** 返回任务列表。 */
   onBack: () => void = () => {}
@@ -294,12 +316,11 @@ export struct TaskDetailView {
 
   private packSummary_(): string {
     let session = this.modpackAdapter_()?.getSession()
+    if (this.view.restored) return this.view.currentLabel
     if (session === undefined) return '正在下载并解析清单；有可选内容时会提示选择。'
     if (session.packageReady === false) return '已发现归档中的客户端或实例，请选择本次安装内容。'
-    let bytes = 0
-    for (let file of session.plan.files) bytes += Math.max(0, file.size)
     return 'Minecraft ' + session.plan.gameVersion + ' · ' + session.plan.loaderType + ' ' + session.plan.loaderVersion
-      + '\n内容文件约 ' + formatBytes(bytes) + '；另需基础版本、加载器和解压空间。'
+      + ' · 清单共 ' + session.plan.files.length + ' 项'
   }
 
   private packOptionCount_(): number {
@@ -318,18 +339,6 @@ export struct TaskDetailView {
     }
     for (let warning of session.warnings) lines.push('提示：' + warning)
     return lines
-  }
-
-  private confirmModpack_(): void {
-    let task = this.modpackAdapter_()
-    if (task === undefined) return
-    try {
-      task.confirmAndResume(this.registry_).catch((error: Error): void => {
-        this.getUIContext().getPromptAction().showToast({ message: error.message })
-      })
-    } catch (e) {
-      this.getUIContext().getPromptAction().showToast({ message: (e as Error).message })
-    }
   }
 
   /** 电脑依赖闭包会动态发现；只显示真实已校验项，未知总量不能显示成3/0。 */
@@ -367,7 +376,7 @@ export struct TaskDetailView {
   private mcPhaseList_(): PhaseDetailModel[] {
     let a = this.mcAdapter_()
     if (!a) return []
-    return a.dlState.phaseDetails
+    return a.view.stages
   }
 
   private mcPhaseDoneCount_(): number {
@@ -396,9 +405,9 @@ export struct TaskDetailView {
       .padding({ left: 4, right: 4, bottom: 2 })
       .alignItems(VerticalAlign.Center)
 
-      // 稳定 key（仅 phase 枚举），进度原地更新交给 McPhaseRowComp 的 @ObjectLink。
+      // 稳定 key（仅 phase 枚举），进度原地更新交给 InstallPhaseRow 的 @ObjectLink。
       ForEach(this.mcPhaseList_(), (p: PhaseDetailModel) => {
-        McPhaseRowComp({ phase: p, theme: this.theme })
+        InstallPhaseRow({ phase: p, theme: this.theme })
       }, (p: PhaseDetailModel) => p.phase)
     }
     .width('100%')
@@ -530,6 +539,55 @@ export struct TaskDetailView {
   //  整合包信息面板（无文件级明细，展示阶段/状态/缺失提示）
   // ============================================================
 
+  /** 父分组仅聚合阶段状态，百分比和业务计数由执行器负责。失败分支不能自动折叠。 */
+  private groupRows_(group: string): PhaseDetailModel[] {
+    return this.view.stages.filter((row: PhaseDetailModel): boolean => row.group === group)
+  }
+
+  private groupDone_(group: string): number {
+    return this.groupRows_(group).filter((row: PhaseDetailModel): boolean =>
+      row.status === 'done' || row.status === 'reused' || row.status === 'skipped').length
+  }
+
+  private expanded_(group: string): boolean {
+    const rows = this.groupRows_(group)
+    if (rows.some((r: PhaseDetailModel): boolean => r.status === 'error' || r.status === 'waiting' || r.status === 'partial')) return true
+    if (this.openedGroups_.includes(group)) return true
+    if (this.closedGroups_.includes(group)) return false
+    return this.groupDone_(group) !== rows.length
+  }
+
+  private toggleGroup_(group: string): void {
+    const collapse = this.expanded_(group)
+    this.openedGroups_ = this.openedGroups_.filter((g: string): boolean => g !== group)
+    this.closedGroups_ = this.closedGroups_.filter((g: string): boolean => g !== group)
+    if (collapse) this.closedGroups_ = this.closedGroups_.concat([group])
+    else this.openedGroups_ = this.openedGroups_.concat([group])
+  }
+
+  @Builder
+  private StageGroup_(group: string) {
+    if (this.groupRows_(group).length > 0) {
+      Column({ space: 7 }) {
+        Row({ space: 8 }) {
+          Text(group).fontSize(14).fontWeight(600).fontColor(this.theme.textPrimary).layoutWeight(1)
+          Text(this.groupDone_(group) + ' / ' + this.groupRows_(group).length)
+            .fontSize(12).fontColor(this.theme.textSecondary)
+          AppIcon({ name: this.expanded_(group) ? AppIconName.ChevronUp : AppIconName.ChevronDown,
+            iconSize: 15, color: this.theme.textSecondary })
+        }
+        .height(44).width('100%').padding({ left: 4, right: 4 })
+        .accessibilityText(group + (this.expanded_(group) ? '，收起步骤' : '，展开步骤'))
+        .onClick((): void => { this.toggleGroup_(group) })
+        if (this.expanded_(group)) {
+          ForEach(this.groupRows_(group), (row: PhaseDetailModel) => {
+            InstallPhaseRow({ phase: row, theme: this.theme })
+          }, (row: PhaseDetailModel): string => this.view.stageGeneration + ':' + row.phase)
+        }
+      }.width('100%')
+    }
+  }
+
   @Builder
   ModpackInfoPanel_() {
     Column({ space: 8 }) {
@@ -588,30 +646,15 @@ export struct TaskDetailView {
           .fontSize(12).fontColor(this.theme.textSecondary)
         }
       }
-      Row() {
-        Text('·  整合包安装')
-          .fontSize(13)
-          .fontWeight(600)
-          .fontColor(this.view.state === UnifiedTaskState.ERROR || this.view.state === UnifiedTaskState.ABORTED
-            ? this.theme.errorText : this.theme.textPrimary)
-          .layoutWeight(1)
-        Text(this.view.durationMs > 0 ? '耗时 ' + this.formatDurationLong_(this.view.durationMs) : '')
-          .fontSize(11)
-          .fontColor(this.theme.textHint)
+      if (this.view.missingCount > 0) {
+        Text('已有实例 · ' + this.view.missingCount + ' 项待补齐').fontSize(13).fontColor(this.theme.warningText).width('100%')
       }
-      .width('100%')
-      .padding({ left: 4, right: 4, bottom: 2 })
-
-      Text(this.view.currentLabel.length > 0 ? this.view.currentLabel : stateLabel(this.view.state))
-        .fontSize(13)
-        .fontColor(this.theme.textSecondary)
-        .width('100%')
-      if (this.view.filesTotal > 0 && this.view.state !== UnifiedTaskState.DONE) {
-        Text('文件 ' + this.view.filesDone + ' / ' + this.view.filesTotal)
-          .fontSize(12)
-          .fontColor(this.theme.textHint)
-          .width('100%')
-          .margin({ top: 2 })
+      this.StageGroup_('整合包准备')
+      this.StageGroup_('基础游戏')
+      this.StageGroup_('整合包内容')
+      this.StageGroup_('安装与交付')
+      if (this.view.stages.length === 0 && !this.view.restored) {
+        Text(this.view.currentLabel || stateLabel(this.view.state)).fontSize(13).fontColor(this.theme.textSecondary).width('100%')
       }
       if (this.view.state === UnifiedTaskState.ERROR && this.view.errorMessage.length > 0) {
         Text(this.view.errorMessage)
@@ -623,11 +666,7 @@ export struct TaskDetailView {
       ForEach(this.packIssues_(), (line: string) => {
         Text(line).fontSize(12).fontColor(this.theme.warningText).width('100%')
       })
-      if (this.view.state === UnifiedTaskState.DONE && this.view.canRetry) {
-        Button('仅补齐原实例缺失内容').height(44).width('100%')
-          .onClick(() => { this.registry_.retry(this.view.id) })
-      }
-      Text('整合包使用独立实例。暂停或保留取消后可继续；补齐仅处理缺失内容，保留已有配置与存档。')
+      Text('整合包使用独立实例。暂停后可在下载管理恢复，补齐会保留配置和存档。')
         .fontSize(11)
         .fontColor(this.theme.textHint)
         .width('100%')
@@ -695,8 +734,9 @@ export struct TaskDetailView {
           .alignItems(HorizontalAlign.Center)
         } else {
           Column({ space: 4 }) {
-            Text(Math.round(this.view.progress) + '%')
-              .fontSize(34)
+            Text(this.view.requiresConfirmation ? '待选择' : this.view.restored ? (this.view.canResume ? '待恢复' : '待补齐')
+              : this.view.progressPending ? (this.view.state === UnifiedTaskState.PAUSED ? '已暂停' : '准备中') : Math.round(this.view.progress) + '%')
+              .fontSize(this.view.progressPending || this.view.restored ? 21 : 34)
               .fontWeight(700)
               .fontColor(this.heroRingColor_(this.view, true))
             Text(stateLabel(this.view.state))
@@ -717,7 +757,10 @@ export struct TaskDetailView {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .textAlign(TextAlign.Center)
 
-      Text(this.view.subtitle)
+      // 进度较慢时无需滚动到底部找运行行。准备、最后几个文件、覆盖及提交都使用原任务实时说明。
+      Text(this.view.category === TaskCategory.MODPACK && isActiveState(this.view.state) && this.view.currentLabel
+        ? this.view.currentLabel : this.view.subtitle)
+        .id('task-detail-current-status')
         .fontSize(12)
         .fontColor(this.theme.textHint)
         .maxLines(2)
@@ -746,6 +789,8 @@ export struct TaskDetailView {
     if (v.category === TaskCategory.APP_UPDATE) {
       return (v.state === UnifiedTaskState.DONE ? '下载并校验完成' : stateLabel(v.state)) + ' · ' + v.title
     }
+    if (v.requiresConfirmation) return '等待选择 · ' + v.title
+    if (v.state === UnifiedTaskState.DONE && v.missingCount > 0) return '已安装，仍有缺件 · ' + v.title
     if (v.state === UnifiedTaskState.DONE) return '安装完成 ' + v.title
     if (v.state === UnifiedTaskState.PAUSED) return '已暂停 ' + v.title
     if (v.state === UnifiedTaskState.WAITING) return '排队中 ' + v.title
@@ -807,15 +852,20 @@ export struct TaskDetailView {
     Row() {
       // ---- 已下载 ----
       Column({ space: 4 }) {
-        Text(this.view.bytesTotal > 0
-          ? formatBytes(this.view.bytesDone) + ' / ' + formatBytes(this.view.bytesTotal)
-          : (this.view.bytesDone > 0 ? formatBytes(this.view.bytesDone) : '—'))
+        // 本地安装仍会产生新文件。传输量此时已经到顶，用实际校验结果与上方阶段计数相互补充。
+        Text(isModpackPublishing(this.view) ? formatBytes(this.view.verifiedBytes)
+          : this.view.phaseWeighted && this.view.plannedBytes > 0
+          ? formatBytes(this.view.processedBytes) + ' / ' + formatBytes(this.view.plannedBytes)
+          : (this.view.bytesTotal > 0 ? formatBytes(this.view.bytesDone) + ' / ' + formatBytes(this.view.bytesTotal)
+            : (this.view.bytesDone > 0 ? formatBytes(this.view.bytesDone) : '—')))
           .fontSize(15)
           .fontWeight(700)
           .fontColor(this.theme.textPrimary)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text('已下载')
+        // 版本工作量含本地校验。接收量只在原生传输回执中累计，两者不能混作同一指标。
+        Text(isModpackPublishing(this.view) ? '已校验大小'
+          : this.view.phaseWeighted ? (this.view.progressEstimated ? '已处理（估算）' : '已处理') : '已下载')
           .fontSize(11)
           .fontColor(this.theme.textHint)
       }
@@ -827,13 +877,15 @@ export struct TaskDetailView {
         // 内联读取仍保持ArkUI对view的依赖；ABORTED显示状态，不借用旧错误分类。
         Text(this.view.state === UnifiedTaskState.ABORTED ? stateLabel(this.view.state) : this.isHeroError_(this.view)
           ? (this.view.errorKind.length > 0 ? this.view.errorKind : '失败')
+          : isModpackPublishing(this.view) ? this.view.verifiedFiles.toString()
           : (this.view.speedBps > 0 ? formatSpeed(this.view.speedBps) : '—'))
           .fontSize(15)
           .fontWeight(700)
           .fontColor(this.isHeroError_(this.view) ? this.theme.errorText : this.theme.actionText)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.view.state === UnifiedTaskState.ABORTED ? '状态' : (this.isHeroError_(this.view) ? '错误' : '速度'))
+        Text(this.view.state === UnifiedTaskState.ABORTED ? '状态' : this.isHeroError_(this.view) ? '错误'
+          : isModpackPublishing(this.view) ? '已校验文件' : '速度')
           .fontSize(11)
           .fontColor(this.theme.textHint)
       }
@@ -842,7 +894,9 @@ export struct TaskDetailView {
 
       // ---- 耗时 / 剩余 ----
       Column({ space: 4 }) {
-        Text((this.isHeroError_(this.view) || this.view.state === UnifiedTaskState.DONE)
+        // 多阶段安装没有可信的整包 ETA 时显示实际耗时，避免在慢文件和刷盘阶段一直显示空白。
+        Text((this.isHeroError_(this.view) || this.view.state === UnifiedTaskState.DONE ||
+          (this.view.category === TaskCategory.MODPACK && this.view.etaSeconds < 0))
           ? (this.view.durationMs > 0 ? this.formatDurationLong_(this.view.durationMs) : '—')
           : (this.view.etaSeconds >= 0 ? '~ ' + formatEta(this.view.etaSeconds) : '—'))
           .fontSize(15)
@@ -851,7 +905,8 @@ export struct TaskDetailView {
             ? this.theme.textPrimary : this.theme.successText)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text((this.isHeroError_(this.view) || this.view.state === UnifiedTaskState.DONE) ? '耗时' : '剩余')
+        Text((this.isHeroError_(this.view) || this.view.state === UnifiedTaskState.DONE ||
+          (this.view.category === TaskCategory.MODPACK && this.view.etaSeconds < 0)) ? '耗时' : '剩余')
           .fontSize(11)
           .fontColor(this.theme.textHint)
       }
@@ -869,11 +924,22 @@ export struct TaskDetailView {
   @Builder
   DetailActionBar_() {
     Row({ space: 12 }) {
-      if (this.view.requiresConfirmation) {
+      if (this.view.cancelling) {
+        // 收尾期间仍能离开详情，不能再次发起暂停、重试或取消。
+        Text('正在取消，等待写入结束').fontSize(14).fontColor(this.theme.textSecondary)
+      } else if (this.view.requiresConfirmation) {
         this.PrimaryActionBtn_(AppIconName.ArrowDown, '安装所选内容',
-          this.theme.textOnPrimary, this.theme.actionPrimary, () => { this.confirmModpack_() })
-        this.SecondaryCircleBtn_(AppIconName.Close, this.theme.errorText,
-          this.theme.errorBg, () => { this.registry_.cancel(this.view.id, false) })
+          this.theme.textOnPrimary, this.theme.actionPrimary, () => { this.onControl(this.view, 'confirm') })
+        if (this.view.canCancel) {
+          this.SecondaryCircleBtn_(AppIconName.Close, this.theme.errorText,
+            this.theme.errorBg, () => { this.onControl(this.view, 'cancel') })
+        } else if (this.isHeroError_(this.view)) {
+          this.SecondaryCircleBtn_(AppIconName.Trash, this.theme.textHint, this.theme.bgCard, () => { this.onRemove(this.view) })
+        }
+      } else if (this.view.state === UnifiedTaskState.DONE && this.view.missingCount > 0 && this.view.canRetry) {
+        this.PrimaryActionBtn_(AppIconName.Refresh, '仅补齐原实例缺失内容', this.theme.textOnPrimary, this.theme.actionPrimary,
+          () => { this.onControl(this.view, 'retry') })
+        this.SecondaryCircleBtn_(AppIconName.Trash, this.theme.textHint, this.theme.bgCard, () => { this.onRemove(this.view) })
       } else if (this.view.state === UnifiedTaskState.DONE) {
         this.PrimaryActionBtn_(AppIconName.Check, '完成',
           this.theme.textOnPrimary, this.theme.actionPrimary,
@@ -885,29 +951,33 @@ export struct TaskDetailView {
         } else if (this.view.canRetry) {
           this.PrimaryActionBtn_(AppIconName.Refresh, '重试',
             this.theme.textOnPrimary, this.theme.actionPrimary,
-            () => { this.registry_.retry(this.view.id) })
+            () => { this.onControl(this.view, 'retry') })
         } else {
           this.PrimaryActionBtn_(AppIconName.Back, '返回列表',
             this.theme.textSecondary, this.theme.bgCard, () => this.onBack())
         }
         this.SecondaryCircleBtn_(AppIconName.Trash, this.theme.textHint,
-          this.theme.bgCard, () => { this.registry_.remove(this.view.id) })
+          this.theme.bgCard, () => { this.onRemove(this.view) })
       } else if (this.view.canResume) {
         this.PrimaryActionBtn_(AppIconName.Play, '继续下载',
           this.theme.textOnPrimary, this.theme.actionPrimary,
-          () => { this.registry_.resume(this.view.id) })
-        this.SecondaryCircleBtn_(AppIconName.Close, this.theme.errorText,
-          this.theme.errorBg, () => { this.registry_.cancel(this.view.id, false) })
+          () => { this.onControl(this.view, 'resume') })
+        if (this.view.restored) {
+          this.SecondaryCircleBtn_(AppIconName.Trash, this.theme.textHint, this.theme.bgCard, () => { this.onRemove(this.view) })
+        } else {
+          this.SecondaryCircleBtn_(AppIconName.Close, this.theme.errorText,
+            this.theme.errorBg, () => { this.onControl(this.view, 'cancel') })
+        }
       } else if (this.view.canPause && isActiveState(this.view.state)) {
         this.PrimaryActionBtn_(AppIconName.Close, '取消下载',
           this.theme.errorText, this.theme.errorBg,
-          () => { this.registry_.cancel(this.view.id, false) })
+          () => { this.onControl(this.view, 'cancel') })
         this.SecondaryCircleBtn_(AppIconName.Pause, this.theme.textSecondary,
-          this.theme.bgCard, () => { this.registry_.pause(this.view.id) })
+          this.theme.bgCard, () => { this.onControl(this.view, 'pause') })
       } else if (this.view.canCancel) {
         this.PrimaryActionBtn_(AppIconName.Close, this.isModFileSave_(this.view) ? '取消保存' : '取消下载',
           this.theme.errorText, this.theme.errorBg,
-          () => { this.registry_.cancel(this.view.id, false) })
+          () => { this.onControl(this.view, 'cancel') })
       } else {
         this.PrimaryActionBtn_(AppIconName.Back, '返回列表',
           this.theme.textSecondary, this.theme.bgCard, () => this.onBack())
@@ -934,7 +1004,10 @@ export struct TaskDetailView {
     .backgroundColor(bgColor)
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .onClick(handler)
+    // 主操作与圆形副操作都提供独立的业务控件 ID，读屏和自动化可直接定位整个点击区。
+    .id('task-detail-primary-' + icon)
+    .accessibilityText(label)
+    .onClick((): void => { handler() })
   }
 
   @Builder
@@ -945,7 +1018,7 @@ export struct TaskDetailView {
       visualDiameter: 46, accessibilityLabel: icon === AppIconName.Close ? '取消任务' :
         icon === AppIconName.Pause ? '暂停任务' : '移除任务记录',
       actionEnabled: icon === AppIconName.Close ? (this.view.requiresConfirmation || this.view.canResume || this.view.canCancel) :
-        icon === AppIconName.Pause ? (this.view.canPause && isActiveState(this.view.state)) : this.isHeroError_(this.view),
+        icon === AppIconName.Pause ? (this.view.canPause && isActiveState(this.view.state)) : (this.isHeroError_(this.view) || this.view.resumableInstall),
       controlId: 'task-detail-action-' + icon, onAction: handler })
   }
 

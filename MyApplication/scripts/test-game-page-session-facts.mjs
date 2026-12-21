@@ -28,9 +28,9 @@ const grabField = owner.members.find(member => member.name?.getText(pageAst) ===
 assert.ok(grabField, '真实grab投影字段');
 const watch = /@Watch\(\s*['"]([^'"]+)['"]\s*\)/.exec(grabField.getText(pageAst));
 const watcher = watch?.[1];
-const refocusRecovery = owner.members.find(member => member.name?.getText(pageAst) === 'rearmDesktopKeyRetirements');
+const refocusRecovery = owner.members.find(member => member.name?.getText(pageAst) === 'rearmPhysicalKeyRetirements');
 const names = ['syncCursorLock', 'updatePageInputActive', ...(watcher ? [watcher] : []),
-  ...(refocusRecovery ? ['rearmDesktopKeyRetirements'] : [])];
+  ...(refocusRecovery ? ['rearmPhysicalKeyRetirements'] : [])];
 const methods = names.map(name => {
   const method = owner.members.find(member => member.name?.getText(pageAst) === name);
   assert.ok(method, '真实连接的Page方法:' + name); return method.getText(pageAst);
@@ -113,6 +113,8 @@ function ability(relative, f) {
   const abilityOwner = ast.statements.find(node => node.members?.some(member => member.name?.getText(ast) === 'onForeground'));
   const members = ['onBackground', 'onForeground'].map(name => abilityOwner.members.find(member => member.name?.getText(ast) === name).getText(ast)).join('\n');
   const Ability = execute('class Ability {\n' + members + '\n}\nreturn Ability;', {
+    // 使用生产模块消费退后台时间，检查点与窗口资格各自维护。
+    MessageLifecycle: makePureEtsLoader({'@kit.AbilityKit':{},'@kit.CoreFileKit':{}, commons:{}, 'entry/ProductBuildProfile':{ProductBuildProfile:{storeChannel:true}}})('entry/src/main/ets/announcements/MessageLifecycle.ets').MessageLifecycle,
     getInputSourceRegistry: () => f.registry, testNapi: f.native, AppLogger: { info: noop, warn: noop },
     // 活动与音频owner是独立生命周期端口；保留生产调用及实参检查，不改输入资格算法。
     getTaskActivityOwner: () => ({ setForeground: active => assert.equal(typeof active, 'boolean') }),
@@ -181,7 +183,7 @@ function fixture(observe) {
   const Page = execute('class Page {\n' + methods + '\n}\nreturn Page;'); const page = new Page();
   Object.assign(page, { sessionHost: host, inputRuntime: host.inputRuntime, pageVisible: true, surfaceFocused: true,
     gameWindowReady: true, inputOverlayPaused: false, pageInputActive: false, gameWindowId: 9,
-    desktopKeyRetirementOnRefocus_: false });
+    physicalKeyRetirementOnRefocus_: false });
   let grabbed = false;
   Object.defineProperty(page, 'isInGame', { get: () => grabbed, set: value => {
     const changed = value !== grabbed; grabbed = value;

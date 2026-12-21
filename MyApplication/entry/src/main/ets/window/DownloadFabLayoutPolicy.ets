@@ -69,12 +69,17 @@ export class DownloadFabLayoutPolicy {
     return DownloadFabPosition.at(x, y)
   }
 
-  /** 拖动结束：按当前窗口中线吸附左右边，并确保整个圆仍在窗口内。 */
+  /** 右侧面板只约束当前页的显示位置，切页或收起后仍沿用用户选择的吸附边。 */
+  static displayX(x: number, viewportWidth: number, rightReserved: number): number {
+    return rightReserved > 0 ? Math.min(x, DownloadFabLayoutPolicy.maxCoordinate(viewportWidth - rightReserved)) : x
+  }
+
+  /** 按可用区域中线决定吸附边，仍以完整窗口坐标保存，避免跨页和转屏误判为另一边。 */
   static finishDrag(candidateX: number, candidateY: number,
     viewportWidth: number, viewportHeight: number,
-    bottomSafeHeight: number): DownloadFabPosition {
+    bottomSafeHeight: number, rightReserved: number = 0): DownloadFabPosition {
     const snapRight: boolean =
-      candidateX + DOWNLOAD_FAB_SIZE / 2 >= viewportWidth / 2
+      candidateX + DOWNLOAD_FAB_SIZE / 2 >= (viewportWidth - rightReserved) / 2
     const x: number = snapRight
       ? DownloadFabLayoutPolicy.maxCoordinate(viewportWidth)
       : DownloadFabLayoutPolicy.minCoordinate(viewportWidth)

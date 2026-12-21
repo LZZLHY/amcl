@@ -511,8 +511,10 @@ public class AmclLauncher {
         System.setProperty("log4j2.formatMsgNoLookups", "true");
 
         // 网络超时（防止 Mojang 认证服务在中国网络下长时间阻塞）
-        System.setProperty("sun.net.client.defaultConnectTimeout", "5000");
-        System.setProperty("sun.net.client.defaultReadTimeout", "5000");
+        // 只给未配置的属性提供默认值。启动参数中显式设置的超时（包括零）由游戏沿用。
+        for (String key : new String[]{"sun.net.client.defaultConnectTimeout", "sun.net.client.defaultReadTimeout"}) {
+            if (System.getProperty(key) == null) System.setProperty(key, "5000");
+        }
 
         // Forge 特有属性
         if (config.isForge) {

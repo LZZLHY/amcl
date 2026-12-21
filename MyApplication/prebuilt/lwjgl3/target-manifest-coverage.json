@@ -4,6 +4,22 @@
   "unsupportedStatePolicy": "build-blocking-until-precise-prelaunch-contract",
   "auditedTargets": [
     {
+      "versionId": "26.4-rc-1",
+      "metadataSha1": "12da65c7bd9c13d0ab40073c7541139e828d7650",
+      "clientSha1": "b8967e09e2fa0ef9919b7affbaced5fb2598c2a8",
+      "classSha256": "211661fbc7a5cb253dde58beb5b762fcf676eafad9c2884ca77c6ef0eec27105",
+      "eagerNativeModules": [
+        "lwjgl-freetype",
+        "lwjgl-openal",
+        "lwjgl-opengl",
+        "lwjgl-sdl",
+        "lwjgl-shaderc",
+        "lwjgl-spvc",
+        "lwjgl-stb",
+        "lwjgl-vma"
+      ]
+    },
+    {
       "versionId": "26.4-snapshot-1",
       "metadataSha1": "38de33cff6c65a518a24aa4b8198f7e3673ebd08",
       "clientSha1": "99dea8ec5ae3c5adc7d246061a90960e7d8441c3",
@@ -21,7 +37,8 @@
     },
     {
       "versionId": "26.3",
-      "metadataSha1": "96c00d95a31328714d3811cfade2804bb050e455",
+      "metadataSha1": "1b9e8c024b5f63994b6fe842d1adec0ea25bc264",
+      "priorMetadataSha1": ["96c00d95a31328714d3811cfade2804bb050e455"],
       "clientSha1": "e877b6a07acd633fb3bb475002175cec036e7b87",
       "classSha256": "b561afacb1bb6a88ec30fb7cce6bca14626b57ea974c235bfc366d7d99d706b0",
       "eagerNativeModules": [
@@ -65,8 +82,7 @@
       "native": {
         "kind": "bundle-file",
         "artifact": "entry/libs/arm64-v8a/libfreetype.so",
-        "size": 714048,
-        "sha256": "e0116d3152bc39fe0a1b190a04ee7dda263fbb3971f511627f11e284e4b6eb3b",
+        "lockSection": "freetype-native",
         "requiredSymbols": ["FT_Init_FreeType"],
         "libraryName": {
           "source": "entry/src/main/cpp/jvm/runtime_bootstrap_contract.h",

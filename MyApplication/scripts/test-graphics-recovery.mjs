@@ -59,6 +59,8 @@ const failure = { id, parentPid: 21, activityId: 100, childPid: 22, createdAt: 1
 const permits = (t = ticket, f = failure, overrides = {}) => policy.graphicsRecoveryPermitted(t, f,
   overrides.id ?? id, overrides.parent ?? 21, overrides.lock ?? 0, overrides.alive ?? 0,
   overrides.version ?? '26.2', overrides.root ?? '/mc', overrides.stamp ?? 'auto:false:', overrides.now ?? 1500);
+// 缺失上下文时，两边同为空也不能取得自动重试资格。
+assert.equal(permits({...ticket,preferenceStamp:''},failure,{stamp:''}),false);
 assert.equal(permits(), true);
 for (const change of [{ id: 'other' }, { parent: 23 }, { lock: 1 }, { lock: -1 }, { alive: 1 }, { alive: -1 },
   { version: '26.3' }, { root: '/different' }, { stamp: 'mobilegl:true:' }, { now: 301001 }, { now: 900 }]) {

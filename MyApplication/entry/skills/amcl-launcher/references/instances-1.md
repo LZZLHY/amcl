@@ -44,7 +44,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 执行返回值
 
-- `{"state":"ready","selected":"Fabric 1.21.1","accountType":"离线账户","jdk":"21","memoryMiB":2048,"instanceCount":1,"installedModCount":0,"recentActivities":[],"lastPlayedAt":0,"storeAction":"","jdkReady":true,"isolation":false}`
+- `{"state":"ready","selected":"Fabric 1.21.1","accountType":"微软账户","jdk":"21","memoryMiB":2048,"instanceCount":1,"installedModCount":0,"recentActivities":[],"lastPlayedAt":0,"storeAction":"","jdkReady":true,"isolation":false}`
 - `{"state":"failed","reason":"invalidArguments"}`
 - `{"state":"needsUser","reason":"LAUNCHER_NOT_INTERACTIVE"}`
 - `{"state":"initializing"}`

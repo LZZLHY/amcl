@@ -3,7 +3,7 @@ set -e
 
 # ============================================================
 #  LWJGL native for HarmonyOS NEXT — Docker 构建脚本
-#  基于 LWJGL **官方** release tag（默认 3.4.2；可用 LWJGL_TAG 覆盖）。
+#  基于 LWJGL **官方** release tag（默认依赖锁中的现代版本；可用 LWJGL_TAG 覆盖）。
 #
 #  2026-08-01 v8: 现代槽位 3.4.1 → 3.4.2（MC 26.3 / SDL3 绑定要求）。
 #    - 整套替换无后缀现代 native；独立的 3.2.3/_v322 与 LWJGL2 槽位不动。
@@ -31,7 +31,7 @@ set -e
 #
 #  用法:
 #    docker run --rm \
-#      -e LWJGL_TAG=3.4.2 \
+#      -e LWJGL_TAG=3.4.3 \
 #      -v "/path/to/ohos/sysroot:/ohos-sysroot:ro" \
 #      -v "/path/to/output:/output" \
 #      -v "/path/to/entry/libs/arm64-v8a:/ohos-libs:ro" \
@@ -51,10 +51,22 @@ OHOS_SYSROOT_ORIG=${OHOS_SYSROOT:-/ohos-sysroot}
 WORK_DIR=/build
 JOBS=${JOBS:-$(nproc)}
 OUTPUT_DIR=${OUTPUT_DIR:-/output}
-LIBFFI_VERSION=${LIBFFI_VERSION:-3.7.1}
-LWJGL_TAG=${LWJGL_TAG:-3.4.2}
+# 普通构建从冻结锁取得版本，旧兼容槽仍可显式指定自己的上游标签及后缀。
+lock=${AMCL_DEPS_LOCK:-/lwjgl-inputs/project/deps.lock}
+if [[ ! -f "$lock" ]]; then lock="$(dirname "$0")/../deps.lock"; fi
+lock_field() {
+    awk -v section="[$1]" -v key="$2" '{sub(/\r$/,"")} /^\[/ {active=($0==section)} active && $1==key && $2=="=" {print $3; count++} END {if (count != 1) exit 1}' "$lock"
+}
+# 旧 3.2.x 的独立 dyncall 入口有自己的来源及后缀，不需要现代槽的 libffi 归档。
+if [[ ${LWJGL_TAG:-} == 3.2.* ]]; then
+    modern_tag=''
+else
+    modern_tag=$(lock_field lwjgl-natives tag)
+    LIBFFI_VERSION=${LIBFFI_VERSION:-$(lock_field lwjgl-natives libffi_version)}
+    LWJGL_TAG=${LWJGL_TAG:-$modern_tag}
+fi
 # 2026-06-11 多版本并存：可选 native 文件名后缀（如 _v322），让多套 LWJGL 共存于同一签名
-# HAP libs 目录不撞名。空 = 现代槽位（当前 342 套，无后缀）。见 docs/adaptation/LWJGL_MULTIVERSION_PLAN.md §10。
+# HAP libs 目录不撞名。空 = 现代槽位（现代套，无后缀）。见 docs/adaptation/LWJGL_MULTIVERSION_PLAN.md §10。
 NATIVE_SUFFIX=${NATIVE_SUFFIX:-}
 
 # The modern slot preserves the audited resize-v1 API in the same STB DSO.
@@ -64,12 +76,12 @@ AMCL_STB_COMPAT_DIR=${AMCL_STB_COMPAT_DIR:-/prebuilt/lwjgl3/compat/stb-v1}
 # 源码；链接时编译真实broker，最终HAP仍由正常SDK编译同一源码并核对全部C ABI导出。
 AMCL_TINYFD_OHOS_DIR=${AMCL_TINYFD_OHOS_DIR:-/prebuilt/lwjgl3/ohos-tinyfd}
 AMCL_GAME_DIALOG_DIR=${AMCL_GAME_DIALOG_DIR:-/amcl-game-dialog}
-if [ "$LWJGL_TAG" = "3.4.2" ] && { [ ! -f "$AMCL_TINYFD_OHOS_DIR/tinyfd_ohos.c" ] ||
+if [ "$LWJGL_TAG" = "$modern_tag" ] && { [ ! -f "$AMCL_TINYFD_OHOS_DIR/tinyfd_ohos.c" ] ||
     [ ! -f "$AMCL_GAME_DIALOG_DIR/game_dialog.cpp" ] || [ ! -f "$AMCL_GAME_DIALOG_DIR/game_dialog.h" ]; }; then
     echo "ERROR: modern TinyFD requires explicit OHOS backend and production game_dialog sources"
     exit 1
 fi
-if [ "$LWJGL_TAG" = "3.4.2" ] && [ ! -f "$AMCL_STB_COMPAT_DIR/sources.json" ]; then
+if [ "$LWJGL_TAG" = "$modern_tag" ] && [ ! -f "$AMCL_STB_COMPAT_DIR/sources.json" ]; then
     echo "ERROR: current prebuilt/lwjgl3/compat/stb-v1 input is required for the modern compatibility build"
     exit 1
 fi
@@ -200,9 +212,13 @@ cd $WORK_DIR
 # 链接 undefined symbol。改成 libffi-<ver> 目录后，换版本自动用新目录）。
 LIBFFI_DIR="libffi-$LIBFFI_VERSION"
 if [ ! -d "$LIBFFI_DIR" ]; then
-    wget -q https://github.com/libffi/libffi/releases/download/v$LIBFFI_VERSION/libffi-$LIBFFI_VERSION.tar.gz
-    tar xf libffi-$LIBFFI_VERSION.tar.gz
-    rm -f libffi-$LIBFFI_VERSION.tar.gz
+    archive="libffi-$LIBFFI_VERSION.tar.gz"
+    if [[ -f "/lwjgl-archives/$archive" ]]; then cp "/lwjgl-archives/$archive" "$archive"
+    else curl -fL --retry 3 -o "$archive" "https://github.com/libffi/libffi/releases/download/v$LIBFFI_VERSION/$archive"; fi
+    if [[ "$LWJGL_TAG" == "$modern_tag" ]]; then
+        printf '%s  %s\n' "$(lock_field lwjgl-natives libffi_source_sha256)" "$archive" | sha256sum -c - || exit 1
+    fi
+    tar xf "$archive"
 fi
 
 cd "$LIBFFI_DIR"
@@ -219,6 +235,7 @@ if [ ! -f ".libs/libffi.a" ]; then
         RANLIB="$RANLIB" \
         STRIP="$STRIP" \
         LD="/usr/bin/ld.lld" \
+        --with-pic \
         --disable-shared \
         --enable-static \
         --disable-docs \
@@ -258,11 +275,15 @@ echo "[2/6] Cloning LWJGL $LWJGL_TAG (official release tag)..."
 
 # 版本专属 clone 目录，避免不同版本污染同一缓存（lwjgl3-<tag>）
 LWJGL_SRC_DIR="lwjgl3-$LWJGL_TAG"
-if [ ! -d "$LWJGL_SRC_DIR" ]; then
-    git clone --depth 1 --branch "$LWJGL_TAG" \
-        https://github.com/LWJGL/lwjgl3.git "$LWJGL_SRC_DIR"
-else
-    echo "  $LWJGL_SRC_DIR already cloned, skipping"
+if [[ "$LWJGL_TAG" == "$modern_tag" && -f /lwjgl-inputs/lwjgl-source.tar ]]; then
+    # 每次从同一 Git 对象重新展开，用独占目录承接受控 VMA 补丁。
+    LWJGL_SRC_DIR=$(basename "$(mktemp -d "$WORK_DIR/lwjgl-source-XXXXXXXX")")
+    tar -xf /lwjgl-inputs/lwjgl-source.tar -C "$LWJGL_SRC_DIR"
+elif [[ ! -d "$LWJGL_SRC_DIR" ]]; then
+    git clone --depth 1 --branch "$LWJGL_TAG" https://github.com/LWJGL/lwjgl3.git "$LWJGL_SRC_DIR"
+fi
+if [[ "$LWJGL_TAG" == "$modern_tag" && ! -f /lwjgl-inputs/lwjgl-source.tar ]]; then
+    [[ "$(git -C "$LWJGL_SRC_DIR" rev-parse HEAD)" == "$(lock_field lwjgl-natives commit)" ]] || exit 1
 fi
 
 LWJGL_ROOT=$WORK_DIR/$LWJGL_SRC_DIR/modules/lwjgl
@@ -495,7 +516,7 @@ for src in $STB_GEN/*.c; do
 done
 
 echo "  Linking liblwjgl_stb.so..."
-if [ "$LWJGL_TAG" = "3.4.2" ]; then
+if [ "$LWJGL_TAG" = "$modern_tag" ]; then
     python3 - "$AMCL_STB_COMPAT_DIR" <<'PY'
 import hashlib, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -577,8 +598,13 @@ mkdir -p $TFD_BUILD
 
 # 旧独立槽继续原配方；现代槽必须使用本次审查的OHOS实现，不带外部桌面探测路径。
 TFD_LINK_EXTRA=()
-if [ "$LWJGL_TAG" = "3.4.2" ]; then
-    $CXX -std=c++17 -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -shared \
+if [ "$LWJGL_TAG" = "$modern_tag" ]; then
+    dialog_sdk_flags=()
+    if [[ -d /ohos-native/llvm/include/libcxx-ohos ]]; then
+        dialog_sdk_flags=(-nostdinc++ -isystem /ohos-native/llvm/include/libcxx-ohos/include/c++/v1
+            -D_LIBCPP_HAS_MUSL_LIBC -D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE -L/ohos-native/llvm/lib/aarch64-linux-ohos)
+    fi
+    $CXX "${dialog_sdk_flags[@]}" -std=c++17 -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -shared \
         --unwindlib=none -Wl,--no-undefined -Wl,-soname,libamcl_game_dialog.so \
         "$AMCL_GAME_DIALOG_DIR/game_dialog.cpp" -lc++_shared -o "$TFD_BUILD/libamcl_game_dialog.so"
     $CC -c -std=gnu11 $CFLAGS_COMMON -I"$TFD_MAIN" -I"$AMCL_GAME_DIALOG_DIR" \
@@ -629,6 +655,12 @@ if [ "$FFI_BACKEND" != "libffi" ] || [ ! -d "$VMA_GEN_DIR" ] || [ ! -f "$VMA_GEN
 else
 # stage 办法见 docker/build_shaderc_ohos.sh 文件尾“准备 OHOS libc++ 头”。
 OHOS_LIBCXX_DIR=${OHOS_LIBCXX_DIR:-/output/ohos-libcxx}
+if [[ -d /ohos-native/llvm/include/libcxx-ohos ]]; then
+    OHOS_LIBCXX_DIR="$WORK_DIR/lwjgl-libcxx"
+    mkdir -p "$OHOS_LIBCXX_DIR/lib"
+    ln -sfn /ohos-native/llvm/include/libcxx-ohos/include "$OHOS_LIBCXX_DIR/include"
+    ln -sfn /ohos-native/llvm/lib/aarch64-linux-ohos/libc++_shared.so "$OHOS_LIBCXX_DIR/lib/libc++_shared.so"
+fi
 OHOS_CXX_INC=$OHOS_LIBCXX_DIR/include/c++/v1
 OHOS_CXX_LIB=$OHOS_LIBCXX_DIR/lib
 if [ ! -f "$OHOS_CXX_INC/__config_site" ] || ! grep -q '_LIBCPP_ABI_NAMESPACE __n1' "$OHOS_CXX_INC/__config_site"; then
@@ -758,6 +790,10 @@ for lib in liblwjgl.so liblwjgl_opengl.so liblwjgl_stb.so liblwjgl_spng.so liblw
 done
 
 echo ""
+if [[ "$LWJGL_TAG" == "$modern_tag" ]]; then
+    export AMCL_DEPS_LOCK="$lock"
+    bash "$(dirname "$0")/build_freetype_ohos.sh"
+fi
 echo "Done! Copy these to your project:"
 echo "  entry/libs/arm64-v8a/"
 echo ""

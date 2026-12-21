@@ -9,6 +9,7 @@ import subprocess
 import urllib.request
 import zipfile
 
+from lib.sdl_candidate import header_digest, read_candidate
 from lib.workspace_paths import external_output_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,36 @@ def checked_inputs(directory, download):
             path.write_bytes(data)
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError('Unpinned input: '+name)
+
+
+def protect_joystick_cache(compat, body):
+    """保留 SDL2 的设备下标及实例号语义，所有共享表访问由同一份锁定实现承担。"""
+    (compat/'src/amcl_joystick_cache.h').write_bytes((RECIPE/'joystick-cache.h').read_bytes())
+    proto = 'static int GetIndexFromJoystickInstance(SDL_JoystickID jid);'
+    assert body.count(proto) == 1
+    body = body.replace(proto, proto + '\nstatic SDL_JoystickID AMCL_JoystickAt(int idx, bool report_error);'
+                        + '\nstatic void AMCL_ResetJoystickCache(void);\nstatic void AMCL_ResumeJoystickCache(void);')
+    for src, dest in [('jdevice', 'jdevice'), ('cdevice', 'gdevice')]:
+        idx = f'event2->{src}.which'
+        name = f'event3->{dest}.which'
+        old = (f'if ({idx} >= 0 &&\n            {idx} < num_joysticks) {{\n'
+               f'            {name} = joystick_list[{idx}];\n        }} else {{\n'
+               f'            {name} = 0;\n        }}')
+        assert body.count(old) == 1
+        body = body.replace(old, f'{name} = AMCL_JoystickAt({idx}, false);')
+    begin = body.index('    if (joystick_instance_list) {')
+    end = body.index('    if (sensor_instance_list)', begin)
+    body = body[:begin] + '    AMCL_ResetJoystickCache();\n\n' + body[end:]
+    start = body.index('static SDL_JoystickID JoystickID2to3(SDL2_JoystickID id)\n{')
+    end = body.index('SDL_DECLSPEC SDL_GUID SDLCALL\nSDL_JoystickGetDeviceGUID', start)
+    body = body[:start] + '#include "amcl_joystick_cache.h"\n\n' + body[end:]
+    start_joysticks = '    if (new_flags & SDL_INIT_JOYSTICK) {\n        SDL_NumJoysticks();'
+    assert body.count(start_joysticks) == 1
+    body = body.replace(start_joysticks, '    if (new_flags & SDL_INIT_JOYSTICK) {\n'
+                        '        AMCL_ResumeJoystickCache();\n        SDL_NumJoysticks();')
+    # 事件转换、初始化和虚拟设备变动已经由 SDL 驱动发起；这些回调只更新下标表。
+    body = body.replace(proto, proto + '\nstatic int AMCL_ReadJoystickList(void);')
+    return body.replace('SDL_NumJoysticks();', 'AMCL_ReadJoystickList();')
 
 
 def adapt_controller_threads(compat, body):
@@ -103,7 +134,7 @@ SDL_PumpEvents(void)
         resume = 'false' if signature=='SDL_Quit(void)' else 'true'
         body = (body[:begin]+'    if (!AMCL_CurrentProcess() || !SDL3_IsMainThread || !SDL3_IsMainThread()) return;\n'
                 +'    AMCL_BeginShutdown();\n'+original+'\n    AMCL_EndShutdown('+resume+');'+body[end:])
-    return body
+    return protect_joystick_cache(compat, body)
 
 
 def build(args):
@@ -153,11 +184,27 @@ def build(args):
         return Loaded_SDL3 != NULL;
     }''')
     source.write_text(adapt_controller_threads(compat, body),encoding='utf8')
-    sdl3 = json.loads((ROOT/'prebuilt/sdl3/build-provenance.json').read_text(encoding='utf8'))['source']['commit']
+    if bool(args.window_candidate) != bool(args.controller_candidate):
+        raise ValueError('Supply both SDL candidate receipts')
+    if args.window_candidate:
+        main = read_candidate(args.window_candidate, 'window')
+        sdl3 = main['source']['pin']
+        headers_sha = main['source']['headersSha256']
+        pad = read_candidate(args.controller_candidate, 'controller', sdl3, headers_sha)
+        if pad['windowPeer']['sha256'] != main['artifact']['sha256']:
+            raise ValueError('Controller verified with a different window candidate')
+        gate = ROOT / 'scripts/check-sdl3-surface.mjs'
+        jar = ROOT / 'prebuilt/lwjgl3/jars/lwjgl-sdl.jar'
+        run(['node', gate, '--so', main['artifact']['path'], '--jar', jar])
+        run(['node', gate, '--controller', '--so', pad['artifact']['path'], '--main-so', main['artifact']['path'], '--jar', jar])
+    else:
+        sdl3 = json.loads((ROOT/'prebuilt/sdl3/build-provenance.json').read_text(encoding='utf8'))['source']['commit']
     archive = out/'headers.zip'
     run(['git','-C',args.sdl3_repo.resolve(),'archive','--format=zip','--output',archive,sdl3,'include/SDL3'])
     headers = out/'headers'
     archive_tree(archive,headers,'include/')
+    if args.window_candidate and header_digest(headers/'SDL3') != headers_sha:
+        raise ValueError('SDL2 headers differ from the headers of the paired SDL3 candidates')
     bin_dir = sdk/'llvm/bin'
     suffix = '.exe' if os.name == 'nt' else ''
     cc = bin_dir/('clang'+suffix)
@@ -198,5 +245,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     for option in ['inputs','out','jdk8','native-sdk','sdl3-repo']:
         parser.add_argument('--'+option,type=Path,required=True)
+    parser.add_argument('--window-candidate', type=Path)
+    parser.add_argument('--controller-candidate', type=Path)
     parser.add_argument('--download',action='store_true')
     build(parser.parse_args())

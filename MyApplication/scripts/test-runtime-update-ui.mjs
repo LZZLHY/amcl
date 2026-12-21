@@ -60,11 +60,17 @@ const repository={hostUpgradeReason:()=>'',configure:async(channel,source,web)=>
 const scheduling=loadPromptModule('../launch/src/main/ets/RuntimeUpdatePolicy.ets');
 let dialogFailure=false,hostVisible=true;
 const importSlots=[];
-const Harness=new Function('RuntimeAppDependency','RuntimeCatalogRepository','AppStorage','setTimeout',
+// 使用真实更新目标键，既有队列用例没有安装包原件，不能把时间戳当作目标。
+const versionPolicy=loadPromptModule('../update/src/main/ets/AppUpdatePolicy.ets');
+const resolver=loadPromptModule('../update/src/main/ets/GitHubUpdateAssetResolver.ets',{'@kit.NetworkKit':{},commons:{},'./AppUpdatePolicy':versionPolicy});
+const checker=loadPromptModule('../update/src/main/ets/UpdateChecker.ets',{commons:{},'./AppUpdatePolicy':versionPolicy,
+  './GitHubUpdateAssetResolver':resolver,'./ChangelogTypes':{},'@kit.AbilityKit':{},feature_core:{}});
+const Harness=new Function('UpdateChecker','ProductBuildProfile','RuntimeAppDependency','RuntimeCatalogRepository','AppStorage','setTimeout',
   'SideloadUpdatePromptPolicy','UpdatePromptPresenter','runtimePromptDue','formatBytes',
   'CustomDialogController','UpdateDialog','DialogAlignment','UpdateReminderLevel','setJdkDownloadSource','setJdkWebEnabled',
   'AppLogger','TAG','LOG_DOMAIN_LAUNCH','SUPPORTED_JDK_VERSIONS','GameArchiveIO','JdkImporter','fs',
   'getTaskActivityOwner','ActivityCategory','ActivityStatus','DistributionPolicy','GameRunAdmission','runtimeCheckDue',js+'\nreturn Harness;')(
+  checker.UpdateChecker,{product:'default',storeChannel:false},
   {legacyIntent:()=>null,unconfirmedIntent:()=>null,hasVerifiedIntent:()=>false,requirements:()=>[]},{instance:()=>repository},{get:()=>hostVisible},fn=>{timers.push(fn);return timers.length;},
   prompt.SideloadUpdatePromptPolicy,presenter,
   scheduling.runtimePromptDue,String,
@@ -91,7 +97,7 @@ assert.equal(requests,2);assert.equal(configured.at(-1),'preview');assert(page.p
 const queue=new Harness();Object.assign(queue,{updateDialogCtrl_:{},gameLaunchedThisSession:true,showPrivacy:false,
   pendingRuntimePrompt_:false,pendingRuntimePromptManual_:false,pendingAppUpdate_:null,updatePresenterOwner:'runtime-update-test',
   // 原App弹窗方法会先核当前通道；本场景固定default稳定通道，只验证已有手动排队意图。
-  prefManager_:{appUpdateChannel:'stable'}});
+  prefManager_:{appUpdateChannel:'stable',appUpdateTarget:()=>''}});
 queue.showRuntimeUpdateDialog_(true);assert.equal(queue.pendingRuntimePromptManual_,true);
 queue.updateDialogCtrl_=null;let displayed=false;
 queue.showRuntimeUpdateDialog_=manual=>{displayed=manual;};queue.drainUpdateDialogs_();assert.equal(displayed,true);
@@ -99,6 +105,11 @@ queue.updateDialogCtrl_={};Harness.prototype.showUpdateDialog.call(queue,{versio
 Harness.prototype.showUpdateDialog.call(queue,{versionCode:2},false);assert.equal(queue.pendingAppUpdate_.manual,true);
 queue.updateDialogCtrl_=null;queue.showUpdateDialog=(_manifest,manual)=>{displayed=manual;};
 displayed=false;queue.drainUpdateDialogs_();assert.equal(displayed,true);assert.equal(queue.pendingAppUpdate_,null);
+// 同通道的新检查已撤回旧推荐，排队项不能再调起旧对话框。
+queue.pendingAppUpdate_={manifest:{versionCode:1},manual:true};
+queue.prefManager_.appUpdateTarget=()=> 'withdrawn-current-target';
+displayed=false;queue.drainUpdateDialogs_();assert.equal(displayed,false);assert.equal(queue.pendingAppUpdate_,null);
+
 // 本场景退出自己的席位，下一场景不能继承前一个模拟 controller 的展示所有者。
 presenter.forget(queue.updatePresenterOwner);
 

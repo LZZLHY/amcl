@@ -43,13 +43,11 @@ export function extractPresentationHeader(patchText) {
   return header;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const patchIndex = process.argv.indexOf('--patch'), outputIndex = process.argv.indexOf('--output');
-  if (patchIndex < 0 || outputIndex < 0 || !process.argv[patchIndex + 1] || !process.argv[outputIndex + 1]) {
-    throw new Error('--patch canonical SDL patch --output generated header are required');
-  }
-  const base = path.resolve(process.argv[patchIndex + 1]);
-  const series = path.join(path.dirname(base), 'series');
-  // CMake 仍传入历史创建 patch 作为锚点；实际测试必须消费当前完整 series 中的后续修改。
+  const seriesIndex = process.argv.indexOf('--series'), patchIndex = process.argv.indexOf('--patch');
+  const outputIndex = process.argv.indexOf('--output');
+  if ((seriesIndex < 0 && patchIndex < 0) || outputIndex < 0) throw new Error('Missing SDL series or output');
+  const base = path.resolve(process.argv[(seriesIndex >= 0 ? seriesIndex : patchIndex) + 1]);
+  const series = seriesIndex >= 0 ? base : path.join(path.dirname(base), 'series');
   const patches = fs.existsSync(series) ? fs.readFileSync(series, 'utf8').split(/\r?\n/)
     .map(value => value.trim()).filter(value => value && !value.startsWith('#'))
     .map(value => fs.readFileSync(path.join(path.dirname(series), value), 'utf8')).join('\n') : fs.readFileSync(base, 'utf8');

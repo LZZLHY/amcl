@@ -1,6 +1,6 @@
 // 渲染设备与资源管理器为系统边界替身；@PRODUCTION@位置插入完整生产函数正文。
 // 本实验只证明呈现结果沿Vulkan→BackendObject→EGL→序列传播，不冒充GPU渲染测试。
-#include "@ROOT@/prebuilt/mobilegl/src/MobileGL/MG_Backend/PresentationResult.h"
+#include "@MODULE@/MG_Backend/PresentationResult.h"
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -60,10 +60,19 @@ struct SwapchainObject {
     static VkPresentModeKHR ChooseSwapchainPresentMode(const Vector<VkPresentModeKHR>&,Optional<Int>);
 };
 @CHOOSE_MODE@
-struct Frame { bool isCommandRecording=true,hasCommandBufferRecorded=false,hasPreCommandBufferRecorded=false;
+#define VK_USE_PLATFORM_OHOS 1
+struct OH_NativeImage {}; struct OHNativeWindowBuffer {};
+inline void* OH_NativeImage_AcquireNativeWindow(OH_NativeImage*){return nullptr;}
+inline int OH_NativeImage_AcquireNativeWindowBuffer(OH_NativeImage*,OHNativeWindowBuffer**,int*){return 1;}
+inline int OH_NativeImage_ReleaseNativeWindowBuffer(OH_NativeImage*,OHNativeWindowBuffer*,int){return 0;}
+inline void OH_NativeWindow_NativeObjectReference(void*){} inline void OH_NativeWindow_NativeObjectUnreference(void*){}
+inline int vkQueueWaitIdle(int){return 0;}
+struct Frame {bool imageAvailableSemaphoreConsumed=false; bool isCommandRecording=true,hasCommandBufferRecorded=false,hasPreCommandBufferRecorded=false;
     int commandBuffer=1,imageInFlightFence=2,imageAvailableSemaphore=1;uint64_t lastSubmitIndex=0; };
 struct Frames {
     Frame frame;
+    int InitializeSwapchainSemaphores(int,unsigned){return 0;}
+    int AcquireNextImageInCurrentSlot(int,int,unsigned&){return driver::acquire;}
     struct Submit {int submitInfo=0;};struct Present {int presentInfo=0;};
     Frame& GetCurrent(){return frame;}
     void EndCommandRecording(){} void AbandonPreCommandRecording(){} void EndPreCommandRecordingIfOpen(){}
@@ -74,6 +83,7 @@ struct Frames {
     void AdvanceToNext(){} unsigned GetCurrentFrameIndex(){return 0;}
 };
 struct Swapchain {
+    void OnFrameDropped(){} void OnImagePresented(unsigned){} bool BufferAgeAsked(){return false;}
     int handle=1;
     VkPresentModeKHR mode=VK_PRESENT_MODE_MAILBOX_KHR;
     Vector<VkPresentModeKHR> modes{0,1,2,3};
@@ -92,14 +102,15 @@ struct VkRenderPassManager {
     static void EndRenderPass(int){}void OnPresent(){}
 };
 struct Factory {int OnFrameBoundary(){return 0;}void FlushPendingUploads(){}void BeginFrame(unsigned){};};
-struct {bool graphicsPipelineValid=false;} g_dynamicStateShadow;
+struct {bool graphicsPipelineValid=false;} shadow; auto* g_dynamicStateShadow=&shadow;
+struct VulkanRendererConfig {Optional<Int> SwapInterval;Uint32 SurfaceWidth=1,SurfaceHeight=1;};
 class VulkanRenderer {
 public:
     Swapchain m_swapchainObject;Frames m_frameContext;
     bool m_presentSuspended=false,m_swapchainResizeRequested=false;
     bool m_presentsToAppWindow=true;unsigned rebuilds=0;
     Optional<Int> m_swapchainSwapInterval;
-    struct {Optional<Int> SwapInterval;Uint32 SurfaceWidth=1,SurfaceHeight=1;} m_config;
+    VulkanRendererConfig m_config;
     NativeWindowType m_window=10;int m_surface=10,m_instance=1;
     struct {int handle=1;struct {int presentFamily=0;} queueFamilies;} m_physicalDevice;
     unsigned m_imageIndexAcquired=0;
@@ -115,7 +126,18 @@ public:
         m_swapchainObject.surfaceExtent=driver::rebuiltExtent;
         m_swapchainObject.mode=SwapchainObject::ChooseSwapchainPresentMode(m_swapchainObject.modes,m_config.SwapInterval);
         m_swapchainSwapInterval=m_config.SwapInterval;}return driver::recreate;}
-    void FlushPendingCommands(){}void CreateSurface(){m_surface=20;if(!m_window)m_window=500;}
+    void FlushPendingCommands(){} bool CreateSurface(){m_surface=20;if(!m_window)m_window=500; return true;}
+    void* m_fallbackImageReader=nullptr;
+    Uint64 m_completedSubmitCounter=0,m_activeTargetKey=1,m_activeTargetSerial=1,m_nextTargetSerial=2;
+    bool m_deviceLost=false; unsigned m_defaultFramebufferImageIndex=0;
+    void SubmitAheadOfAcquiredImage(){} bool WaitForSubmitsUpTo(Uint64,Uint64){return true;}
+    bool LatchWireDeviceLoss(const char*){return false;} void MagmaWireFatal(const char*){throw std::runtime_error("wire fatal");}
+    void NoteDeviceLoss(int,const char*){} void ClearWireDrawPassCache(unsigned){}
+    struct SurfaceTarget{NativeWindowType window=0;int surface=0; bool appWindow=false; VulkanRendererConfig config;};
+    std::map<Uint64,SurfaceTarget> m_parkedTargets;
+    void ExchangeActiveTarget(SurfaceTarget& v){std::swap(v.window,m_window);std::swap(v.surface,m_surface);std::swap(v.appWindow,m_presentsToAppWindow);std::swap(v.config,m_config);}
+    void ParkActiveTarget(){if(m_surface){SurfaceTarget old;ExchangeActiveTarget(old);m_parkedTargets[m_activeTargetKey]=old;m_activeTargetKey=0;}}
+    void DestroyParkedTarget(SurfaceTarget&){} void OnActiveTargetChanged(){} void CreateSwapchain(){RecreateSwapchain();}
     void ShutdownSwapchain(){m_swapchainObject.handle=0;}
     void RequestSwapchainResize(Uint32,Uint32){m_swapchainResizeRequested=true;}
     bool SwapchainIsOutOfDate(){return driver::resize;}
@@ -124,35 +146,47 @@ public:
     void OnSubmitsCompletedUpTo(uint64_t){}void CollectDeferredDepthMipmapCleanup(unsigned){}
     PresentationResult Present();
     void SetSwapInterval(Int);
-    Bool RetargetOhosSurface(NativeWindowType,Uint32,Uint32,Optional<Int>);
+    Bool ActivateSurfaceTarget(Uint64,NativeWindowType,const VulkanRendererConfig&);
 };
 @VULKAN_PRESENT@
 @RENDERER_INTERVAL@
 @RETARGET@
 VulkanRenderer* active=nullptr;
 auto& pVulkanRenderer=active;
-Optional<Int> g_requestedSwapInterval;
+Optional<Int> interval;auto* g_requestedSwapInterval=&interval;
 @DIRECT_INTERVAL@
-PresentationResult actualPresent(){return active->Present();}
+PresentationResult Present(){return active->Present();}
+auto actualPresent=@DIRECT_PRESENT_CALLBACK@;
 }
 namespace MobileGL::MG_Backend {
 int CurrentThreadKey(){return 1;}
-struct Functions {PresentationResult(*Present)()=&DirectVulkan::actualPresent;void(*SetSwapInterval)(Int)=&DirectVulkan::SetSwapInterval;};
+struct Functions {void(*Present)()=DirectVulkan::actualPresent;void(*SetSwapInterval)(Int)=&DirectVulkan::SetSwapInterval;};
+struct EGLSurfaceRegistry {
+    struct Hooks {using PresentFunction=void(*)(); PresentFunction GetPresentFunction(){return DirectVulkan::actualPresent;}} m_hooks;
+    std::recursive_mutex m_mutex; bool m_hasActiveSurface=true; EGLSurface m_activeSurface=1;
+    struct Current {EGLDisplay Display; EGLSurface DrawSurface; EGLContext Context;};
+    std::map<int,Current> m_currentThreads{{1,{1,1,1}}};
+    bool DisplayInitialized(EGLDisplay d){return d==1;} bool Registered(EGLSurface s){return s==1;}
+    bool Activate(EGLSurface s){m_activeSurface=s;return true;}
+    Bool Swap(EGLDisplay,EGLSurface);
+};
+@REGISTRY_SWAP@
 class BackendObject {
-    std::recursive_mutex m_eglStateMutex;
-    bool m_eglDisplayInitialized=true,m_eglSurfaceInitialized=true;
-    EGLDisplay m_eglDisplay=1;EGLSurface m_eglSurface=1;
-    struct Current {EGLDisplay Display;EGLSurface DrawSurface;EGLContext Context;};
-    std::map<int,Current> m_eglCurrentThreads{{1,{1,1,1}}};
+    EGLSurfaceRegistry m_egl;
     Functions functions;
 public:
     const Functions& GetBackendFunctions(){return functions;}
-    PresentationResult SwapEGLBuffers(EGLDisplay,EGLSurface);
+    Bool SwapEGLBuffers(EGLDisplay,EGLSurface);
+    template<class Damage> Bool SwapEGLBuffersWithDamage(EGLDisplay d,EGLSurface s,const Damage&){return SwapEGLBuffers(d,s);}
     void SetEGLSwapInterval(Int);
 };
 @BACKEND_SWAP@
 @BACKEND_INTERVAL@
 }
+namespace MobileGL::MG_Util::Damage {struct Region {
+    static Region FromEglRects(const EGLint*,EGLint){return {};} bool IsFull()const{return true;}
+    void Normalize(int,int){} void SetFull(){}
+};}
 namespace MobileGL::MG_Impl::EGLImpl {
 thread_local std::uint64_t presentedSequence=0;
 // 夹具只建立 EGL 对象与身份，实际窗口缓存更新/查询完整抽取自生产 Core.cpp。
@@ -181,6 +215,8 @@ State* GetState(){return &state;}
 MG_Backend::BackendObject backend;
 MG_Backend::BackendObject* GetBackendObject(State*){return &backend;}
 std::recursive_mutex& EGLOperationMutex(){static std::recursive_mutex value;return value;}
+void NoteSwapForFrameRateLog(){}
+@SWAP_DAMAGE@
 @EGL_SWAP@
 @SEQUENCE@
 }
@@ -244,20 +280,22 @@ int main() try {
     CHECK(SwapchainObject::ChooseSwapchainPresentMode({0,1,2,3},-1)==3);
     CHECK(SwapchainObject::ChooseSwapchainPresentMode({1,2},-1)==2);
     VulkanRenderer renderer;active=&renderer;
-    backend.SetEGLSwapInterval(1);CHECK(g_requestedSwapInterval==1);
+    backend.SetEGLSwapInterval(1);CHECK(interval==1);
     CHECK(renderer.rebuilds==0);CHECK(SwapBuffers(1,1));CHECK(renderer.m_swapchainObject.mode==2&&renderer.rebuilds==1);
     backend.SetEGLSwapInterval(2);CHECK(SwapBuffers(1,1));CHECK(renderer.rebuilds==1);
     backend.SetEGLSwapInterval(0);CHECK(SwapBuffers(1,1));CHECK(renderer.m_swapchainObject.mode==0&&renderer.rebuilds==2);
     CHECK(SwapBuffers(1,1));CHECK(renderer.rebuilds==2);
     // OHOS真实retarget方法：fallback窗口指针非空也不能成为应用窗口，后台请求保留至恢复。
-    CHECK(renderer.RetargetOhosSurface(0,1,1,Nullopt));
+    VulkanRendererConfig parking; parking.SurfaceWidth=parking.SurfaceHeight=1;
+    CHECK(renderer.ActivateSurfaceTarget(2,0,parking));
     CHECK(!renderer.m_presentsToAppWindow&&!renderer.m_config.SwapInterval);
-    backend.SetEGLSwapInterval(1);CHECK(g_requestedSwapInterval==1&&!renderer.m_config.SwapInterval);
-    CHECK(renderer.RetargetOhosSurface(11,1280,720,g_requestedSwapInterval));
+    backend.SetEGLSwapInterval(1);CHECK(interval==1&&!renderer.m_config.SwapInterval);
+    VulkanRendererConfig window;window.SurfaceWidth=1280;window.SurfaceHeight=720;window.SwapInterval=interval;
+    CHECK(renderer.ActivateSurfaceTarget(3,11,window));
     CHECK(renderer.m_presentsToAppWindow&&renderer.m_config.SwapInterval==1&&renderer.m_swapchainObject.mode==2);
-    driver::surfaceSupported=false;bool rejected=false;
-    try{renderer.RetargetOhosSurface(0,1,1,Nullopt);}catch(const std::exception&){rejected=true;}
-    CHECK(rejected&&renderer.m_window==11&&renderer.m_presentsToAppWindow&&renderer.m_config.SwapInterval==1);
+    driver::surfaceSupported=false;
+    CHECK(!renderer.ActivateSurfaceTarget(4,0,parking));
+    CHECK(renderer.m_window==11&&renderer.m_presentsToAppWindow&&renderer.m_config.SwapInterval==1);
     std::cout<<"PASS upstream present-mode selection, deferred/equivalent-mode rebuilds and OHOS park/restore/failure\n";
     std::cout<<"MobileGL actual-present propagation PASS: production renderer/backend/EGL/sequence\n";
     return 0;

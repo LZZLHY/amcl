@@ -118,6 +118,54 @@ export function harness() {
 export async function runDownloadManagerSessionRegression() {
   const cases = [];
   {
+    // 一个物理任务每个周期只取一次权威状态。完成回调丢失时，结算等待者并继续守护未退出的进程预约。
+    const { manager,engine,clock,spec }=harness();
+    const pending=manager.createAndWait(spec('one-watch'));
+    const query=engine.queryTask.bind(engine);let polls=0;
+    engine.queryTask=id=>{polls++;return query(id);};
+    await clock.advance(1500);assert.equal(polls,3);
+    engine.finishSettled=false;engine.finish(1,'Finished',undefined,false);
+    await clock.advance(500);assert.equal((await pending).success,true);
+    assert.ok(manager.processReservations_.has(1));
+    engine.records.get(1).executionSettled=true;await clock.advance(500);
+    assert.equal(manager.processReservations_.size,0);
+    cases.push('one observer per physical execution, completion and release remain distinct');
+  }
+  {
+    const {manager,engine,clock,spec}=harness();
+    let full=0,light=0;
+    const query=engine.queryTask.bind(engine);
+    engine.queryStatus=id=>{light++; const r=query(id);return r&&{executionEpoch:r.executionEpoch,terminal:r.terminal,executionSettled:r.executionSettled};};
+    const pending=manager.createAndWait(spec('light-observer'));
+    engine.queryTask=id=>{full++;return query(id);};
+    await clock.advance(1500);assert.equal(light,3);assert.equal(full,0);
+    engine.finish(1,'Finished',undefined,false);await clock.advance(500);
+    assert.equal((await pending).success,true);assert.equal(full,1);assert.equal(manager.processReservations_.size,0);
+    cases.push('light status reads avoid progress and error expansion until a lost terminal event needs recovery');
+  }
+  for (const drop of [false,true]) {
+    const {manager,engine,clock,spec}=harness();
+    const failures=Array.from({length:129},(_,i)=>({localPath:'/root/'+i,basename:String(i),triedUrls:[]}));
+    let pages=0;
+    engine.failurePage=(id,epoch,offset)=>{
+      assert.equal(id,1);assert.equal(epoch,1);pages++;
+      if(drop&&offset>=96)throw new Error('page unavailable');
+      return failures.slice(offset,offset+48);
+    };
+    const waiting=manager.createAndWait(spec('paged-error')).catch(e=>e);
+    engine.finish(1,'Failed',undefined,false);
+    const record=engine.records.get(1);
+    Object.assign(record,{filesDone:129,filesTotal:129,failedCount:129,failedFiles:failures.slice(0,48)});
+    assert.equal(manager.purgeTask(1),false);
+    assert.equal(manager.resume(1),false);
+    await clock.advance(1);await waiting;
+    assert.equal(pages,2);
+    assert.equal(manager.getTask(1).success,false);
+    assert.equal(manager.getTask(1).failedFiles.length,drop?0:129);
+    assert.equal(manager.purgeTask(1),true);
+    cases.push('paged failures preserve complete identities or fail closed, missing page='+drop);
+  }
+  {
     const { manager, engine, spec } = harness();
     let id = 0, settlements = 0;
     engine.onStart = taskId => engine.finish(taskId);

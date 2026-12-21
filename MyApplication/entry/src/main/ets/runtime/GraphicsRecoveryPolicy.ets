@@ -19,7 +19,10 @@ export interface GraphicsRuntimeState {
   /** 由本进程 Native owner 回报；缺失不表示允许持续采样或输出。 */
   samplesEnabled?: boolean;
 }
-export interface GraphicsRecoveryDispatch { rootActivityId: number; attempt: number; profile: string; diagnosticInjected?: boolean; }
+/** 父进程内携带原请求摘要跨越异步准备，账号和启动参数本身不进入恢复记录。 */
+export interface GraphicsRecoveryDispatch {
+  rootActivityId: number; attempt: number; profile: string; launchStamp: string; diagnosticInjected?: boolean;
+}
 
 /**
  * 候选来自已完成的 resolver，下一进程仍须重做完整准入。自动 Vulkan 可能在后续 native
@@ -66,7 +69,7 @@ export function graphicsRecoveryPermitted(ticket: GraphicsRecoveryTicket, failur
     && ticket.attempt === 0 && ticket.retryProfile.length === 0 && failure.childPid > 0 && failure.childPid !== parentPid
     && failure.automatic && failure.profile.length > 0 && failure.nextProfile.length > 0 && failure.nextProfile !== failure.profile
     && processState === 0 && childAlive === 0 && ticket.version === version && ticket.mcDir === mcDir
-    && ticket.preferenceStamp === preferenceStamp && now >= ticket.createdAt && now - ticket.createdAt <= 300000
+    && preferenceStamp.length > 0 && ticket.preferenceStamp === preferenceStamp && now >= ticket.createdAt && now - ticket.createdAt <= 300000
     && failure.createdAt >= ticket.createdAt && failure.createdAt <= now + 1000
     && graphicsFailureRetryable(failure.stage, failure.code, failure.presentCount);
 }

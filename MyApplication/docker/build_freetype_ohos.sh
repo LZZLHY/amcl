@@ -11,7 +11,7 @@ set -e
 #  所以我们这边只需把上游 freetype 交叉编成同样的 libfreetype.so 即可，
 #  不需要任何 LWJGL 专属 C 胶水。
 #
-#  版本：FreeType 2.13.3（与 LWJGL 3.4.1 绑定的版本一致；见 lwjgl3 doc/notes 3.4.0.md）。
+#  版本及原件摘要见 deps.lock [freetype-native]。
 #  最小构建：--without-harfbuzz/zlib/png/brotli/bzip2（MC 字体渲染只用 core；
 #  freetype 内置 zlib 解 gzip，足够）。
 #
@@ -26,7 +26,10 @@ OHOS_SYSROOT_ORIG=${OHOS_SYSROOT:-/ohos-sysroot}
 WORK_DIR=/build
 OUTPUT_DIR=${OUTPUT_DIR:-/output}
 JOBS=${JOBS:-$(nproc)}
-FREETYPE_VERSION=${FREETYPE_VERSION:-2.13.3}
+# 与现代槽的 Java 绑定共同验证，锁定正式源码包的字节。
+lock=${AMCL_DEPS_LOCK:-$(dirname "$0")/../deps.lock}
+ft_field() { awk -v key="$1" '{sub(/\r$/,"")} /^\[/ {active=($0=="[freetype-native]")} active && $1==key && $2=="=" {print $3; count++} END {if(count!=1) exit 1}' "$lock"; }
+FREETYPE_VERSION=$(ft_field version)
 
 echo "============================================"
 echo " FreeType $FREETYPE_VERSION native for HarmonyOS NEXT"
@@ -53,15 +56,12 @@ echo "  Compiler: $(/usr/bin/ohos-clang --version 2>&1 | head -1)"
 # --- fetch freetype source ---
 cd "$WORK_DIR"
 FT_DIR="freetype-$FREETYPE_VERSION"
-if [ ! -d "$FT_DIR" ]; then
-    echo "[1/3] Downloading FreeType $FREETYPE_VERSION..."
-    # GNU savannah / sourceforge mirror
-    curl -fsSL -m 180 -o "ft.tar.gz" \
-        "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE_VERSION.tar.gz" \
-      || curl -fsSL -m 180 -o "ft.tar.gz" \
-        "https://downloads.sourceforge.net/project/freetype/freetype2/$FREETYPE_VERSION/freetype-$FREETYPE_VERSION.tar.gz"
-    tar xf ft.tar.gz
-    rm -f ft.tar.gz
+if [[ ! -d "$FT_DIR" ]]; then
+    archive="freetype-$FREETYPE_VERSION.tar.xz"
+    if [[ -f "/lwjgl-archives/$archive" ]]; then cp "/lwjgl-archives/$archive" "$archive"
+    else curl -fL --retry 3 -o "$archive" "$(ft_field source_url)"; fi
+    printf '%s  %s\n' "$(ft_field source_sha256)" "$archive" | sha256sum -c - || exit 1
+    tar -xf "$archive"
 fi
 cd "$FT_DIR"
 

@@ -88,6 +88,8 @@
       "item": {
         "type": "string"
       },
+      "light": { "type": "string", "enum": ["day", "sunset", "mist", "night"] },
+      "automatic": { "type": "boolean" },
       "value": {
         "type": "string"
       },
@@ -216,6 +218,22 @@
       "currentCode": {
         "type": "integer",
         "description": "系统 BMS 实际安装码，仅身份得到确认时返回"
+      },
+      "collapseOnScroll": {
+        "type": "boolean"
+      },
+      "autoHide": {
+        "type": "boolean"
+      },
+      "autoHideSeconds": {
+        "type": "integer",
+        "enum": [
+          5,
+          10,
+          15,
+          30,
+          60
+        ]
       }
     },
     "inputExamples": [
@@ -305,6 +323,10 @@
     ],
     "echoArgs": {
       "item": "item"
+    },
+    "verification": {
+      "owner": "entry/src/main/ets/pages/tabs/SettingsTab.ets",
+      "test": "scripts/test-immersive-light.mjs"
     }
   },
   {
@@ -838,7 +860,7 @@
   {
     "name": "setLauncherLightMaterial",
     "domain": "settings",
-    "description": "设置沉浸光感的总开关、底部栏/标题按钮模块或导航材质。",
+    "description": "设置沉浸光感、导航材质或底部栏行为。横屏滚动收起与自动隐藏相互独立，开启自动隐藏后可调整秒数。",
     "args": [
       {
         "name": "part",
@@ -849,13 +871,16 @@
           "enabled",
           "bottomBar",
           "titleButtons",
-          "material"
+          "material",
+          "collapseOnScroll",
+          "autoHide",
+          "autoHideSeconds"
         ]
       },
       {
         "name": "value",
         "type": "string",
-        "description": "开关用on/off；材质用实际支持的枚举",
+        "description": "开关用on/off，材质用支持的枚举，autoHideSeconds用秒数字符串",
         "required": true,
         "enum": [
           "on",
@@ -863,7 +888,12 @@
           "adaptive",
           "exquisite",
           "gentle",
-          "smooth"
+          "smooth",
+          "5",
+          "10",
+          "15",
+          "30",
+          "60"
         ]
       }
     ],
@@ -886,6 +916,22 @@
       },
       "titleButtons": {
         "type": "boolean"
+      },
+      "collapseOnScroll": {
+        "type": "boolean"
+      },
+      "autoHide": {
+        "type": "boolean"
+      },
+      "autoHideSeconds": {
+        "type": "integer",
+        "enum": [
+          5,
+          10,
+          15,
+          30,
+          60
+        ]
       }
     },
     "requiredOutput": {
@@ -894,7 +940,10 @@
         "enabled",
         "navigation",
         "bottomBar",
-        "titleButtons"
+        "titleButtons",
+        "collapseOnScroll",
+        "autoHide",
+        "autoHideSeconds"
       ]
     },
     "examples": {
@@ -903,15 +952,34 @@
         "enabled": true,
         "navigation": "adaptive",
         "bottomBar": true,
-        "titleButtons": false
+        "titleButtons": false,
+        "collapseOnScroll": false,
+        "autoHide": false,
+        "autoHideSeconds": 10
       }
     },
     "inputExamples": [
       {
         "part": "enabled",
         "value": "on"
+      },
+      {
+        "part": "collapseOnScroll",
+        "value": "on"
+      },
+      {
+        "part": "autoHide",
+        "value": "on"
+      },
+      {
+        "part": "autoHideSeconds",
+        "value": "10"
       }
-    ]
+    ],
+    "verification": {
+      "owner": "entry/src/main/ets/pages/tabs/SettingsTab.ets",
+      "test": "scripts/test-immersive-light.mjs"
+    }
   },
   {
     "name": "setLauncherMemory",

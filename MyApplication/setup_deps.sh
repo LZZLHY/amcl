@@ -15,7 +15,7 @@
 # 1. LWJGL 源码：由 git submodule 指针 + deps.lock commit 双重锁定；现代 Maven jar
 #    由 download-lwjgl-modern-slot.mjs 在临时目录完成校验和后处理，再原位切换稳定槽位。
 # 2. MobileGlues：fork submodule 模型。源码是 prebuilt/mobileglues/mg_src，
-#    amcl/2.0-ohos 分支以官方 2.0.0 commit 为唯一功能基线；下游只保留可上游化的
+#    amcl/2.0.1-ohos 分支以官方 2.0.1 commit 为唯一功能基线；下游只保留可上游化的
 #    embed/init API、构建契约和 OHOS 必需的 exact-self resolver。2.0 已包含 depth-format
 #    正确修复，旧 texture 补丁不再重放。范围与依据见
 #    docs/guides/mobileglues-2.0-ohos-governance.md 与 deps.lock [mobileglues]。
@@ -26,7 +26,7 @@
 # 4. OpenAL Soft：读取 deps.lock 的 upstream/tag/commit，验证精确提交后，
 #    通过已纳入版本控制的 patches/series 接入 OHAudio；重复执行保持幂等。
 #
-# 升级 / 同步 MobileGlues：在 prebuilt/mobileglues/mg_src 里改 amcl/2.0-ohos 分支并 push，
+# 升级 / 同步 MobileGlues：在 prebuilt/mobileglues/mg_src 里改 amcl/2.0.1-ohos 分支并 push，
 # 把新 commit 写回 deps.lock 并 commit superproject 的 gitlink，然后执行
 # bash setup_deps.sh --mobileglues-only；不得通过 MG_COMMIT 临时覆盖，
 # 否则工作区内容将无法从仓库配置复现。
@@ -323,8 +323,7 @@ bash "$SCRIPT_DIR/docker/apply_patches.sh" \
 # ============================================================
 # 4. SDL3 — MC 26.3+ 窗口/输入层
 # ============================================================
-# 源码目录只保存干净的 pinned repository。构建脚本会另建 detached worktree，
-# 再应用 prebuilt/sdl3/patches；因此 setup 不会污染源码基线，也不会覆盖开发仓改动。
+# 常规构建从此目录的官方 Git 对象建立 detached worktree，再应用角色 series 和共享头。
 SDL3_DIR="${SCRIPT_DIR}/prebuilt/sdl3/sdl3_src"
 SDL3_REPO="$(read_lock_value sdl3-native repo)"
 SDL3_COMMIT="$(read_lock_value sdl3-native commit)"

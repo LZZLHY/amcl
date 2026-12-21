@@ -40,11 +40,13 @@ export class LibrariesPhase implements IDownloadPhase {
     let phaseName = this.name;
     this.downloader_.setProgressCallback((p: DownloadProgress): void => {
       if (p.stage.indexOf('libraries') < 0) return;
-      let prog = (p.total > 0) ? (p.current / p.total) : 0;
+      let prog = p.fraction ?? (p.total > 0 ? (p.current / p.total) : 0);
       if (prog > 1) prog = 1;
       onProgress({
         phase: phaseName,
         progress: prog,
+        progressEstimated: p.estimated,
+        verifiedBytes: p.verifiedBytes, verifiedFiles: p.verifiedFiles, receivedBytes: p.receivedBytes, cachedBytes: p.cachedBytes,
         speedBps: p.speedBps ?? 0,
         message: p.fileName,
         current: p.current,

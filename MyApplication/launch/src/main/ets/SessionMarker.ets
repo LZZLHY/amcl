@@ -24,10 +24,11 @@
 
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { AppLogger } from 'commons';
+import { util } from '@kit.ArkTS';
+import { AppLogger, ensureDirSync, ensureEvidenceDirectoryAsync, writeEvidenceTextAtomic } from 'commons';
 import { LOG_DOMAIN_LAUNCH } from 'commons';
 import { stripLogNoise, NoiseStripResult } from 'commons';
-import { lineLooksLikeError, listCrashMarkers } from 'commons';
+import { lineLooksLikeError, lineIsCrashMarker, lineIsClientStop } from 'commons';
 import { readGameLogTail, GameLogRead, GAME_LOG_PREVIEW_BYTES } from 'commons';
 
 const TAG = 'SessionMarker';
@@ -45,6 +46,8 @@ export interface McSessionInfo {
   mcDir: string;
   /** 可选的本局退出请求时间；旧 marker 没有此字段，不能据此假定正常退出。 */
   endedAt?: number;
+  /** 消费回执只删除读取到的这份唯一原件，不操作游戏可复用的公共路径。 */
+  markerName?: string;
 }
 
 export class SessionMarker {
@@ -52,12 +55,10 @@ export class SessionMarker {
     return filesDir + '/' + MARKER_NAME;
   }
 
-  /**
-   * 恢复owner只读marker，先耐久建立对应活动待办，再调用clearMatchingAsync。
-   * 解析失败保留原文件，不能以“避免重复”为由丢掉唯一退出前证据。
-   */
-  static async readPendingAsync(filesDir: string): Promise<McSessionInfo | null> {
-    const path: string = SessionMarker.markerPath(filesDir);
+  /** 新发布采用每份唯一文件名；旧版本的单一标记在真正消费前原子移入同一目录。 */
+  private static directory_(filesDir: string): string { return filesDir + '/logs/recovery/markers'; }
+
+  private static async readFile_(path: string): Promise<McSessionInfo | null> {
     let stat: fs.Stat;
     try { stat = await fs.stat(path); }
     catch (error) { if ((error as BusinessError).code === 13900002) return null; throw error as Error; }
@@ -71,13 +72,52 @@ export class SessionMarker {
     return { startedAt: startedAt as number, version: version as string, mcDir: (mcDir as string) ?? '' };
   }
 
-  /** 只有当前文件仍对应已耐久入队的原身份才删除；新游戏重写marker不能被旧回调清走。 */
+  /** 历史共享标记靠 rename 原子认领，之后即使旧游戏再写共享名，回调也只删除自己的副本。 */
+  static async pendingAsync(filesDir: string, claimLegacy: boolean = false): Promise<McSessionInfo[]> {
+    const directory = SessionMarker.directory_(filesDir);
+    const result: McSessionInfo[] = [];
+    const legacy = SessionMarker.markerPath(filesDir);
+    if (claimLegacy && await fs.access(legacy)) {
+      await ensureEvidenceDirectoryAsync(directory);
+      try { await fs.rename(legacy, directory + '/legacy-' + util.generateRandomUUID().toLowerCase() + '.json'); }
+      catch (error) { if ((error as BusinessError).code !== 13900002) throw error as Error; }
+      // rename 涉及两个父目录。任一同步失败保留已认领文件，下次按唯一文件名继续。
+      for (const path of [directory, filesDir]) {
+        const parent = await fs.open(path, fs.OpenMode.READ_ONLY);
+        try { await fs.fsync(parent.fd); } finally { await fs.close(parent); }
+      }
+    } else if (!claimLegacy) {
+      const old = await SessionMarker.readFile_(legacy);
+      if (old !== null) result.push(old);
+    }
+    let names: string[];
+    try { names = await fs.listFile(directory); }
+    catch (error) { if ((error as BusinessError).code === 13900002) return result; throw error as Error; }
+    for (const name of names.sort()) {
+      if (!/^(legacy|[1-9][0-9]*)-[a-z0-9-]+[.]json$/.test(name)) continue;
+      const item = await SessionMarker.readFile_(directory + '/' + name);
+      if (item !== null) { item.markerName = name; result.push(item); }
+    }
+    return result;
+  }
+
+  /** 查找给定活动时包含旧格式，不把另一局的标记误作本次启动的证据。 */
+  static async readPendingAsync(filesDir: string, activityId: number = 0): Promise<McSessionInfo | null> {
+    const pending = await SessionMarker.pendingAsync(filesDir);
+    return pending.find((item: McSessionInfo): boolean => activityId === 0 || item.startedAt === activityId) ?? null;
+  }
+
+  /** 已持久入队后只确认认领过的唯一文件。没有文件身份的旧回调不能删除共享标记。 */
   static async clearMatchingAsync(filesDir: string, expected: McSessionInfo): Promise<void> {
-    const actual = await SessionMarker.readPendingAsync(filesDir);
+    const name = expected.markerName;
+    if (name === undefined || !/^(legacy|[1-9][0-9]*)-[a-z0-9-]+[.]json$/.test(name)) return;
+    const directory = SessionMarker.directory_(filesDir);
+    const path = directory + '/' + name;
+    const actual = await SessionMarker.readFile_(path);
     if (actual === null || actual.startedAt !== expected.startedAt || actual.version !== expected.version
       || actual.mcDir !== expected.mcDir) return;
-    await fs.unlink(SessionMarker.markerPath(filesDir));
-    const parent = await fs.open(filesDir, fs.OpenMode.READ_ONLY);
+    await fs.unlink(path);
+    const parent = await fs.open(directory, fs.OpenMode.READ_ONLY);
     try { await fs.fsync(parent.fd); } finally { await fs.close(parent); }
   }
 
@@ -111,19 +151,14 @@ export class SessionMarker {
       version: version || '<unknown>',
       mcDir: mcDir || '',
     };
-    let path = SessionMarker.markerPath(filesDir);
+    const directory = SessionMarker.directory_(filesDir);
     try {
-      let f = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      try {
-        let payload = JSON.stringify(info);
-        fs.writeSync(f.fd, payload);
-        fs.fsyncSync(f.fd); // 让 marker 在 crash 前真正落盘
-      } finally {
-        fs.closeSync(f);
-      }
+      ensureDirSync(directory);
+      const path = directory + '/' + startedAt + '-' + util.generateRandomUUID().toLowerCase() + '.json';
+      writeEvidenceTextAtomic(path, JSON.stringify(info));
       AppLogger.info(TAG, `Marker written: ${path}`, LOG_DOMAIN_LAUNCH);
     } catch (e) {
-      AppLogger.warn(TAG, `Failed to write marker ${path}`, e, LOG_DOMAIN_LAUNCH);
+      AppLogger.warn(TAG, `Failed to write session marker`, e, LOG_DOMAIN_LAUNCH);
       return 0;
     }
     return startedAt;
@@ -135,40 +170,26 @@ export class SessionMarker {
    */
   static readAndClear(filesDir: string): McSessionInfo | null {
     if (!filesDir) return null;
-    let path = SessionMarker.markerPath(filesDir);
-    let exists = false;
-    try {
-      let st = fs.statSync(path);
-      exists = st.size > 0;
-    } catch (e) {
-      return null; // 不存在
-    }
-    if (!exists) return null;
-
+    const directory = SessionMarker.directory_(filesDir);
     let info: McSessionInfo | null = null;
     try {
-      let text = fs.readTextSync(path);
-      let obj = JSON.parse(text) as Record<string, Object>;
-      let startedAt = obj['startedAt'] as number;
-      let version = obj['version'] as string;
-      // mcDir 是 v6 (2026-05-19) 新增字段，旧 marker 无该字段时兜底空字符串
-      let mcDir = (obj['mcDir'] as string) || '';
-      if (typeof startedAt === 'number' && typeof version === 'string') {
-        info = { startedAt, version, mcDir };
-      } else {
-        AppLogger.warn(TAG, `Marker payload malformed: ${text}`, null, LOG_DOMAIN_LAUNCH);
+      // 同步兼容调用方也只处理已认领的唯一文件，不能清走并发启动写出的标记。
+      ensureDirSync(directory);
+      const legacy = SessionMarker.markerPath(filesDir);
+      if (fs.accessSync(legacy)) fs.renameSync(legacy, directory + '/legacy-' + util.generateRandomUUID().toLowerCase() + '.json');
+      for (const name of fs.listFileSync(directory).sort()) {
+        if (!/^(legacy|[1-9][0-9]*)-[a-z0-9-]+[.]json$/.test(name)) continue;
+        const path = directory + '/' + name;
+        const size = fs.statSync(path).size;
+        if (size <= 0 || size > 4096) continue;
+        const parsed = JSON.parse(fs.readTextSync(path)) as McSessionInfo;
+        if (!Number.isSafeInteger(parsed.startedAt) || parsed.startedAt <= 0 || typeof parsed.version !== 'string') continue;
+        info = { startedAt: parsed.startedAt, version: parsed.version, mcDir: parsed.mcDir ?? '' };
+        fs.unlinkSync(path);
+        break;
       }
-    } catch (e) {
-      AppLogger.warn(TAG, 'Failed to read marker', e, LOG_DOMAIN_LAUNCH);
-    }
+    } catch (error) { AppLogger.warn(TAG, '读取旧局标记失败，保留原件', error, LOG_DOMAIN_LAUNCH); }
 
-    // 不论解析成功与否，都删除 marker，避免反复触发
-    try {
-      fs.unlinkSync(path);
-      AppLogger.info(TAG, `Marker cleared: ${path}`, LOG_DOMAIN_LAUNCH);
-    } catch (e) {
-      AppLogger.warn(TAG, 'Failed to delete marker', e, LOG_DOMAIN_LAUNCH);
-    }
     return info;
   }
 
@@ -287,7 +308,7 @@ export class SessionMarker {
    * 后重进启动器也会弹"启动失败"错误 Sheet —— 这是误报。
    *
    * 判据（看日志尾部）：
-   *   - 正常关闭：MC 会打印 "Stopping!"（客户端）/ "Stopping server"（集成服务器）等；
+   *   - 正常关闭：仅认客户端 Stopping! 事件，不使用存档和工作线程停止信息；
    *   - 崩溃：会出现 Crash Report 头 / "fatal error" / SIGSEGV。
    * 比较两类标记在日志里【最后出现的位置】：正常关闭标记更靠后 → 正常退出。
    * 这样即便"关闭过程中又崩了"（Stopping! 之后还有崩溃）也会被正确判为崩溃。
@@ -300,32 +321,13 @@ export class SessionMarker {
    */
   static looksLikeNormalExit(logTail: string): boolean {
     if (!logTail || logTail.length === 0) return false;
-    let lower = logTail.toLowerCase();
-
-    // 崩溃强信号——取最后出现位置。
-    // 2026-09-06：常量取自 `LogErrorSignal.listCrashMarkers()`，与 analyzeMcLog、
-    //   classifyMcError 的早退判据同源。此前三处各抄一份且宽窄不同。
-    let crashIdx = -1;
-    const crashMarkers: string[] = listCrashMarkers();
-    for (let m of crashMarkers) {
-      let i = lower.lastIndexOf(m);
-      if (i > crashIdx) crashIdx = i;
+    // 按逻辑行倒查，最后一个可信事件决定顺序。完整恢复路径共用这两个判据。
+    const lines: string[] = logTail.split('\n');
+    for (let index = lines.length - 1; index >= 0; index--) {
+      if (lineIsCrashMarker(lines[index])) return false;
+      if (lineIsClientStop(lines[index])) return true;
     }
-
-    // 正常关闭信号——取最后出现位置
-    let stopIdx = -1;
-    const stopMarkers: string[] = [
-      'stopping!',                 // net.minecraft.client.Minecraft 关闭（退到桌面）
-      'stopping server',           // 集成服务器关闭
-      'stopping worker threads',
-    ];
-    for (let m of stopMarkers) {
-      let i = lower.lastIndexOf(m);
-      if (i > stopIdx) stopIdx = i;
-    }
-
-    if (stopIdx < 0) return false;          // 没有任何关闭标记 → 不是正常退出
-    return stopIdx > crashIdx;              // 关闭标记在崩溃标记之后（更靠近末尾）→ 正常
+    return false;
   }
 
   /**
@@ -353,15 +355,9 @@ export class SessionMarker {
     };
     if (!logTail || logTail.length === 0) return empty;
 
-    let lower = logTail.toLowerCase();
-    let hasStop = lower.indexOf('stopping!') >= 0
-      || lower.indexOf('stopping server') >= 0
-      || lower.indexOf('stopping worker threads') >= 0;
-    let hasCrash = false;
-    const crashMarkers: string[] = listCrashMarkers();
-    for (let m of crashMarkers) {
-      if (lower.indexOf(m) >= 0) { hasCrash = true; break; }
-    }
+    const lines: string[] = logTail.split('\n');
+    const hasStop: boolean = lines.some((line: string): boolean => lineIsClientStop(line));
+    const hasCrash: boolean = lines.some((line: string): boolean => lineIsCrashMarker(line));
 
     let stripped: NoiseStripResult = stripLogNoise(logTail);
     let summary = SessionMarker.extractErrorSummary(logTail);

@@ -171,31 +171,49 @@ function editor(store) {
   return { instance, done, failed, errors: shared.errors };
 }
 
-function editorPage(store) {
-  const shared = commonBindings(store), windowCalls = [], navigations = [], windowFault = { operation: '' };
-  // 真 SDK 的窗口 API 返回 Promise；以异步拒绝替代同步 throw，才能检测遗漏的 rejection handler。
-  const windowOperation = async operation => {
-    if (windowFault.operation === operation) throw new Error('window ' + operation + ' rejected');
+/** 让平台替身实际保存窗口状态。阻塞的写入在 Promise 完成时生效，能发现迟到回写。 */
+function editorWindow() {
+  const state = { orientation: 8, fullscreen: true, bars: ['status', 'navigation'] };
+  const windowCalls = [], windowFault = { operation: '' }, blocks = new Map();
+  const write = async (key, value) => {
+    windowCalls.push([key, value]);
+    const block = blocks.get(key);
+    if (block) { blocks.delete(key); block.started.resolve(); await block.wait.promise; }
+    if (windowFault.operation === key) throw new Error('window ' + key + ' rejected');
+    state[key] = value;
   };
+  const win = {
+    getWindowProperties: () => ({ id: 484, isLayoutFullScreen: state.fullscreen, isFullScreen: !state.bars.length }),
+    getPreferredOrientation: () => state.orientation,
+    setPreferredOrientation: value => write('orientation', value),
+    setWindowLayoutFullScreen: value => write('fullscreen', value),
+    setWindowSystemBarEnable: value => write('bars', [...value]),
+  };
+  const get = () => { if (windowFault.operation === 'get') throw Error('window unavailable'); return win; };
+  const platform = { Orientation: { LANDSCAPE: 2, UNSPECIFIED: 0, AUTO_ROTATION_RESTRICTED: 8 }, getLastWindow: async () => get() };
+  // 各次进入共用真实窗口管理模块，才能检出旧页面销毁与新页面重叠的问题。
+  const { LayoutEditorWindow } = makePureEtsLoader({ '@kit.ArkUI': { window: platform },
+    '@kit.PerformanceAnalysisKit': { hilog: { warn() {} } } })('entry/src/main/ets/window/LayoutEditorWindow.ets');
+  return { state, windowCalls, windowFault, platform, LayoutEditorWindow, context: { windowStage: { getMainWindowSync: get } },
+    block(key) { const gate = { started: deferred(), wait: deferred() }; blocks.set(key, gate); return gate; } };
+}
+
+function editorPage(store, device = editorWindow(), settingsOnly = false) {
+  const shared = commonBindings(store), navigations = [];
   const instance = subject('entry/src/main/ets/pages/LayoutEditorPage.ets', [
     'aboutToAppear', 'prepareEditorPage_', 'restorePageTransaction_', 'releaseEditorLease_',
-    'reportEditorPageError_', 'finishEditorPage_', 'cleanupEditorPage_', 'applyEditorWindowStyle_', 'aboutToDisappear',
+    'reportEditorPageError_', 'finishEditorPage_', 'cleanupEditorPage_', 'enterEditorWindow_', 'aboutToDisappear',
   ], ['ready', 'loadError', 'targetProfileName', 'editorLeaseHeld', 'pageMounted', 'pageGeneration', 'pageCompleted',
-    'preparationTask', 'cleanupTask'], {
+    'preparationTask', 'cleanupTask', 'editorWindow'], {
     ...shared.values, ProductInputProfile: { supportsTouchLayouts: () => true, selection: () => ({ desktopWindow: false }) },
-    window: { Orientation: { LANDSCAPE: 'landscape', UNSPECIFIED: 'unspecified' }, getLastWindow: async () => {
-      await windowOperation('get');
-      return { setPreferredOrientation: async value => { windowCalls.push(value); await windowOperation('orientation'); },
-        setWindowLayoutFullScreen: async () => { await windowOperation('fullscreen'); },
-        setWindowSystemBarEnable: async () => { await windowOperation('bars'); } };
-    } },
+    LayoutEditorWindow: device.LayoutEditorWindow,
   });
   // 本夹具仅提取事务/窗口生命周期方法；新增主题初始化是显示边界，不参与输入租约、
   // Store 快照或窗口恢复。仅在这个手动提取的 Subject 上补显示 stub，保留真实业务方法与全部断言。
-  Object.assign(instance, { applyToolTheme_: () => {}, getAbilityContext: () => ({}), getUIContext: () => ({ getRouter: () => ({
-    getParams: () => ({ profileName: store.active.name }), back: () => navigations.push('back'),
+  Object.assign(instance, { applyToolTheme_: () => {}, getAbilityContext: () => device.context, getUIContext: () => ({ getRouter: () => ({
+    getParams: () => ({ profileName: store.active.name, settingsOnly }), back: () => navigations.push('back'),
   }) }) });
-  return { instance, windowCalls, navigations, windowFault, errors: shared.errors };
+  return { instance, ...device, navigations, errors: shared.errors };
 }
 
 // 子页无法初始化时宿主仍须恢复入场快照；失败保留最后一份租约，恢复成功才返回游戏。
@@ -395,7 +413,7 @@ for (const operation of ['init']) {
   const opening = test.instance.aboutToAppear(); await Promise.resolve(); await Promise.resolve();
   test.instance.aboutToDisappear(); wait.resolve(); await opening; await test.instance.cleanupTask;
   assert.equal(test.instance.ready, false); assert.equal(store.leases, 0); assert.equal(store.active.name, '原方案');
-  assert.equal(test.windowCalls.includes('landscape'), false);
+  assert.deepEqual(test.windowCalls, [], '未取得窗口的页面不得在退出时改写主窗口');
   check('父页初始化尚未结束即离开，恢复基线且不迟到进入横屏');
 }
 {
@@ -409,9 +427,74 @@ for (const operation of ['init']) {
   store.commitEditorTransaction(); test.instance.finishEditorPage_(); test.instance.finishEditorPage_();
   test.instance.aboutToDisappear(); await test.instance.cleanupTask;
   assert.deepEqual(test.navigations, ['back']); assert.equal(store.leases, 0);
+  assert.deepEqual(test.windowCalls, [['orientation', 2], ['bars', []], ['orientation', 8], ['bars', ['status', 'navigation']]]);
   check('父页完成/销毁只返回一次，不回滚已确认保存');
 }
-for (const operation of ['get', 'orientation', 'fullscreen', 'bars']) {
+// 真机回归：原启动器为跟随系统旋转锁的 8，退出编辑器后必须仍然是 8，背景继续覆盖手势区。
+for (const settingsOnly of [true, false]) {
+  const test = editorPage(makeStore(), editorWindow(), settingsOnly);
+  const initial = copy(test.state);
+  await test.instance.aboutToAppear();
+  assert.deepEqual(test.state, { orientation: 2, fullscreen: true, bars: [] });
+  test.instance.aboutToDisappear(); await test.instance.cleanupTask;
+  assert.deepEqual(test.state, initial);
+  check((settingsOnly ? '手感与输入' : '编辑当前布局') + '返回时恢复首页方向、系统栏和沉浸布局');
+}
+{
+  // 目录独立打开和从编辑器返回都不能替主窗口另选方向，也不能把全屏布局切回非沉浸。
+  const device = editorWindow();
+  const list = subject('entry/src/main/ets/pages/LayoutListPage.ets',
+    ['aboutToAppear', 'onPageShow', 'aboutToDisappear'], ['importPageGeneration', 'importPageMounted'], {
+      window: device.platform, LauncherSkillBus: { bind() {}, unbind() {} },
+      ProductInputProfile: { supportsTouchLayouts: () => true, selection: () => ({ desktopWindow: false }) },
+    });
+  Object.assign(list, { applyToolTheme_() {}, refreshList() {}, store: makeStore(), getAbilityContext: () => device.context,
+    getUIContext: () => ({ getRouter: () => ({ getParams: () => ({}) }) }) });
+  await list.aboutToAppear(); list.onPageShow();
+  assert.deepEqual(device.windowCalls, []);
+  const editor = editorPage(makeStore(), device);
+  await editor.instance.aboutToAppear(); editor.instance.aboutToDisappear();
+  list.onPageShow(); await editor.instance.cleanupTask; list.aboutToDisappear();
+  assert.deepEqual(device.state, { orientation: 8, fullscreen: true, bars: ['status', 'navigation'] });
+  assert.equal(device.windowCalls.length, 4);
+  check('操控方案独立进入、嵌套编辑和返回均沿用启动器窗口');
+}
+{
+  const test = editorPage(makeStore());
+  Object.assign(test.state, { orientation: 1, fullscreen: false });
+  const initial = copy(test.state);
+  await test.instance.aboutToAppear();
+  test.windowFault.operation = 'get';
+  test.instance.aboutToDisappear(); await test.instance.cleanupTask;
+  assert.deepEqual(test.state, initial);
+  assert.ok(!test.windowCalls.some(([key]) => key === 'fullscreen'));
+  check('保留进入前的非默认方向和布局，离开时不依赖重新查找窗口');
+}
+for (const key of ['orientation', 'bars']) {
+  const test = editorPage(makeStore()), gate = test.block(key);
+  const opening = test.instance.aboutToAppear();
+  await gate.started.promise;
+  test.instance.aboutToDisappear(); gate.wait.resolve();
+  await Promise.all([opening, test.instance.cleanupTask]);
+  assert.deepEqual(test.state, { orientation: 8, fullscreen: true, bars: ['status', 'navigation'] });
+  assert.equal(test.instance.ready, false);
+  check('入场 ' + key + ' 未完成就退出，迟到写入不会覆盖首页');
+}
+for (const key of ['orientation', 'bars']) {
+  const device = editorWindow(), first = editorPage(makeStore(), device), next = editorPage(makeStore(), device);
+  await first.instance.aboutToAppear();
+  const gate = device.block(key);
+  first.instance.aboutToDisappear(); await gate.started.promise;
+  const opening = next.instance.aboutToAppear();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(next.instance.ready, false);
+  gate.wait.resolve(); await Promise.all([first.instance.cleanupTask, opening]);
+  assert.deepEqual(device.state, { orientation: 2, fullscreen: true, bars: [] });
+  next.instance.aboutToDisappear(); await next.instance.cleanupTask;
+  assert.deepEqual(device.state, { orientation: 8, fullscreen: true, bars: ['status', 'navigation'] });
+  check('旧页恢复 ' + key + ' 时重开编辑器，最后一次退出恢复最初窗口');
+}
+for (const operation of ['orientation', 'bars']) {
   const unhandled = [], observe = error => unhandled.push(error);
   process.on('unhandledRejection', observe);
   try {
@@ -419,12 +502,15 @@ for (const operation of ['get', 'orientation', 'fullscreen', 'bars']) {
     test.windowFault.operation = operation; test.instance.aboutToDisappear(); await test.instance.cleanupTask;
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(unhandled, [], '窗口恢复的异步失败必须收口：' + operation);
+    assert.deepEqual(test.windowCalls.slice(-2), [['orientation', 8], ['bars', ['status', 'navigation']]]);
+    if (operation === 'orientation') assert.deepEqual(test.state.bars, ['status', 'navigation']);
+    else assert.equal(test.state.orientation, 8);
     assert.equal(store.leases, 0);
     check('父页窗口恢复 ' + operation + ' 异步拒绝不泄漏 Promise、不影响事务释放');
   } finally { process.off('unhandledRejection', observe); }
 }
 // 进入窗口样式设置同样使用 Promise，不应把系统样式失败扩大成存储失败或拒绝泄漏。
-for (const operation of ['get', 'orientation', 'fullscreen', 'bars']) {
+for (const operation of ['get', 'orientation', 'bars']) {
   const unhandled = [], observe = error => unhandled.push(error);
   process.on('unhandledRejection', observe);
   try {
@@ -432,7 +518,9 @@ for (const operation of ['get', 'orientation', 'fullscreen', 'bars']) {
     await test.instance.aboutToAppear(); await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(unhandled, []); assert.equal(test.instance.ready, true); assert.equal(store.leases, 1);
     test.windowFault.operation = ''; test.instance.aboutToDisappear(); await test.instance.cleanupTask;
-    check('父页窗口进入 ' + operation + ' 异步拒绝不影响编辑事务初始化');
+    assert.deepEqual(test.state, { orientation: 8, fullscreen: true, bars: ['status', 'navigation'] });
+    if (operation === 'get') assert.deepEqual(test.windowCalls, []);
+    check('父页窗口进入 ' + operation + ' 失败不影响编辑事务初始化');
   } finally { process.off('unhandledRejection', observe); }
 }
 
@@ -460,10 +548,10 @@ function pageSurfaceProps() {
 async function exerciseProductSurface(source, loseFocus = false,
   selection = ProductRuntimePolicy.resolve('universal','phone',26,'auto',true)) {
   const store = makeStore(), controls = gameControls(store), frontendStates = [];
-  // 设置回调同时通知桌面持键恢复。保留真实辅助方法，让无持键的触屏会话走生产早退。
+  // 设置回调同时通知实体持键恢复。保留真实辅助方法，让无持键的触屏会话走生产早退。
   const page = subject('entry/src/main/ets/pages/McGamePage.ets',
-    ['updatePageInputActive', 'syncCursorLock', 'retireDesktopHeldKeys', 'rearmDesktopKeyRetirements'],
-    ['desktopKeyboardFocus_', 'desktopKeyRetirementOnRefocus_'], {ProductInputProfile:{selection:()=>selection}});
+    ['updatePageInputActive', 'syncCursorLock', 'retirePhysicalHeldKeys', 'rearmPhysicalKeyRetirements','restoreGameKeyboardFocus_'],
+    ['physicalKeyRetirementOnRefocus_'], {ProductInputProfile:{selection:()=>selection}});
   Object.assign(page, {pageVisible:true, surfaceFocused:true, gameWindowReady:true, inputOverlayPaused:false,
     pageInputActive:true, gameWindowId:9, frontendLease:{id:'actual-page-lease'}, gameDir:'/game', realGameVersion:'26.4',
     isInGame:false, surfaceContextGeneration:3, getUIContext:()=>({getFocusController:()=>({requestFocus(){}})}),

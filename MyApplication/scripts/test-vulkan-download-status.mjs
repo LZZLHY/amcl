@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 import compiler from './lib/ets-compiler.mjs';
+import { loadActionComponent } from './lib/unified-actions-fixture.mjs';
 
 const pure = makePureEtsLoader();
 const constants = pure('commons/src/main/ets/common/Constants.ets');
@@ -132,3 +133,42 @@ assert.equal(panel.vulkanHint.available, false);
 panel.gameVersion = '1.21.11'; panel.refreshVulkanStatus();
 assert.equal(panel.vulkanHint, null);
 console.log('Vulkan download report PASS: actual bridge/report/page refresh, existing resolver parity, future reference and old-version isolation');
+
+// 官方 Maven 中的加载器 beta 和指向预览游戏的 +snapshot/+pre 是两种独立信息。
+const neo = makePureEtsLoader({
+  commons: { ...versions, AppLogger: { info() {} } }, './ForgelikeInstaller': {},
+  './MavenUtils': { fetchMergedMavenVersions: async () => ['26.2.0.48-beta', '26.1.0.0-alpha.7+snapshot-3',
+    '26.1.0.0-alpha.15+pre-3', '21.11.42', '20.2.12-beta', '26.1.0.0-alpha.2+unknown-3'] },
+  '../download/SourceProber': {}, '@kit.CoreFileKit': {},
+})('feature_core/src/main/ets/modloader/NeoForgeService.ets');
+const service = new neo.NeoForgeService();
+for (const [game, expected] of [['26.2',['26.2.0.48-beta']], ['26.2-pre-1',[]], ['26.2-snapshot-8',[]],
+  ['26.1',[]], ['26.1-snapshot-3',['26.1.0.0-alpha.7+snapshot-3']], ['26.1-pre-3',['26.1.0.0-alpha.15+pre-3']],
+  ['1.21.11',['21.11.42']], ['1.20.2',['20.2.12-beta']]]) {
+  assert.deepEqual((await service.getLoaderVersions(game)).map(item => item.loaderVersion), expected, game);
+}
+assert(!(await service.getSupportedGameVersions()).includes('26.1'));
+
+// 第九项是第一个稳定版本。执行生产加载、选择和列表投影，覆盖重排及过期点击。
+const Choice = loadActionComponent('entry/src/main/ets/components/VersionConfigPanel.ets', 'VersionConfigPanel', {
+  methods: ['visibleLoaderVersions', 'chooseLoaderVersion', 'loadLoaderVersions'],
+  dependencies: { '@kit.PerformanceAnalysisKit': { hilog: { error() {} } } },
+});
+const choices = Array.from({length:10}, (_, i) => ({ gameVersion:'26.2', loader:'fabric', loaderVersion:'v'+(i+1), stable:i===8 }));
+const chooser = Object.assign(new Choice(), { gameVersion:'26.2', loaderVersionsEpoch_:0, getLoaderType:()=> 'fabric',
+  selectedLoaderVersion:'', updateAutoName() { this.preview = this.selectedLoaderVersion; },
+  modLoaderManager: { getLoaderVersions:async()=>choices.slice() } });
+chooser.loadLoaderVersions(); await new Promise(resolve=>setImmediate(resolve));
+assert.equal(chooser.selectedLoaderVersion, 'v9');
+assert.equal(chooser.visibleLoaderVersions().length,8);
+assert(chooser.visibleLoaderVersions().some(item=>item.loaderVersion==='v9'));
+chooser.loaderVersionsExpanded=true;
+assert.deepEqual(chooser.visibleLoaderVersions(),choices);
+chooser.chooseLoaderVersion(choices[9]); assert.equal(chooser.preview,'v10');
+chooser.loaderVersionsExpanded=false;
+assert(chooser.visibleLoaderVersions().some(item=>item.loaderVersion==='v10'));
+choices.reverse(); chooser.loadLoaderVersions(); await new Promise(resolve=>setImmediate(resolve));
+assert.equal(chooser.selectedLoaderVersion,'v10');
+chooser.chooseLoaderVersion({...choices[1],gameVersion:'26.3'});
+assert.equal(chooser.selectedLoaderVersion,'v10');
+console.log('PASS NeoForge exact targets and loader selection beyond the first eight');

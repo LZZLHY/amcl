@@ -26,6 +26,8 @@ export struct MobileglRendererSettings {
   @Prop @Watch('refreshAvailability') mcVersion: string = ''
   /** 紧凑模式只展示确认偏好与能力摘要；完整候选编辑由父页面打开独立设置界面。 */
   @Prop compact: boolean = false
+  /** 只对设置列表中的入口显示搜索定位反馈。 */
+  @Prop highlighted: boolean = false
   onOpen: () => void = () => {}
   /** 仅在用户明确确定并交给原偏好选择入口后通知父层关闭，不表示实际游戏启动成功。 */
   onConfirmed: () => void = () => {}
@@ -311,7 +313,7 @@ export struct MobileglRendererSettings {
     Column({ space: this.compact ? 0 : 20 }) {
       if (this.compact) {
         SettingsValueRow({ title: '图形后端', value: this.confirmedBackendName_(), description: this.backendSummary_(),
-          theme: this.theme, controlId: 'settings-item-graphics', onAction: (): void => { this.onOpen(); } })
+          theme: this.theme, highlighted: this.highlighted, controlId: 'settings-item-graphics', onAction: (): void => { this.onOpen(); } })
       } else {
         SettingsHint({ text: this.availabilityMessage, theme: this.theme })
         Column({ space: 0 }) {

@@ -1,10 +1,12 @@
 """实际 SDL2_PumpEvents 在游戏线程初始化、Mod 工作线程取样时必须交付手柄，不运行主泵。"""
 import argparse
+import configparser
 import ctypes as C
 import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +15,7 @@ import threading
 import time
 
 sys.dont_write_bytecode = True
+from lib.sdl_recipe import copy_bytes
 from lib.host_cpp import configure_host_cmake, find_host_cmake
 from lib.host_test_lifecycle import HostTestScope
 from lib.workspace_paths import external_output_path
@@ -27,10 +30,12 @@ def api(dll, name, result, *arguments):
     return fn
 
 
-def exercise(stage):
+def exercise(stage, revision=None):
     """同一进程内运行真实 SDL2 + 独立 SDL3，只有鸿蒙设备读回由夹具控制。"""
     # 固定已经加载的实际 shared library，不允许误取主机先前安装的 SDL。
     sdk = C.CDLL(str(stage/'SDL3.dll'))
+    if revision is not None:
+        assert api(sdk, 'SDL_GetRevision', C.c_char_p)() == revision.encode('ascii'), 'unexpected SDL3 DLL revision'
     compat = C.CDLL(str(stage/'SDL2.dll'))
     publish = api(sdk,'amclTestPublishController',None,C.c_int,C.c_float,C.c_int)
     init = api(compat,'SDL_Init',C.c_int,C.c_uint32)
@@ -52,10 +57,31 @@ def exercise(stage):
     def index():
         return next((i for i in range(count()) if name(i)==DEVICE),-1)
     publish(1,0,0)
-    assert init(0x6200)==0 and is_main() and index()>=0
-    original = opened(index())
+    get_error = api(compat, 'SDL_GetError', C.c_char_p)
+    assert init(0x6200)==0 and is_main(), f'owner init failed: {get_error()!r}'
+    initial_index = index()
+    assert initial_index >= 0, f'fixture controller not enumerated: {get_error()!r}'
+    original = opened(initial_index)
     assert original and axis(original,0)==0
     callbacks, errors = [], []
+    # 在稳定连接期间，设备选择菜单与 Mod 的输入线程可同时读取同一设备和实例号。
+    instance = api(compat, 'SDL_JoystickGetDeviceInstanceID', C.c_int32, C.c_int)
+    expected_id = instance(index())
+    barrier = threading.Barrier(2, timeout=3)
+    def read_device_menu():
+        try:
+            barrier.wait()
+            for _ in range(60):
+                idx = index()
+                assert idx >= 0 and instance(idx) == expected_id
+        except BaseException as exc:
+            errors.append(exc)
+    menu = threading.Thread(target=read_device_menu, daemon=True)
+    menu.start()
+    read_device_menu()
+    menu.join(4)
+    assert not menu.is_alive() and not errors and expected_id >= 0
+
     owner = threading.get_ident()
 
     @callback_type
@@ -74,8 +100,12 @@ def exercise(stage):
             assert axis(original,0)==0, 'neutral input lost'
             publish(0,0,0);pump()
             assert not attached(original) and index()<0, 'worker failed to see disconnection'
-            publish(1,0.5,1);pump()
+            # 0.21.9 在最后一只手柄离线后只调用 SDL_NumJoysticks，不再主动 Update/Pump。
+            publish(1,0.5,1)
             assert not attached(original) and index()>=0
+            new_id = instance(index())
+            assert new_id >= 0 and new_id != expected_id, 'invalid SDL2 instance after reconnect'
+            print(f'SDL2 device removed and enumerated again: {expected_id} -> {new_id}', flush=True)
             reconnected=opened(index())
             assert reconnected and axis(reconnected,0)>14500 and button(reconnected,0)==1
             close(reconnected)
@@ -126,16 +156,52 @@ def exercise(stage):
     resumed=threading.Thread(target=pump,daemon=True);resumed.start();resumed.join(2)
     assert not resumed.is_alive() and axis(reopened,0)<-17500
     close(reopened);quit_sdl()
-    assert was_init(0x200)==0
+    assert was_init(0)==0
+    # 完整退出后由原 owner 开新会话，随后再次关闭，验证清单与只读轮询可重新建立。
+    assert init(0x6200)==0 and is_main() and index()>=0
+    quit_sdl()
+    assert was_init(0)==0
     print('PASS SDL2 worker axes/buttons/neutral, disconnect/reconnect, owner-only callbacks/quit, concurrent shutdown and owner reinit',flush=True)
+
+
+def prepare_controller_source(repo, folder, recipe):
+    """从 Git 对象读取固定源码，和 OHOS SDK 共用控制器 series、头文件映射及其摘要。"""
+    lock = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=('#',))
+    lock.read(ROOT/'deps.lock', encoding='utf8')
+    controller = lock['sdl3-controller']
+    pin = controller['commit']
+    if not re.fullmatch(r'[0-9a-f]{40}', pin) or pin != lock['sdl3-native']['commit']:
+        raise ValueError('SDL3 controller and window must use the same exact upstream commit')
+    report = json.loads(subprocess.check_output([
+        'node', ROOT/'scripts/sdl3-patchset-digest.mjs', '--controller', '--json']))
+    if report['sha256'] != controller['patchset_sha256']:
+        raise ValueError('SDL3 controller recipe differs from deps.lock')
+
+    sdk = folder/'sdk-source'
+    archive = folder/'upstream.zip'
+    git = ['git', '-c', 'core.autocrlf=false']
+    subprocess.run([*git, '-C', repo, 'archive', '--format=zip', '--prefix=SDL/',
+                    '--output', archive, pin], check=True)
+    recipe.archive_tree(archive, sdk, 'SDL/')
+    patches = ROOT/'prebuilt/sdl3/upstream'
+    for name in report['names']:
+        # 在独占取源目录应用补丁，避免 git 误把外部测试输出的父仓识别为应用目标。
+        subprocess.run([*git, 'apply', patches/name], cwd=sdk, check=True,
+                       env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(folder)))
+    for item in report['headerCopies']:
+        target = sdk/item['destination']
+        if target.exists():
+            raise ValueError('SDL3 controller header would overwrite upstream: ' + str(target))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(copy_bytes(ROOT/item['file']))
+    print(f"SDL3 controller {pin} recipe {report['sha256']} "
+          f"({', '.join(report['names'])}, {len(report['headerCopies'])} headers)", flush=True)
+    return sdk, controller['version_string']
 
 
 def build_and_test(args):
     if os.name!='nt':
         raise ValueError('This real dual-DLL fixture requires Windows')
-    sdk = args.source.resolve(strict=True)
-    if not (sdk/'src/joystick/SDL_amclgamepad_c.h').is_file() or 'SDL_AMCL_ControllerHostProtocolV1' not in (sdk/'src/SDL.c').read_text(encoding='utf8'):
-        raise ValueError('Supply the applied controller SDL3 source used by build-sdl3-ohos.ps1 -Controller')
     src = args.compat_archive.resolve(strict=True)
     lock=json.loads((ROOT/'prebuilt/mod-natives/sdl2/sources.json').read_text(encoding='utf8'))
     if hashlib.sha256(src.read_bytes()).hexdigest()!=lock['sdl2-compat.zip'][1]:
@@ -145,6 +211,7 @@ def build_and_test(args):
     out=external_output_path(args.out);out.mkdir(parents=True,exist_ok=True)
     scope=HostTestScope('sdl2-worker-',parent=out);folder=scope.directory;passed=False
     try:
+        sdk, revision = prepare_controller_source(args.source_repo.resolve(strict=True), folder, recipe)
         compat=folder/'compat';recipe.archive_tree(src,compat,'sdl2-compat-release-2.32.74/')
         path=compat/'src/sdl2_compat.c'
         path.write_text(recipe.adapt_controller_threads(compat,path.read_text(encoding='utf8')),encoding='utf8')
@@ -155,9 +222,13 @@ set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+# 锁定上游的虚拟摇杆构建开关依赖 HIDAPI。运行阶段单独屏蔽宿主 HID 实物。
+set(SDL_HIDAPI ON CACHE BOOL "" FORCE)
+set(SDL_VIRTUAL_JOYSTICK ON CACHE BOOL "" FORCE)
 set(SDL_GPU OFF CACHE BOOL "" FORCE)
-set(SDL_AMCL_DESKTOP_HOST ON CACHE BOOL "" FORCE)
+set(SDL_REVISION "{revision}" CACHE STRING "" FORCE)
+set(SDL_GPU OFF CACHE BOOL "" FORCE)
+set(SDL_REVISION "{revision}" CACHE STRING "" FORCE)
 set(SDL2COMPAT_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL2COMPAT_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory("{sdk.as_posix()}" sdk)
@@ -171,8 +242,8 @@ add_subdirectory("{compat.as_posix()}" sdl2)
         stage=folder/'dll';stage.mkdir()
         shutil.copyfile(build/'sdk/Release/amcl_sdl_controller.dll',stage/'SDL3.dll')
         shutil.copyfile(build/'sdl2/Release/SDL2.dll',stage/'SDL2.dll')
-        env=dict(os.environ,PATH=str(stage)+os.pathsep+os.environ['PATH'],SDL_JOYSTICK_RAWINPUT='0',SDL_JOYSTICK_GAMEINPUT='0')
-        subprocess.run([sys.executable,'-B',__file__,'--stage',str(stage)],cwd=stage,env=env,timeout=30,check=True)
+        env=dict(os.environ,PATH=str(stage)+os.pathsep+os.environ['PATH'],SDL_JOYSTICK_RAWINPUT='0',SDL_JOYSTICK_GAMEINPUT='0',SDL_JOYSTICK_HIDAPI='0')
+        subprocess.run([sys.executable,'-B',__file__,'--stage',str(stage),'--revision',revision],cwd=stage,env=env,timeout=30,check=True)
         passed=True
     finally:
         scope.close(success=passed)
@@ -180,11 +251,13 @@ add_subdirectory("{compat.as_posix()}" sdl2)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source',type=Path,help='完整应用 controller patch 序列的 SDL3 源')
+    parser.add_argument('--source-repo', '--source', type=Path, dest='source_repo',
+                        default=ROOT/'prebuilt/sdl3/sdl3_src', help='包含锁定官方提交的 Git 仓（可为裸仓）')
     parser.add_argument('--compat-archive',type=Path,help='sources.json 锁定的 SDL2-compat archive')
     parser.add_argument('--out',type=Path,help='任务内外置测试目录')
     parser.add_argument('--stage',type=Path,help=argparse.SUPPRESS)
+    parser.add_argument('--revision', help=argparse.SUPPRESS)
     args=parser.parse_args()
-    if args.stage: exercise(args.stage.resolve(strict=True))
-    elif args.source and args.compat_archive and args.out:build_and_test(args)
-    else:parser.error('supply --source, --compat-archive and --out')
+    if args.stage: exercise(args.stage.resolve(strict=True), args.revision)
+    elif args.compat_archive and args.out:build_and_test(args)
+    else:parser.error('supply --compat-archive and --out; use --source-repo for an alternative Git source')

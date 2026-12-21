@@ -1,5 +1,91 @@
 # 发布记录、活动证据与分享
 
+### readLauncherAbout
+
+查询当前安装的应用版本、运行准入及公开的作者联系信息。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readLauncherAbout' --args '{}')
+```
+
+```json
+{"type":"object","properties":{},"required":[],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","versionName":"1.0.8-pre2","versionCode":1000911}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"versionName":{"type":"string"},"versionCode":{"type":"integer"},"email":{"type":"string"},"group":{"type":"string"},"repository":{"type":"string"},"gameRunAllowed":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["versionName","versionCode"]}}]}
+```
+
+### openStoreRunSettings
+
+在商店产品内进入真实的运行准入设置并显示当前值，由用户自行切换。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'openStoreRunSettings' --args '{}')
+```
+
+```json
+{"type":"object","properties":{},"required":[],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"needsUser","surface":"AboutPage","gameRunAllowed":false}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","unavailable","busy","unknown","failed"]},"reason":{"type":"string"},"surface":{"type":"string"},"gameRunAllowed":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["surface","gameRunAllowed"]}}]}
+```
+
+### readReleaseNotes
+
+读取当前渠道的更新日志，可按已有类别筛选，按版本分页。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readReleaseNotes' --args '{}')
+```
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readReleaseNotes' --args '{"arg1":"","arg2":0}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":["string"],"description":"变更类别，空表示全部","maxLength":16384},"arg2":{"anyOf":[{"type":"integer"},{"const":""}],"description":"版本列表从零开始的位置"}},"required":[],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
+```
+
+执行返回值
+
+返回 `offset` 时，该值等于原请求的 `arg2`（offset）。
+
+- `{"state":"initializing"}`
+当请求参数为 `{"offset":0}` 时：
+- `{"state":"ready","source":"随包数据","total":0,"offset":0,"releases":[]}`
+- `{"state":"failed","reason":"invalidCategory"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["initializing","ready","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"source":{"type":"string"},"total":{"type":"integer"},"offset":{"type":"integer"},"releases":{"type":"array","items":{"type":"object","properties":{"version":{"type":"string"},"preview":{"type":"boolean"},"entries":{"type":"array","items":{"type":"string"}}},"required":["version","preview","entries"]}}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["source","total","offset","releases"]}}]}
+```
+
 ### openLatestRelease
 
 用产品的发布链接打开浏览器；更新记录为空时进入应用发行列表，遵守当前渠道的外链限制。
@@ -256,95 +342,4 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ```json
 {"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","failed","unknown"]},"reason":{"type":"string"},"operationRef":{"type":"string","minLength":1},"activityId":{"type":"integer"},"operation":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["operationRef","activityId","operation"]}},{"if":{"required":["state","reason"],"properties":{"state":{"const":"needsUser"},"reason":{"const":"evidenceChoice"}}},"then":{"required":["operationRef","operation","activityId"],"properties":{}}},{"if":{"required":["state","reason"],"properties":{"state":{"const":"busy"},"reason":{"const":"existingChoice"}}},"then":{"required":["operationRef","operation","activityId"],"properties":{}}}]}
-```
-
-### exportActivityEvidence
-
-通过系统保存面板导出指定活动的脱敏 ZIP，区分已保存、取消和错误。 用 getActivityChoiceOutcome 回读本次结果。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'exportActivityEvidence' --args '{"arg1":42}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"integer","description":"原产品账本中的活动号"}},"required":["arg1"],"additionalProperties":false}
-```
-
-执行返回值
-
-返回 `activityId` 时，该值等于原请求的 `arg1`（activityId）。
-
-当请求参数为 `{"activityId":42}` 时：
-- `{"state":"needsUser","operationRef":"1aab259c-0932-4109-8776-70b808c03009","activityId":42,"operation":"exportActivityEvidence","reason":"evidenceChoice"}`
-- `{"state":"busy","reason":"pendingChoices"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-当请求参数为 `{"activityId":42}` 时：
-- `{"operationRef":"1aab259c-0932-4109-8776-70b808c03009","activityId":42,"operation":"exportActivityEvidence","state":"needsUser","reason":"evidenceChoice"}`
-当请求参数为 `{"activityId":42}` 时：
-- `{"operationRef":"1aab259c-0932-4109-8776-70b808c03009","operation":"exportActivityEvidence","activityId":42,"state":"busy","reason":"existingChoice"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","failed","unknown"]},"reason":{"type":"string"},"operationRef":{"type":"string","minLength":1},"activityId":{"type":"integer"},"operation":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["operationRef","activityId","operation"]}},{"if":{"required":["state","reason"],"properties":{"state":{"const":"needsUser"},"reason":{"const":"evidenceChoice"}}},"then":{"required":["operationRef","operation","activityId"],"properties":{}}},{"if":{"required":["state","reason"],"properties":{"state":{"const":"busy"},"reason":{"const":"existingChoice"}}},"then":{"required":["operationRef","operation","activityId"],"properties":{}}}]}
-```
-
-### reviewActivityShare
-
-在设备上预览要发送的文件和目标，取得玩家的实际决定；用 readActivity 查询接收结果。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'reviewActivityShare' --args '{"arg1":42,"arg2":"logshare"}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"integer","description":"原产品账本中的活动号"},"arg2":{"type":"string","description":"公开分享或允许渠道的作者反馈","maxLength":16384,"enum":["logshare","author"]}},"required":["arg1","arg2"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
-```
-
-执行返回值
-
-返回 `activityId` 时，该值等于原请求的 `arg1`（activityId）。
-
-当请求参数为 `{"activityId":42,"destination":"logshare"}` 时：
-- `{"state":"needsUser","surface":"sharePreview","activityId":42,"operationRef":"share-1"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-当请求参数为 `{"activityId":42,"destination":"logshare"}` 时：
-- `{"surface":"sharePreview","activityId":42,"operationRef":"share-1","state":"needsUser"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","unavailable","busy","unknown","failed"]},"reason":{"type":"string"},"surface":{"type":"string"},"activityId":{"type":"integer"},"operationRef":{"type":"string","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["surface","activityId","operationRef"]}},{"if":{"required":["state","surface"],"properties":{"state":{"const":"needsUser"},"surface":{"const":"sharePreview"}}},"then":{"required":["activityId","operationRef"],"properties":{}}}]}
-```
-
-### readHistoricalAnalysis
-
-检查本地是否保留旧分析报告，存在时打开真实报告阅读页。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readHistoricalAnalysis' --args '{"arg1":1}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"integer","description":"原产品账本中的活动号"}},"required":["arg1"],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","available":false}`
-- `{"state":"needsUser","available":true,"surface":"historicalReport","identifiedSource":true,"completedAt":1795456400000}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"available":{"type":"boolean"},"completedAt":{"type":"integer"},"surface":{"type":"string"},"identifiedSource":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["available"]}},{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["available","surface","identifiedSource","completedAt"]}}]}
 ```

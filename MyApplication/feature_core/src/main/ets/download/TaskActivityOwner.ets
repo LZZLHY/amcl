@@ -173,16 +173,23 @@ export class TaskActivityOwner {
     this.attempts_.set(view.startedAtMs, activity);
   }
 
-  /** 只在真实action收口或排队取消清理完成后调用；暂停保持RUNNING及原scope。 */
+  /** 暂停可沿用仍在执行的活动。已冻结结局而等待补写的记录不能重新启动。 */
+  hasOpenTask(activityId: number): boolean {
+    return this.attempts_.has(activityId);
+  }
+
+  /** 执行或取消清理收敛后按实际结果封账，暂停保持 RUNNING 及原 scope。 */
   async finishTask(view: UnifiedTaskView): Promise<void> {
     if (!this.owns(view) || !isTerminalState(view.state)) return;
     const activity = this.attempts_.get(view.startedAtMs);
     if (activity === undefined) return;
     const state = view.state === UnifiedTaskState.DONE ? LedgerState.SUCCESS
       : view.state === UnifiedTaskState.ABORTED ? LedgerState.ABORTED : LedgerState.FAILED;
+    // 进入异步落盘前移交唯一结束权。迟到的 finally 不得重复封账，也不能按可变视图删除新尝试。
+    this.attempts_.delete(activity.id);
+    // 安装合并时当前网络分支已全部退出。历史只记确实校验完成的工件，避免丢失累计值或把传输估算写成成功。
     await this.finishSafely(activity, state, view.errorMessage || view.currentLabel || view.subtitle,
-      view.bytesDone, view.filesDone);
-    this.attempts_.delete(view.startedAtMs);
+      view.phaseWeighted ? view.verifiedBytes : view.bytesDone, view.phaseWeighted ? view.verifiedFiles : view.filesDone);
   }
 
   /** 非队列的持续业务同样在第一个producer前显式建立scope，返回本次固定id。 */

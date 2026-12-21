@@ -78,6 +78,8 @@ class EntryTextSource {
   intent: EntryTextInputIntent | undefined = undefined
   retired: boolean = false
   activation: number = 0
+  /** 显式 SDL 文本框请求在打开时固定所属需求，等待 attach 和重试期间也沿用它。 */
+  fieldDemand: string | undefined = undefined
   requestOrder: number = 0
   retryAttempt: number = 0
   retryExhausted: boolean = false
@@ -148,8 +150,9 @@ export class EntryTextInputRuntime {
   private nextRequest: number = 1
   private controller: inputMethod.InputMethodController | undefined = undefined
   private operation: EntryImeOperation | undefined = undefined
-  /** 非SDL桌面和移动端沿用原请求。桌面SDL由宿主额外合取当前文本需求。 */
+  /** SDL 通过当前呈现窗口声明物理文本需求。其余后端沿用原有兼容请求。 */
   private physicalDemandIdentity: string = 'legacy'
+  private readFieldDemand: (() => string) | undefined = undefined
   private readPhysicalDemand: (() => string) | undefined = undefined
   private started: boolean = false
   private stopped: boolean = false
@@ -196,6 +199,7 @@ export class EntryTextInputRuntime {
   request(binding: EntryTextInputBinding, wanted: boolean): void {
     const source = this.source(binding)
     if (source === undefined || source.wanted === wanted) return
+    source.fieldDemand = wanted && binding.role === 'field' ? this.readFieldDemand?.() : undefined
     source.wanted = wanted; source.activation++
     source.intent = wanted ? new EntryTextInputIntent(binding, source.activation) : undefined
     source.documentRequest = undefined
@@ -207,7 +211,23 @@ export class EntryTextInputRuntime {
     this.reconcile()
   }
 
-  /** 仅桌面SDL接线。系统回调在心跳之前到达时也必须核实SDL最新需求。 */
+  /** SDL 游戏切换 EditBox 后，旧输入条须收起；再次打开才为新框取得输入会话。 */
+  bindFieldDemandReader(reader: () => string): void {
+    if (this.readFieldDemand !== undefined) return
+    this.readFieldDemand = reader
+    this.sources.forEach((source: EntryTextSource): void => {
+      // 计划绑定前已打开的输入条无法追认最初的游戏文本框。
+      if (source.wanted && source.binding.role === 'field') source.fieldDemand = ''
+    })
+    this.reconcile()
+  }
+
+  private fieldDemandCurrent(source: EntryTextSource): boolean {
+    const demand = source.fieldDemand
+    return demand === undefined || (demand.length > 0 && demand === this.readFieldDemand?.())
+  }
+
+  /** 各形态的 SDL 共用同一读口，系统回调在心跳之前到达也需核实最新需求。 */
   bindPhysicalDemandReader(reader: () => string): void {
     if (this.readPhysicalDemand === undefined) this.readPhysicalDemand = reader
   }
@@ -379,6 +399,9 @@ export class EntryTextInputRuntime {
     this.reconciling = true
     do {
       this.reconcileAgain = false
+      this.sources.forEach((source: EntryTextSource): void => {
+        if (source.wanted && !this.fieldDemandCurrent(source)) this.closeSoft(source.intent, true)
+      })
       const candidate = this.stopped ? undefined : this.candidate(), operation = this.operation
       if (operation !== undefined) {
         if (operation.source !== candidate || operation.activation !== operation.source.activation || operation.source.retired) {
@@ -399,7 +422,7 @@ export class EntryTextInputRuntime {
     const physicalDemand: string = source.binding.role === 'physical' && this.readPhysicalDemand !== undefined
       ? this.physicalDemandIdentity : ''
     const begin = getEntryTextInputSession().tryBegin(source.binding.role === 'physical' ? 'desktop-physical-ime' :
-      'mobile-ime-' + source.binding.role, physicalDemand)
+      'mobile-ime-' + source.binding.role, source.fieldDemand ?? physicalDemand)
     this.noteImePhase('lease', source.binding, requestedActivation, begin.status.toString())
     if (begin.lease === undefined) {
       if (begin.status === TextInputBeginStatus.HostRejected) this.retry(source)
@@ -486,7 +509,7 @@ export class EntryTextInputRuntime {
   private currentRequest(operation: EntryImeOperation): boolean {
     return !this.stopped && !operation.source.retired && operation.source.wanted &&
       this.source(operation.source.binding) === operation.source && operation.activation === operation.source.activation &&
-      this.candidate() === operation.source &&
+      this.candidate() === operation.source && this.fieldDemandCurrent(operation.source) &&
       (operation.source.binding.role !== 'physical' || this.readPhysicalDemand === undefined ||
         this.readPhysicalDemand() === operation.lease.demandIdentity)
   }
@@ -615,9 +638,18 @@ export class EntryTextInputRuntime {
         if (!this.keyTap(source, operation.lease, OHOS_ENTER, GLFW_KEY_ENTER)) return
         source.echo = ''; this.publish(source); continue
       }
-      if (!commitEntryTextInput(operation.lease, piece.text)) return
-      if (!this.accepts(operation)) return
-      this.syncEcho(operation); source.echo = this.recent(source.echo + piece.text); this.finishPreview(operation); this.publish(source)
+      // 平台可把长粘贴一次交付。沿用每条 Native 消息的标量预算，绝不拆开 UTF-16 代理对。
+      // 每个分段分别确认 lease，旧会话失焦后不能把剩余文本交给新输入框。
+      let offset = 0
+      while (offset < piece.text.length) {
+        let end = Math.min(offset + TEXT_INPUT_MAX_SCALARS, piece.text.length)
+        if (end < piece.text.length && piece.text.charCodeAt(end - 1) >= 0xD800 &&
+          piece.text.charCodeAt(end - 1) <= 0xDBFF) end--
+        const part = piece.text.substring(offset, end)
+        if (!this.accepts(operation) || !commitEntryTextInput(operation.lease, part) || !this.accepts(operation)) return
+        this.syncEcho(operation); source.echo = this.recent(source.echo + part); this.finishPreview(operation); this.publish(source)
+        offset = end
+      }
     }
   }
   /**

@@ -24,7 +24,7 @@ import { DiagnosticPolicy } from './DiagnosticPolicy';
  *     - 2026-07-03 新增：内存未命中时先读盘解码（省一次网络往返，跨 APP 重启持久）
  *     - 冷取网络成功后把原始字节落盘（原子写：.tmp → rename），供下次复用
  *     - 目录容量上限 MAX_DISK_FILES，首次访问时按 mtime 淘汰最旧的一批（LRU 近似）
- *   任何阶段失败返回 null（调用方自己降级 / fallback）。
+ *   可变地址按原始获取时间到期重取；更新失败保留旧内容，无法解码时由调用方降级。
  *
  * 所有模组图标（列表 / 下载 / 已装 / 详情）、皮肤 PNG 都走本函数 → 一处加磁盘缓存全局受益。
  *
@@ -43,6 +43,14 @@ import { RemoteImageCacheEntry, RemoteImageMemoryCache, RemoteImageTaskQueue,
 export { RemoteImageLoadToken, RemoteImageRetirementGuard } from './RemoteImagePolicy';
 
 const TAG = 'RemoteImageCache';
+
+// 官方纹理路径包含内容摘要，可永久按地址复用。其它地址每天重新取图，离线只短暂推迟下一次尝试。
+const IMAGE_TTL_MS: number = 24 * 60 * 60 * 1000;
+const IMAGE_RETRY_MS: number = 5 * 60 * 1000;
+function imageExpiry_(url: string, obtained: number): number {
+  if (/^https?:\/\/textures\.minecraft\.net\/texture\/[a-f0-9]{32,64}$/i.test(url)) return Number.MAX_SAFE_INTEGER;
+  return obtained > 0 && obtained <= Date.now() ? obtained + IMAGE_TTL_MS : 0;
+}
 
 /** 磁盘缓存文件数上限；超出则在初始化时按 mtime 淘汰到 ~80%。图标多为几 KB，600 张约几 MB。 */
 const MAX_DISK_FILES = 600;
@@ -67,6 +75,7 @@ const thumbnailInflight_: Map<string, ThumbnailLoad> = new Map<string, Thumbnail
 interface DecodedRemoteImage {
   pixelMap: image.PixelMap;
   bytes: number;
+  expiresAt: number;
 }
 
 /** 一次共享图标工作：每个调用者各有取消标记和一个预留租约。 */
@@ -228,7 +237,7 @@ async function decodeSource_(src: image.ImageSource, maxEdgePx: number): Promise
       pm = null;
       return null;
     }
-    return { pixelMap: pm, bytes };
+    return { pixelMap: pm, bytes, expiresAt: 0 };
   } catch (e) {
     if (pm !== null) releasePixelMap_(pm);
     return null;
@@ -238,15 +247,17 @@ async function decodeSource_(src: image.ImageSource, maxEdgePx: number): Promise
 }
 
 /** 磁盘也先校验压缩大小，再交给统一的尺寸限制和失败释放流程。 */
-async function decodeFromDisk_(url: string, maxEdgePx: number, maxBytes: number): Promise<DecodedRemoteImage | null> {
+async function decodeFromDisk_(url: string, maxEdgePx: number, maxBytes: number, stale: boolean): Promise<DecodedRemoteImage | null> {
   let dir = ensureDiskDir_();
   if (dir.length === 0) return null;
   let path = diskPathFor_(dir, url);
   try {
     if (!fileIo.accessSync(path)) return null;
-    const fileSize: number = fileIo.statSync(path).size;
-    if (fileSize <= 0 || fileSize > maxBytes) return null;
+    const stat = fileIo.statSync(path);
+    const expiresAt: number = imageExpiry_(url, stat.mtime * 1000);
+    if (stat.size <= 0 || stat.size > maxBytes || (!stale && expiresAt <= Date.now())) return null;
     const decoded: DecodedRemoteImage | null = await decodeSource_(image.createImageSource(path), maxEdgePx);
+    if (decoded !== null) decoded.expiresAt = expiresAt > Date.now() ? expiresAt : Date.now() + IMAGE_RETRY_MS;
     if (DiagnosticPolicy.isDeveloperBuild()) hilog.debug(0x0000, TAG, 'disk HIT %{public}s', url);
     return decoded;
   } catch (e) {
@@ -264,7 +275,7 @@ function writeToDisk_(url: string, buf: ArrayBuffer): void {
   let f: fileIo.File | null = null;
   try {
     f = fileIo.openSync(tmp, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-    fileIo.writeSync(f.fd, buf);
+    if (fileIo.writeSync(f.fd, buf) !== buf.byteLength) throw new Error('图片缓存写入不完整');
     fileIo.closeSync(f);
     f = null;
     fileIo.renameSync(tmp, path);
@@ -294,7 +305,7 @@ async function loadRemoteImage_(url: string, maxEdgePx: number,
   need: () => boolean): Promise<DecodedRemoteImage | null> {
   if (!need()) return null;
   const maxBytes: number = maxEdgePx === 0 ? MAX_ORIGINAL_BYTES : MAX_ICON_BYTES;
-  const fromDisk: DecodedRemoteImage | null = await decodeFromDisk_(url, maxEdgePx, maxBytes);
+  const fromDisk: DecodedRemoteImage | null = await decodeFromDisk_(url, maxEdgePx, maxBytes, false);
   if (fromDisk !== null) return fromDisk;
   if (!need()) return null;
   let request: http.HttpRequest | null = null;
@@ -302,24 +313,32 @@ async function loadRemoteImage_(url: string, maxEdgePx: number,
     request = http.createHttp();
     const response: http.HttpResponse = await request.request(url, {
       method: http.RequestMethod.GET,
+      usingCache: false,
       expectDataType: http.HttpDataType.ARRAY_BUFFER,
       maxLimit: maxBytes,
       connectTimeout: 12000,
       readTimeout: 12000,
       header: { 'User-Agent': 'AMCL/1.0.0 (https://github.com/axecraft/amcl)' } as Record<string, string>,
     });
-    if (!need() || response.responseCode !== 200 || !(response.result instanceof ArrayBuffer)) return null;
-    const bytes: ArrayBuffer = response.result as ArrayBuffer;
-    if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) return null;
-    const decoded: DecodedRemoteImage | null = await decodeSource_(image.createImageSource(bytes), maxEdgePx);
-    if (decoded !== null) writeToDisk_(url, bytes);
-    return decoded;
+    if (!need()) return null;
+    if (response.responseCode === 200 && response.result instanceof ArrayBuffer) {
+      const bytes: ArrayBuffer = response.result as ArrayBuffer;
+      if (bytes.byteLength > 0 && bytes.byteLength <= maxBytes) {
+        const decoded: DecodedRemoteImage | null = await decodeSource_(image.createImageSource(bytes), maxEdgePx);
+        if (decoded !== null) {
+          decoded.expiresAt = imageExpiry_(url, Date.now());
+          writeToDisk_(url, bytes);
+          return decoded;
+        }
+      }
+    }
   } catch (e) {
     if (DiagnosticPolicy.isDeveloperBuild()) hilog.debug(0x0000, TAG, 'fetch+decode failed %{public}s: %{public}s', url, errMsg_(e));
-    return null;
   } finally {
     try { request?.destroy(); } catch (e) { /* 不让 HTTP 清理异常影响其他加载。 */ }
   }
+  // 离线、错误页、过大图片或解码失败不能破坏原有可用缓存，也不更新磁盘获取时间。
+  return need() ? decodeFromDisk_(url, maxEdgePx, maxBytes, true) : null;
 }
 
 /**
@@ -337,8 +356,14 @@ export async function getRemotePixelMap(url: string): Promise<image.PixelMap | n
     try {
       const decoded: DecodedRemoteImage | null = await imageQueue_.run((): Promise<DecodedRemoteImage | null> =>
         loadRemoteImage_(url, 0, (): boolean => true));
-      if (decoded === null) return null;
-      originalCache_.put(url, decoded.pixelMap, decoded.bytes);
+      if (decoded === null) {
+        const fallback = originalCache_.get(url, false, true);
+        if (fallback === null) return null;
+        fallback.expiresAt = Date.now() + IMAGE_RETRY_MS;
+        return fallback.value;
+      }
+      const entry = originalCache_.put(url, decoded.pixelMap, decoded.bytes);
+      if (entry !== null) entry.expiresAt = decoded.expiresAt;
       return decoded.pixelMap;
     } finally { originalInflight_.delete(url); }
   })();
@@ -368,11 +393,19 @@ export async function acquireRemotePixelMap(url: string, maxEdgePx: number,
       try {
         const decoded: DecodedRemoteImage | null = await imageQueue_.run((): Promise<DecodedRemoteImage | null> =>
           loadRemoteImage_(url, edge, (): boolean => shared.isNeeded()));
-        if (decoded === null) return null;
+        if (decoded === null) {
+          const fallback = thumbnailCache_.get(key, false, true);
+          if (fallback !== null) {
+            fallback.expiresAt = Date.now() + IMAGE_RETRY_MS;
+            fallback.pins += shared.tokens.length;
+          }
+          return fallback;
+        }
         if (!shared.isNeeded()) { releasePixelMap_(decoded.pixelMap); return null; }
         const entry: RemoteImageCacheEntry<image.PixelMap> | null =
           thumbnailCache_.put(key, decoded.pixelMap, decoded.bytes, shared.tokens.length);
         if (entry === null) releasePixelMap_(decoded.pixelMap);
+        else entry.expiresAt = decoded.expiresAt;
         return entry;
       } finally { thumbnailInflight_.delete(key); }
     })();

@@ -12,7 +12,8 @@ const jdkWant = makePureEtsLoader({
 })('entry/src/main/ets/devtools/JdkQualificationWant.ets');
 
 const index = fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
-const start = index.indexOf('  private desktopPreparing: boolean = false');
+// 只提取字段声明和其后的生产方法，组件状态装饰器由平台负责。
+const start = index.indexOf('private desktopPreparing: boolean = false');
 const end = index.indexOf('\n  /**\n   * 统一跳转', start);
 // 源文件可能使用 CRLF，边界按原始位置定位而非重写生产代码。
 const endCrLf = index.indexOf('\r\n  /**\r\n   * 统一跳转', start);
@@ -24,7 +25,10 @@ const indexAst = compiler.createSourceFile('Index.ets', index, compiler.ScriptTa
 const indexComponent = indexAst.statements.find(node => node.members?.some(member => member.name?.getText(indexAst) === 'getPrefManager_'));
 const prefGetter = indexComponent?.members.find(member => member.name?.getText(indexAst) === 'getPrefManager_');
 assert.ok(prefGetter?.body, '必须提取生产偏好 getter，不能用夹具方法替代惰性访问');
-const compiled = compiler.transpileModule('class Probe {\n' + prefGetter.getText(indexAst) + '\n' + index.slice(start, finish)
+const observeDispatch = indexComponent.members.find(member => member.name?.getText(indexAst) === 'observeGameDispatch_');
+// 使用真实重试围栏，夹具只提供原启动快照的可控摘要。
+const retryGuard = indexComponent.members.find(member => member.name?.getText(indexAst) === 'assertGraphicsRetry_');
+const compiled = compiler.transpileModule('class Probe {\n' + prefGetter.getText(indexAst) + '\n' + observeDispatch.getText(indexAst) + '\n' + retryGuard.getText(indexAst) + '\n' + index.slice(start, finish)
   + '\n}\nmodule.exports=Probe;', { compilerOptions: { target: compiler.ScriptTarget.ES2020 } }).outputText;
 
 for (const combination of [{ state: 0, desktop: false }, { state: 1, desktop: false },
@@ -61,11 +65,14 @@ for (const combination of [{ state: 0, desktop: false }, { state: 1, desktop: fa
   subject.prefManager_ = {};
   // 本回归观察可操作首页的启动/返回，开屏前输入门禁由启动专项验证。
   subject.startupFinished_ = true;
+  // 测试没有实际图形窗口，保留派发前的壁纸释放边界。
+  subject.shoreInput_ = { stopForGame() { subject.wallpaperRetired = true; } };
   subject.pendingRunAdmission_ = '';
-  subject.graphicsPreferenceStamp_ = () => 'fixture-preference-stamp';
+  subject.graphicsLaunchStamp_ = () => 'fixture-preference-stamp';
   subject.mcRoot = () => '/mc'; subject.mcVersion = '1.16.5'; subject.preLaunchGameDir = '/mc/game';
   subject.preLaunchJdkVersion = '8'; subject.preLaunchXmx = 1024;
   await subject.performLaunch();
+  assert.equal(Boolean(subject.wallpaperRetired), combination.state === 0);
   assert.equal(intents.length, combination.state === 0 ? 1 : 0);
   if (intents.length) {
     assert.equal(intents[0].activity, starts[0].parameters.activityId);
@@ -81,7 +88,7 @@ for (const combination of [{ state: 0, desktop: false }, { state: 1, desktop: fa
   if (combination.ticketFailure) {
     assert.equal(subject.pendingGraphicsRecoveryId_, '', '可选恢复不可用仍须正常派发首次启动');
     const startCount = starts.length;
-    await assert.rejects(() => subject.performLaunch({ rootActivityId: 100, attempt: 1, profile: 'mobileglues' }),
+    await assert.rejects(() => subject.performLaunch({ rootActivityId: 100, attempt: 1, profile: 'mobileglues', launchStamp:'fixture-preference-stamp' }),
       /injected ticket write/, '重试票据丢失必须拒绝，不能重选原自动后端');
     assert.equal(starts.length, startCount);
   }
@@ -156,11 +163,13 @@ const entryCompiled = compiler.transpileModule('class Probe {\n' + entry.slice(e
 // 正式商店与侧载均经过原游戏退出身份守卫；只有侧载产品消费更新恢复参数。
 // 参数边界替身只记录真实调用，恢复结局仍由被抽取的生产onNewWant判定。
 for (const storeChannel of [false, true]) for (const value of [55, 0, -1, '55', 1.5, undefined]) {
-  const module = { exports: {} }; let recoveries = 0, updateRecoveries = 0;
+  const module = { exports: {} }; let recoveries = 0, updateRecoveries = 0, internalReturns = 0;
   const context = { filesDir: '/sandbox' };
   const want = { parameters: { gameExitActivityId: value,
     amclSideloadUpdateTransaction: 'fixture-transaction', amclSideloadUpdateNonce: 'fixture-nonce' } };
   const values = {
+    // 回流标志只抑制本机使用计数，不能替代游戏活动号和更新身份校验。
+    MessageLifecycle:{internalReturn(){internalReturns++;}},
     ProductQa: { activate: () => false }, runJdkQualificationWant: jdkWant.runJdkQualificationWant,
     AppLogger: { info() {} }, TAG: 'test', LOG_DOMAIN_LAUNCH: 1,
     AppStorage: { setOrCreate() {} }, ProductBuildProfile: { storeChannel },
@@ -177,6 +186,7 @@ for (const storeChannel of [false, true]) for (const value of [55, 0, -1, '55', 
   subject.extractImportUri = () => '';
   subject.recoverExitedGameSessions_ = () => { recoveries++; };
   subject.onNewWant(want, {});
+  assert.equal(internalReturns,1,'所有夹具都带有本机更新回流参数');
   assert.equal(recoveries, value === 55 ? 1 : 0);
   assert.equal(updateRecoveries, storeChannel ? 0 : 1, '产品守卫必须实际隔离更新恢复');
 }

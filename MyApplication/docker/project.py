@@ -140,15 +140,17 @@ def install_archive_inputs(path):
         raise ValueError('install archive majors must be unique')
     return sorted(result, key=lambda record:int(record['major']))
 
-def check_service(service):
-    """仅接管本 checkout 的已停止受控服务；发现其他归属或活动容器不强制替换。"""
+def check_service(service, one_off=False):
+    """固定服务只复用本 checkout 的停止容器；一次性作业也必须核实没有活动使用者。"""
     ids = docker('ps','-aq','--filter','label=com.docker.compose.project='+PROJECT,
                  '--filter','label=com.docker.compose.service='+service).splitlines()
     if len(ids)>1: raise RuntimeError('Multiple containers for fixed service '+service)
     for identity in ids:
         item = json.loads(docker('inspect',identity))[0]
         labels = item['Config'].get('Labels') or {}
-        if labels.get('amcl.checkout')!=str(ROOT) or labels.get('amcl.managed')!='1':
+        # 一次性作业不替换停止的受控容器，运行中的作业仍受同一服务互斥约束。
+        checkout = labels.get('amcl.checkout')
+        if not checkout or (not one_off and checkout!=str(ROOT)) or labels.get('amcl.managed')!='1':
             raise RuntimeError('Refusing foreign/unmanaged Compose service '+service)
         if item['State']['Running']: raise RuntimeError('Compose service is running: '+service)
 
@@ -192,7 +194,21 @@ def input_identity(component, image, sysroot):
                     raise ValueError('FreeType completion license identity mismatch')
                 files.add(ROOT/name)
     else:
-        files.update(p for p in (ROOT/'prebuilt'/component/'patches').rglob('*') if p.is_file())
+        if component == 'curl':
+            files.update(ROOT/'docker'/name for name in ('project-build-entry.sh','builder-entry.sh','resume-builder-entry.sh'))
+        if component == 'sdl3':
+            # SDL 官方配方和宿主头必须来自同一冻结的项目输入。
+            recipe_dir = ROOT/'prebuilt/sdl3/upstream'
+            series = recipe_dir/'series'
+            header_map = recipe_dir/'source-headers.json'
+            files.update((series, header_map, ROOT/'scripts/lib/sdl_recipe.py', ROOT/'docker/project-build-entry.sh', ROOT/'docker/builder-entry.sh', ROOT/'docker/resume-builder-entry.sh'))
+            files.update(recipe_dir/name.strip() for name in series.read_text().splitlines()
+                         if name.strip() and not name.lstrip().startswith('#'))
+            maps = read_json(header_map)
+            for role in ('common', 'window'):
+                files.update(ROOT/path for path in maps[role].values())
+        else:
+            files.update(p for p in (ROOT/'prebuilt'/component/'patches').rglob('*') if p.is_file())
         if component == 'fontconfig':
             # 字体 provider 也冻结完整目标 SDK 与入口；不能用旧三个哨兵或宿主头
             # 代替真实 ABI 输入。消费者 FT 原件保持不变，由候选验收逐一核对导出。
@@ -204,6 +220,11 @@ def input_identity(component, image, sysroot):
         if component == 'lwjgl':
             # VMA正式兼容/诊断补丁是编译输入；变化后不能静默认领旧组件工作卷。
             files.add(ROOT/'prebuilt/lwjgl3/local-worktree.patch')
+            # 编译只消费冻结的头、适配、配方和与 gitlink 相符的上游对象。
+            files.update(ROOT/'docker'/name for name in ('builder-entry.sh','resume-builder-entry.sh','project-build-entry.sh','build_freetype_ohos.sh'))
+            files.update(ROOT/'entry/src/main/cpp/platform'/name for name in ('game_dialog.cpp','game_dialog.h'))
+            for directory in ('prebuilt/lwjgl3/compat/stb-v1','prebuilt/lwjgl3/ohos-tinyfd','prebuilt/mod-natives/imgui-java/jni/jni-headers'):
+                files.update(p for p in (ROOT/directory).rglob('*') if p.is_file())
         if component=='gl4es':
             # 源码规格和身份/产物验证器也是复用输入；不能认领上一补丁集的缓存。
             files.update((ROOT/'prebuilt/gl4es/build-inputs.json', ROOT/'docker/verify_gl4es_source.py',
@@ -218,7 +239,7 @@ def input_identity(component, image, sysroot):
     facts = {'component':component,'imageId':image,'sysroot':str(sysroot),
              'sdk':{p:digest(sysroot/p) for p in SENTINELS},
              'files':{p.relative_to(ROOT).as_posix():digest(p) for p in sorted(files)}}
-    if component.startswith('jdk') or component == 'fontconfig':
+    if component.startswith('jdk') or component in ('fontconfig','lwjgl'):
         # 完整目标 sysroot、应用 C++ 头/库及 compiler-rt 在执行前冻结为只读输入。
         sys.path.insert(0, str(ROOT/'docker/scripts'))
         from jdk_native_inputs import native_inputs
@@ -262,10 +283,14 @@ def include_legacy(model, state):
         model['services'].update(legacy_services(state['legacyConfig']))
     return model
 
-def stream_compose(override, service, log):
+def stream_compose(override, service, log, one_off=False, component=None):
     """前台附着真实构建，stdout/stderr 同时落盘；返回服务退出码，保留失败证据。"""
     args = compose_args(override)+['up','--no-build','--pull','never','--no-deps',
             '--abort-on-container-exit','--exit-code-from',service,service]
+    if one_off:
+        # 固定一次性作业名，即使来自不同 checkout 并发启动也不能抢占正在使用的名称。
+        args=compose_args(override)+['run','--rm','--no-deps','--pull','never','-T',
+                                     '--name','amcl-'+component+'-cross',service]
     with Path(log).open('x',encoding='utf-8') as output:
         with subprocess.Popen(['docker',*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                               text=True,encoding='utf-8',errors='replace',bufsize=1) as process:
@@ -324,6 +349,13 @@ def daudio_test_inputs(args):
 
 def run(args):
     """解析请求后先完成只读预检；计划模式无目录/卷/容器副作用。"""
+    one_off = getattr(args, 'one_off', False)
+    if one_off and (args.action != 'build' or args.component not in ('sdl3', 'curl', 'lwjgl')):
+        raise ValueError('--one-off requires an SDL3, curl or LWJGL cross-build')
+    if getattr(args, 'lwjgl_archives', None) and (args.action != 'build' or args.component != 'lwjgl' or not Path(args.lwjgl_archives).is_dir()):
+        raise ValueError('--lwjgl-archives requires a LWJGL build and a source archive directory')
+    if getattr(args, 'curl_archives', None) and (args.action != 'build' or args.component != 'curl' or not Path(args.curl_archives).is_dir()):
+        raise ValueError('--curl-archives requires a curl build and a source archive directory')
     # Compose的控制状态和卷登记必须跨任务复用，不能跟随本轮AMCL_BUILD_DIR迁移。
     directory = external_output_path(args.state_dir) if args.state_dir else shared_workspace_path('build','docker-project')
     state = load_state(directory)
@@ -511,7 +543,7 @@ def run(args):
             raise ValueError('actual Linux object cache missing')
     else:
         image = image_id(qa_name if args.action=='test' and args.suite in ('elf', 'jdk-abi-run', 'runtime-io', 'runtime-install', 'runtime-java', 'runtime-process', 'tls-storage', 'tls-crt-reference', 'fontconfig-freetype', 'jdk-probe-owner', 'processor-setup', 'unwind-cache') else image_name)
-    check_service(service)
+    check_service(service, one_off)
     facts = input_identity(component,image,sysroot) if args.action in ('build','adopt') else None
     cached = state['workspaces'].get(component)
     if args.reuse_manifest: cached=adopt_manifest(args.reuse_manifest,component,facts)
@@ -552,6 +584,7 @@ def run(args):
         plan['fontconfigDefaultSources'] = fontconfig_default_sources
     if daudio_sources:
         plan['javaSoundDaudioSources'] = daudio_sources
+    if one_off: plan['oneOffBuilder'] = True
     if args.plan_only: print(json.dumps(plan,ensure_ascii=False,indent=2)); return 0
     if source:
         # Java Sound QA真实读取已登记源码卷；缓存身份只是输入声明，实际编译文件
@@ -563,7 +596,7 @@ def run(args):
         # 持锁后重读，防止排队期间另一次请求已经换过状态；活动 Compose 再检查一次。
         latest = load_state(directory)
         if latest!=state: raise RuntimeError('Project state changed during preflight; retry')
-        check_service(service)
+        check_service(service, one_off)
         if daudio_sources and daudio_test_inputs(args) != daudio_sources:
             raise ValueError('DAUDIO inputs changed while waiting for the fixed QA lock')
         if service=='qa' and args.suite=='mobilegl-cpu-proof':
@@ -606,7 +639,7 @@ def run(args):
             state['workspaces'][component]=work
             recipe_root, prebuilt_root, sdk_root = ROOT/'docker', ROOT/'prebuilt', Path(sysroot)
             native_mount = None
-            if component.startswith('jdk') or component == 'fontconfig':
+            if component.startswith('jdk') or component in ('fontconfig','lwjgl'):
                 from jdk_native_inputs import freeze_files
                 frozen = out_root/'inputs'
                 freeze_files(ROOT, facts['files'], frozen/'project')
@@ -618,6 +651,39 @@ def run(args):
             mounts=[bind(recipe_root,'/recipes'),bind(prebuilt_root,'/prebuilt'),
                     bind(sdk_root,'/ohos-sysroot'),bind(out_root/'out','/output',False),
                     {'type':'volume','source':'work','target':'/build','volume':{'nocopy':True}}]
+            if component == 'curl':
+                # 容器只读本轮冻结的配方和依赖锁。可选本地源包仍由配方逐个核验 SHA。
+                sys.path.insert(0, str(ROOT/'docker/scripts'))
+                from jdk_native_inputs import freeze_files
+                curl_inputs = out_root/'inputs/project'
+                freeze_files(ROOT, facts['files'], curl_inputs)
+                mounts[0] = bind(curl_inputs/'docker', '/recipes')
+                mounts.append(bind(curl_inputs, '/curl-inputs'))
+                if args.curl_archives:
+                    mounts.append(bind(Path(args.curl_archives).resolve(), '/curl-archives'))
+            if component == 'sdl3':
+                sys.path.insert(0, str(ROOT/'docker/scripts'))
+                from jdk_native_inputs import freeze_files
+                sdl_inputs = out_root/'inputs/project'
+                freeze_files(ROOT, facts['files'], sdl_inputs)
+                mounts.append(bind(sdl_inputs, '/sdl-inputs'))
+                mounts[0] = bind(sdl_inputs/'docker', '/recipes')
+            if component == 'lwjgl':
+                # 从当前提交的 gitlink 导出编译所需目录，子模块工作树的未提交内容不参与编译。
+                repo = 'prebuilt/lwjgl3/lwjgl3_src'
+                pin = subprocess.check_output(['git','-C',ROOT,'rev-parse','HEAD:'+repo],text=True).strip()
+                lock = (frozen/'project/deps.lock').read_text(encoding='utf8')
+                section = re.search(r'^\[lwjgl-natives\]\n(.*?)(?=^\[|\Z)',lock,re.M|re.S)
+                if not section or not re.search(r'^commit\s*=\s*'+pin+r'\s*$',section[1],re.M):
+                    raise ValueError('LWJGL gitlink and native source lock differ')
+                modules = ('core','opengl','stb','spng','tinyfd','nanovg','opengles','vulkan','vma')
+                paths = [f'modules/lwjgl/{module}/src' for module in modules]
+                with (frozen/'lwjgl-source.tar').open('xb') as target:
+                    subprocess.run(['git','-C',ROOT/repo,'archive','--format=tar',pin,*paths],stdout=target,check=True)
+                mounts.extend((bind(frozen,'/lwjgl-inputs'),bind(frozen/'project/entry/src/main/cpp/platform','/amcl-game-dialog'),
+                               bind(frozen/'project/prebuilt/mod-natives/imgui-java/jni/jni-headers','/jni-headers')))
+                if getattr(args, 'lwjgl_archives', None):
+                    mounts.append(bind(Path(args.lwjgl_archives).resolve(),'/lwjgl-archives'))
             command=['/recipes/project-build-entry.sh','reuse' if reuse else 'fresh',RECIPES[component],*args.recipe_arg]
             env={'AMCL_BUILDER_MANAGED':'1','AMCL_BUILD_ID':work['buildId'],'AMCL_RUN_ID':run_id,
                  'AMCL_SYSROOT_BASE':'/ohos-sysroot','JOBS':str(args.jobs)}
@@ -753,7 +819,7 @@ def run(args):
         write_json(directory/'state.json',state)
         try:
             docker(*compose_args(config),'config','--quiet')
-            code=stream_compose(config,service,out_root/'build.log')
+            code=stream_compose(config,service,out_root/'build.log',one_off=one_off,component=component)
             if service=='qa' and args.suite=='mobilegl-replay-host':
                 # software image仅运行native/Python，宿主Node对实际bundle执行同一纯证据门。
                 # native失败或身份/完整性任一失败都不可变成总PASS，正式流程不装临时runtime。
@@ -797,6 +863,9 @@ def main():
     parser.add_argument('--legacy-config',help='init only: explicitly register the local read-only legacy catalog')
     parser.add_argument('--sysroot')
     parser.add_argument('--component',choices=RECIPES,default='smoke')
+    parser.add_argument('--lwjgl-archives',help='optional locked libffi and FreeType release archives for offline builds')
+    parser.add_argument('--curl-archives',help='optional verified curl, OpenSSL and nghttp2 release archives for offline builds')
+    parser.add_argument('--one-off',action='store_true',help='run the supported cross-build in a temporary Compose builder')
     parser.add_argument('--upstream-test-image', action='store_true',
                         help='build original OpenJDK native/gtest test-image with the same frozen modern JDK inputs')
     parser.add_argument('--suite',choices=('elf','jdk-abi','jdk-abi-run','runtime-io','runtime-install','runtime-java','runtime-process','runtime-childproc','runtime-midi','tls-storage','tls-crt-reference','fontconfig-freetype','fontconfig-fallback','fontconfig-defaults','jdk-probe-owner','jni-invocation','processor-setup','unwind-cache','application-abi','java-sound-8','java-sound-17','java-sound-21','java-sound-25','java-ports','sound-links','gl4es-draw','mobilegl-replay-host','mobilegl-cpu-host','mobilegl-cpu-proof'),default='elf')

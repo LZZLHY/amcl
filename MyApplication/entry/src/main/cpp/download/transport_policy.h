@@ -21,7 +21,7 @@
 namespace download {
 
 /** 普通工件每个 HTTP hop 的产品标识。复位 easy 后也要重装，且不包含来源授权。 */
-inline constexpr char kDownloadUserAgent[] = "amcl/0.1 (OHOS; libcurl/8.10.1)";
+inline constexpr char kDownloadUserAgent[] = "amcl/0.1 (OHOS; libcurl/" LIBCURL_VERSION ")";
 
 /** 一次 HTTP 的兼容参数；先保存原来两种执行方式的数值，再独立验证后续调优。 */
 struct TransportRequestProfile {

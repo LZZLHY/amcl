@@ -52,7 +52,7 @@ __attribute__((visibility("default"))) const char* amclInputRunInputLedgerTests(
 // sdl3PathHint 可传空字符串，则按名字 dlopen("libSDL3.so")。
 const char* runSdl3C2Test(const char* sdl3PathHint);
 
-// SDL3 窗口创建真机探针：验证 prebuilt/sdl3/patches/0001（宿主注入 native window）。
+// SDL3 窗口创建真机探针：验证 prebuilt/sdl3/upstream/series（宿主注入 native window）。
 // 走通 SDL_CreateWindow → SDL_GL_CreateContext → SDL_GL_MakeCurrent → glGetString。
 // ⚠️ 必须跑在**有活跃 XComponent surface** 的页面上（RenderPage / VulkanPage），
 // 因为它经窗口宿主快照取 platform/xcomponent.cpp 的 OnSurfaceCreated 发布的 NativeWindow

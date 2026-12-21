@@ -25,12 +25,12 @@ import { DiagnosticPolicy } from 'commons';
 
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { util } from '@kit.ArkTS';
+import { AssetIndexPlan, readAssetPlan } from './AssetIndexPlan';
 import { BMCLAPI_BASE, MOJANG_RESOURCES, MOJANG_LIBRARIES } from 'commons';
 import { CancelledError } from 'commons';
 import {
   DownloadManager, DownloadTaskSpec, DownloadFileSpec, DownloadTaskView,
-  DownloadCheck, FetchTextRichResult,
+  FetchTextRichResult,
 } from './DownloadManager';
 import { getMetadataCacheStore } from '../version/MetadataCacheStore';
 import { McManifestVersion, loadMcVersionManifest } from '../version/McVersionManifest';
@@ -40,9 +40,10 @@ import { shouldUseBmclapiFirst, buildSortedUrls, selectMcSourceUrls, canRelayPub
   fetchPublicMcMetadata, isOfficialMcSourceOnly, useOrderedMcDownload } from './SourceProber';
 import { buildMavenArtifactUrls, buildMavenUrls, isKnownMavenRepositoryRoot } from '../modloader/MavenSpecBuilder';
 import {
-  mavenToRelativePath, safeBaseName, safeRelPath, isSafeHttpUrl, isValidSha1, isValidJarFile, computeFileSha1,
+  mavenToRelativePath, safeBaseName, safeRelPath, isSafeHttpUrl, isValidSha1, isValidJarFile,
 } from '../modloader/MavenUtils';
 import { VersionFileVerifier } from '../version/VersionFileVerifier';
+import { VersionParser } from '../version/VersionParser';
 import { newVersionInstallOwner } from '../version/VersionInstallLease';
 import { ActivityLogger } from 'commons';
 import { LogTags } from 'commons';
@@ -87,6 +88,13 @@ function validatedUrls(urls: string[], field: string): string[] {
 }
 
 export interface DownloadProgress {
+  /** 引擎的字节比例与真实文件计数独立；共享子集可以明确标为估算。 */
+  fraction?: number;
+  estimated?: boolean;
+  verifiedBytes?: number;
+  verifiedFiles?: number;
+  receivedBytes?: number;
+  cachedBytes?: number;
   stage: string;
   current: number;
   total: number;
@@ -113,38 +121,6 @@ interface ClientDownload { url: string; sha1: string; size: number; }
 interface VersionDownloads { client: ClientDownload; }
 interface AssetIndex { id: string; url: string; sha1: string; size: number; totalSize: number; }
 export interface VersionJson { id: string; downloads: VersionDownloads; libraries: LibraryEntry[]; assetIndex?: AssetIndex; }
-interface AssetObject { hash: string; size: number; }
-
-/**
- * asset index 的顶层结构。
- *
- * `virtual` / `map_to_resources` 是**老版本布局标记**，AMCL 此前完全没读它们
- * （2026-08-04 补齐，对齐 PCL2 `ModMinecraft.vb:2310-2325 McAssetsListGet`）：
- *
- *   - `virtual: true`（≤1.6.4 的 `legacy` 索引）：按**资源名**落到 `<mcDir>/assets/virtual/legacy/<name>`
- *   - `map_to_resources: true`（pre-1.6 索引）：同上（PCL2 落在 `PathIndie\resources\`，
- *     但它的 `${game_assets}` 仍指向 virtual\legacy，我们统一到后者，见 downloadAssets 注释）
- *   - 都没有（1.7+ 现代索引）：按 hash 落到 `<mcDir>/assets/objects/<hash 前 2 位>/<hash>`
- *
- * 为什么必须支持：实测 1.6.4 用的 `legacy.json` **就是** `virtual: true`，而且它
- * 1120 个条目里只有 596 个唯一 hash —— 524 个条目共享 hash。只按 hash 落盘的话，
- * 磁盘上只会出现 596 个文件、且文件名是 hash，游戏按名字一个都找不到，
- * 表现就是"老版本装完没有声音 / 语言文件"。
- */
-interface AssetIndexData {
-  objects: Record<string, AssetObject>;
-  virtual?: boolean;
-  map_to_resources?: boolean;
-}
-
-/** assets 落盘布局。 */
-enum AssetLayout {
-  /** 1.7+ ：assets/objects/<hash 前 2 位>/<hash> */
-  OBJECTS = 'objects',
-  /** ≤1.6.4 的 legacy 索引 / pre-1.6 索引：assets/virtual/legacy/<资源名> */
-  VIRTUAL = 'virtual',
-}
-
 export interface FetchVersionInfoResult {
   versionJson: VersionJson;
   rawJson: string;
@@ -156,6 +132,8 @@ export class McDownloader {
   private cancelled = false;
   private currentSpeed: string = '';
   private currentSpeedBps: number = 0;       // Phase 6.5: 给下游免去 parseSpeed 重复解析
+  /** 首个失败分支的收据在其它分支收尾后仍可读，避免共享 owner 被自动释放后丢失详情。 */
+  failureView: DownloadTaskView | undefined = undefined;
   private activeTaskId: number = 0;          // 正在运行的 NAPI task id，支持 cancel
   /** 本实例创建过且尚未确认 purge 的全部 native owner（成功自动 purge 也会幂等移除）。 */
   private ownedTaskIds: number[] = [];
@@ -198,6 +176,8 @@ export class McDownloader {
     if (taskId <= 0) return;
     this.activeTaskId = taskId;
     if (this.ownedTaskIds.indexOf(taskId) < 0) this.ownedTaskIds.push(taskId);
+    // 分支取消可能早于后台准备交付首个 ID，迟到的控制句柄必须在首次发请求前停止。
+    if (this.cancelled) this.mgr.cancel(taskId);
   }
 
   /** 仅在高层任务已终态时调用；任一 native execution 未收敛则保留该 id 并返回 false。 */
@@ -239,8 +219,10 @@ export class McDownloader {
 
   private reportFromView(stage: string, current: number, total: number, fileName: string, v: DownloadTaskView) {
     this.updateSpeedFromView(v);
+    if (v.finished && !v.success && !v.aborted) this.failureView = v;
     if (this.onProgress) {
-      this.onProgress({ stage, current, total, fileName,
+      this.onProgress({ stage, current, total, fileName, fraction: v.progress, estimated: v.progressEstimated,
+        verifiedBytes: v.verifiedBytes, verifiedFiles: v.verifiedFiles, receivedBytes: v.receivedBytes, cachedBytes: v.cachedBytes,
         speed: this.currentSpeed, speedBps: this.currentSpeedBps,
         etaSeconds: v.etaSeconds, bytesDone: v.bytesDone, bytesTotal: v.bytesTotal });
     }
@@ -374,6 +356,7 @@ export class McDownloader {
     this.report('获取版本信息', 0, 2, 'version_manifest_v2.json');
 
     const manifest = await loadMcVersionManifest(MANIFEST_CACHE_MS, false, safeVersion);
+    if (this.cancelled) throw new CancelledError();
     const versionEntry = manifest.versions.find((entry: McManifestVersion): boolean => entry.id === safeVersion);
     if (versionEntry === undefined) throw new Error('版本 ' + safeVersion + ' 未找到');
 
@@ -385,6 +368,7 @@ export class McDownloader {
       BMCLAPI_BASE + '/');
     const urls = mirrorUrl !== officialUrl ? buildSortedUrls(mirrorUrl, officialUrl) : [officialUrl];
     const rawJson = await this.httpGet(urls[0], urls.slice(1), IMMUTABLE_CACHE_MS);
+    if (this.cancelled) throw new CancelledError();
     if (!rawJson.startsWith('{')) {
       throw new Error('非 JSON 响应: ' + rawJson.substring(0, 100));
     }
@@ -550,8 +534,7 @@ export class McDownloader {
         if (seenPaths.has(libPath)) continue;
         seenPaths.add(libPath);
 
-        let libDir = libPath.substring(0, libPath.lastIndexOf('/'));
-        this.ensureDir(libDir);
+        // Native 在可信根下按实际缺失情况 mkdirat，不让 UI 对每个库同步走一遍目录。
 
         const directUrl = artifact.url || (MOJANG_LIBRARIES + '/' + artifactPath);
         const mavenMirror = BMCLAPI_BASE + '/maven/' + artifactPath;
@@ -587,13 +570,11 @@ export class McDownloader {
           if (isValidJarFile(libPath)) continue;
           throw new Error('加载器生成文件缺失或损坏，请修复加载器：' + lib.name);
         }
-        // 历史清单没有内容摘要，不能证明任意非空文件有效；只复用结构完整的 JAR。
-        if (isValidJarFile(libPath)) continue;
+        // 交给 Native 同一检查器复用或下载，避免“已有件验结构、新到件只验非空”的分歧。
         if (seenPaths.has(libPath)) continue;
         seenPaths.add(libPath);
 
-        let libDir = libPath.substring(0, libPath.lastIndexOf('/'));
-        this.ensureDir(libDir);
+        // Native 在可信根下按实际缺失情况 mkdirat，不让 UI 对每个库同步走一遍目录。
 
         let candidates: string[] = [];
         let declaredRepo: string | undefined = undefined;
@@ -628,10 +609,11 @@ export class McDownloader {
           (isOfficialMcSourceOnly() && declaredRepo !== undefined && !isKnownMavenRepositoryRoot(declaredRepo)
             ? [declaredRepo + relPath] : selectMcSourceUrls(candidates));
         let safeCandidates = validatedUrls(permitted, 'legacy library.urls');
-        // 老格式无 sha1/size → 不传 check，引擎只校验非空 + PK 头（合法 JAR）。
+        // 无可信摘要，只能验证容器结构；不把该结果当作来源认证。
         files.push({
           localPath: libPath,
           urls: safeCandidates,
+          check: { requireJar: true },
           allowedRoot: librariesRoot,
           orderedVersionDownload: orderedVersionDownload,
         });
@@ -644,7 +626,7 @@ export class McDownloader {
     }
 
     this.alog().info(TAG, `Downloading/verifying ${toCheck} libraries...`, LOG_DOMAIN_DOWNLOAD);
-    this.report('下载 libraries', 0, libTotal, toCheck + ' 校验/下载');
+    this.report('下载 libraries', 0, toCheck, toCheck + ' 校验/下载');
 
     // v5.1 S2-1: 引擎内部已有 30 次重试 + 1 次 NetFile Retried，无需 ArkTS 层叠加。
     // 失败后由 DownloadTask.retry() 处理，用户可手动重试。
@@ -665,8 +647,8 @@ export class McDownloader {
         this.trackTask_(v.taskId);
         // H-1 修复：filesDone 现在反映"引擎校验/下载完成"的真实数量
         let done = v.filesDone;
-        let curName = basename(v.currentFile) || `${done}/${libTotal}`;
-        this.reportFromView('下载 libraries', done, libTotal,
+        let curName = basename(v.currentFile) || done + '/' + toCheck;
+        this.reportFromView('下载 libraries', done, toCheck,
           curName + ' ' + this.currentSpeed, v);
       });
     } finally {
@@ -676,7 +658,7 @@ export class McDownloader {
     if (this.cancelled) throw new CancelledError();
     // H-1 修复：原 "新下载 / 已存在" 区分依赖 ArkTS 短路；现在所有文件由引擎统一校验，
     // ArkTS 无法区分"原本已存在"和"刚下载"，只能给汇总数。
-    return `✅ libraries: ${toCheck} 校验/下载 (共 ${libTotal})`;
+    return `✅ libraries: ${toCheck} 校验/下载 (候选 ${libTotal})`;
   }
 
   /**
@@ -702,17 +684,19 @@ export class McDownloader {
     //   7-15 之前的 AMCL 也不做。
     let indexSha1Raw = versionJson.assetIndex.sha1;
     let assetIndexSha1 = isValidSha1(indexSha1Raw) ? indexSha1Raw.toLowerCase() : '';
-    let indexSize = versionJson.assetIndex.size;
+    const sizeHint = versionJson.assetIndex.size;
+    const indexSize = Number.isSafeInteger(sizeHint) && sizeHint > 0 ? sizeHint : 0;
+    const planStarted = Date.now();
     let indexesRoot = this.mcDir + '/assets/indexes';
-    let objectsRoot = this.mcDir + '/assets/objects';
+    this.report('下载 assets', 0, 0, '正在准备资源索引');
     this.ensureDir(indexesRoot);
-    this.ensureDir(objectsRoot);
 
     // 索引文件名并非内容身份。复用必须核验摘要、大小和结构；接收到的正文先在独占
     // 暂存中验证再替换缓存，避免坏 JSON 被永远复用以及两个并发请求共享暂存文件。
     let assetIndexPath = indexesRoot + '/' + assetIndexId + '.json';
-    let assetData: AssetIndexData | undefined = assetIndexSha1.length > 0 || indexSize > 0
-      ? await this.readCheckedAssetIndex_(assetIndexPath, assetIndexSha1, indexSize) : undefined;
+    let assetData: AssetIndexPlan | undefined = assetIndexSha1.length > 0 || indexSize > 0
+      ? await readAssetPlan(assetIndexPath, assetIndexSha1, indexSize) : undefined;
+    if (this.cancelled) throw new CancelledError();
     if (assetData === undefined) {
       // sha1 不合法 → 只用官方 URL（镜像那条按 sha1 寻址，没法拼）。
       let indexCandidates: string[] = assetIndexSha1.length > 0
@@ -729,11 +713,10 @@ export class McDownloader {
             // 跳过文本 TTL/条件缓存，每个来源最多请求一次；哈希错或 JSON 坏也能切源。
             let content = await this.httpGet(url, [], 0);
             if (this.cancelled) throw new CancelledError();
-            this.writeFile(staging, content);
-            let candidate = await this.readCheckedAssetIndex_(staging, assetIndexSha1, indexSize);
-            if (candidate === undefined) continue;
-            let handle = fs.openSync(staging, fs.OpenMode.READ_WRITE);
-            try { fs.fsyncSync(handle.fd); } finally { fs.closeSync(handle); }
+            if (!content.length) continue;
+            const candidate = await readAssetPlan(staging, assetIndexSha1, indexSize, content);
+            if (this.cancelled) throw new CancelledError();
+            if (!candidate) continue;
             fs.renameSync(staging, assetIndexPath);
             assetData = candidate;
             break;
@@ -747,178 +730,63 @@ export class McDownloader {
       }
       if (assetData === undefined) throw new Error('所有来源的资源索引均不可用或校验失败');
     }
-    // 使用本次已核验的对象，不能在并发请求替换索引缓存后再次读取另一份正文。
-    let objects = assetData.objects;
-    let assetKeys = Object.keys(objects);
-    let assetTotal = assetKeys.length;
-
-    // ---- 2.5) 判定落盘布局（对齐 PCL2 ModMinecraft.vb:2310-2325 McAssetsListGet）----
-    //
-    // Mojang 的历史包袱，不是我们的选择：
-    //   pre-1.6  → map_to_resources：按**资源名**落地
-    //   ≤1.6.4   → virtual：按**资源名**落到 assets/virtual/legacy/
-    //   1.7+     → 按 hash 落到 assets/objects/<2>/<hash>
-    //
-    // 之前 AMCL 只实现了第三种，于是 1.6.4 这类版本装完「没有声音、语言文件缺失」：
-    // 实测 legacy.json 有 1120 个条目但只有 596 个唯一 hash（524 个条目共享 hash），
-    // 按 hash 落盘后磁盘上只有 596 个以 hash 命名的文件，游戏按名字一个都找不到。
-    //
-    // 与 PCL2 的**一处刻意偏差**：PCL2 把 `map_to_resources` 索引落到
-    // `Instance.PathIndie\resources\`，同时又把 `${game_assets}` 指向
-    // `assets\virtual\legacy`（ModLaunch.vb:1661，原注释「1.5.2 的 pre-1.6 资源索引
-    // 应与 legacy 合并」）。既然启动参数指向后者，我们就把两种老索引统一落到
-    // virtual/legacy —— 下载落点与游戏读取点始终一致，也少一个需要外部注入的目录。
-    let layout: AssetLayout =
-      (assetData.map_to_resources === true || assetData.virtual === true)
-        ? AssetLayout.VIRTUAL
-        : AssetLayout.OBJECTS;
-    let layoutRoot = layout === AssetLayout.OBJECTS
-      ? objectsRoot
-      : this.mcDir + '/assets/virtual/legacy';
-    if (layout !== AssetLayout.OBJECTS) {
-      this.ensureDir(layoutRoot);
-      this.alog().info(TAG,
-        `asset index '${assetIndexId}' uses legacy layout=${layout} root=${layoutRoot}`,
-        LOG_DOMAIN_DOWNLOAD);
-    } else {
-      // 预建 256 个 hash prefix 目录（避免每次 mkdirSync 都走 FS）
-      for (let i = 0; i < 256; i++) {
-        this.ensureDir(objectsRoot + '/' + i.toString(16).padStart(2, '0'));
-      }
-    }
-
-    // 3) 构造 NAPI 文件规格
-    // H-1 修复：删除 fileIsValid 短路。所有 asset 都提交给引擎，
-    // 已存在且 sha1 匹配的会被 preCheckExistingFile 瞬间转 Finished、不发 HTTP。
-    //
-    // ⚠️ 2026-08-04：**逐条容错，不再整批抛**。
-    //   07-16 那版对每个对象做 `requireSha1` + `size<=0 throw`，任何一条不合规就让
-    //   整个 assets 阶段在下载一个字节之前抛出，进而整个版本安装失败。PCL2 从不这样：
-    //   它把 size=0 记成 `ActualSize:=-1`（未知）照样下，也不校验 hash 格式
-    //   （`New FileChecker(ActualSize:=If(Size=0,-1,Size), Hash:=Hash)`）；
-    //   7-15 之前的 AMCL 同样没有这些校验。现在改成跳过坏条目并计数告警，
-    //   既保住路径安全，也不让一条脏数据毁掉整次安装。
-    let files: DownloadFileSpec[] = [];
-    let seenPaths: Set<string> = new Set<string>();
-    let ensuredDirs: Set<string> = new Set<string>();
-    let skippedBadHash = 0;
-    let skippedBadName = 0;
-    let skippedBadUrl = 0;
-    let unknownSize = 0;
-    for (let key of assetKeys) {
-      let obj = objects[key];
-      let rawHash = obj.hash;
-      if (!isValidSha1(rawHash)) { skippedBadHash++; continue; }
-      let hash = rawHash.toLowerCase();
-      let prefix = hash.substring(0, 2);
-
-      // 落地路径：按布局决定。named 布局用**资源名**（可能带多级目录）。
-      let destPath: string;
-      if (layout === AssetLayout.OBJECTS) {
-        destPath = objectsRoot + '/' + prefix + '/' + hash;
-      } else {
-        let relName = safeRelPath(key);
-        if (relName.length === 0) { skippedBadName++; continue; }
-        destPath = layoutRoot + '/' + relName;
-      }
-      if (seenPaths.has(destPath)) continue;
-      seenPaths.add(destPath);
-
-      // named 布局的父目录要现建（objects 布局的 256 个前缀目录已预建）
-      if (layout !== AssetLayout.OBJECTS) {
-        let slash = destPath.lastIndexOf('/');
-        if (slash > 0) {
-          let parent = destPath.substring(0, slash);
-          if (!ensuredDirs.has(parent)) {
-            ensuredDirs.add(parent);
-            this.ensureDir(parent);
-          }
+    // 整批固定来源顺序，实际请求仍由 Native 核实实时网关、权限和重定向。
+    const named = VersionFileVerifier.usesNamedAssets(assetData.virtual, assetData.mapped);
+    const layoutRoot = VersionFileVerifier.assetRoot(this.mcDir, named);
+    this.ensureDir(layoutRoot);
+    const bases = validatedUrls(buildSortedUrls(BMCLAPI_BASE + '/assets/', MOJANG_RESOURCES + '/'), 'asset object.urls');
+    const ordered = useOrderedMcDownload();
+    const files: DownloadFileSpec[] = [];
+    const spec: DownloadTaskSpec = { name: 'assets ' + assetIndexId, shareFiles: true, files: files, activityId: this.activityId };
+    // 现代资源只有两级确定的相对路径。公共根、来源、策略只传一次，保留命名资源的一名一件语义。
+    // 小批次直接复用普通传输，无需为极少数条目分配额外的共享批次索引。
+    if (!named && assetData.count >= 64) {
+      spec.objectBatch = { root: layoutRoot, rows: assetData.rows, count: assetData.count,
+        totalBytes: assetData.totalBytes, bases: bases, ordered: ordered };
+    } else if (assetData.count > 0) {
+      const rows = assetData.rows.split('\n');
+      let lastYield = Date.now();
+      for (let i = 0; i < rows.length; i++) {
+        if ((i & 63) === 0 && Date.now() - lastYield >= 4) {
+          await new Promise<void>((resolve): void => { setTimeout(resolve, 0); });
+          if (this.cancelled) throw new CancelledError();
+          lastYield = Date.now();
         }
+        const hash = rows[i].substring(0, 40);
+        const size = Number(rows[i].substring(40));
+        const destPath = VersionFileVerifier.assetPath(layoutRoot, named, named ? assetData.names[i] : '', hash);
+        if (!destPath.length) continue;
+        const relative = hash.substring(0, 2) + '/' + hash;
+        files.push({ localPath: destPath, allowedRoot: layoutRoot,
+          urls: bases.map((base: string): string => base + relative), orderedVersionDownload: ordered,
+          check: size > 0 ? { sha1: hash, size: size } : { sha1: hash } });
       }
-
-      // URL 与布局无关：始终按 hash 寻址（PCL2 也是
-      // `DlSourceAssetsGet($"https://resources.download.minecraft.net/{Left(Hash,2)}/{Hash}")`）。
-      let urls: string[];
-      try {
-        urls = validatedUrls(buildSortedUrls(
-          BMCLAPI_BASE + '/assets/' + prefix + '/' + hash,
-          MOJANG_RESOURCES + '/' + prefix + '/' + hash
-        ), 'asset object.urls');
-      } catch (e) {
-        skippedBadUrl++;
-        seenPaths.delete(destPath);
-        continue;
-      }
-
-      // size 缺失或非正 → 不传 size，只靠 sha1 校验（PCL2 的 ActualSize=-1 语义）。
-      // 先归一到 0 再判断，这样 `size` 字段整体缺失（undefined）也走同一分支并被计数。
-      let objSize: number = obj.size > 0 ? obj.size : 0;
-      let check: DownloadCheck = objSize > 0
-        ? { sha1: hash, size: objSize }
-        : { sha1: hash };
-      if (objSize <= 0) unknownSize++;
-
-      files.push({
-        localPath: destPath,
-        urls: urls,
-        allowedRoot: layoutRoot,
-        orderedVersionDownload: useOrderedMcDownload(),
-        check: check,
-      });
     }
-
-    let skippedTotal = skippedBadHash + skippedBadName + skippedBadUrl;
-    if (skippedTotal > 0 || unknownSize > 0) {
-      this.alog().warn(TAG,
-        `assets index '${assetIndexId}': skipped ${skippedTotal} entr(ies) `
-        + `(badHash=${skippedBadHash} badName=${skippedBadName} badUrl=${skippedBadUrl}), `
-        + `${unknownSize} without a usable size (sha1-only check)`,
-        null, LOG_DOMAIN_DOWNLOAD);
-    }
-
-    let toCheck = files.length;
-    this.report('下载 assets', 0, assetTotal, toCheck + ' 校验/下载');
-
-    if (toCheck === 0) {
-      this.report('下载 assets', assetTotal, assetTotal, '完成');
-      return `✅ assets: 0 (共 ${assetTotal})`;
-    }
-
-    this.alog().info(TAG, `Downloading/verifying ${toCheck} assets...`, LOG_DOMAIN_DOWNLOAD);
-
-    // v5.1 S2-1: 引擎内部已有 30 次重试 + 1 次 NetFile Retried，无需 ArkTS 层叠加。
-    // 失败后由 DownloadTask.retry() 处理，用户可手动重试。
+    // 实际任务分母只含去重后可提交的文件；索引中多个资源名可能引用同一内容。
+    const assetTotal = assetData.logicalCount;
+    const toCheck = spec.objectBatch?.count ?? files.length;
+    const skippedTotal = assetData.count - toCheck;
+    if (skippedTotal > 0) this.alog().warn(TAG, '跳过不安全的命名资源：' + skippedTotal, null, LOG_DOMAIN_DOWNLOAD);
+    if (!toCheck) return 'assets: 0 (共 ' + assetTotal + ')';
+    spec.name += ' (' + toCheck + ' files)';
+    this.report('下载 assets', 0, toCheck, '正在准备 ' + toCheck + ' 个游戏资源');
+    this.alog().info(TAG, 'assets task: index=' + assetIndexId + ' layout=' + (named ? 'virtual' : 'objects')
+      + ' files=' + toCheck + '/' + assetTotal, LOG_DOMAIN_DOWNLOAD);
     if (this.cancelled) throw new CancelledError();
-
-    // B-2 修复（2026-05-26）：拼上 assetIndex.id 让不同 asset 索引的并发能区分；
-    // 同 asset 索引（多个 MC 版本可能共享同一个，如 1.19.x 系列共享 '1.19'）则
-    // 仍互斥 —— 它们落地到同一个 assets/objects 目录，并发会触发 rename 竞态。
-    // 详见 docs/self-inspection/2026-05-26_AMCL_多任务下载并发缺陷诊断.md §B-2
-    let spec: DownloadTaskSpec = {
-      name: `assets ${assetIndexId} (${toCheck} files)`,
-      shareFiles: true,
-      files: files,
-      activityId: this.activityId,
-    };
-    this.alog().info(TAG,
-      `assets task: index=${assetIndexId} layout=${layout} files=${toCheck}/${assetTotal}`,
-      LOG_DOMAIN_DOWNLOAD);
-
     try {
-      await this.mgr.createAndWait(spec, (v: DownloadTaskView) => {
+      // 分开记录等待索引的总时间和同步建批耗时。两者都不包含随后等待正文与校验的时间。
+      const submitting = Date.now();
+      const pending = this.mgr.createAndWait(spec, (v: DownloadTaskView): void => {
         this.trackTask_(v.taskId);
-        // H-1 修复：filesDone 反映引擎已完成（含 preCheck 命中）的真实数量
-        let done = v.filesDone;
-        let curName = basename(v.currentFile) || `${done}/${assetTotal}`;
-        this.reportFromView('下载 assets', done, assetTotal,
-          curName + ' ' + this.currentSpeed, v);
+        const current = basename(v.currentFile) || v.filesDone + '/' + toCheck;
+        this.reportFromView('下载 assets', v.filesDone, toCheck, current, v);
       });
-    } finally {
-      this.activeTaskId = 0;
-    }
-
+      this.alog().info(TAG, 'resource plan files=' + toCheck + ' prepareMs=' + (submitting - planStarted) +
+        ' submitMs=' + (Date.now() - submitting), LOG_DOMAIN_DOWNLOAD);
+      await pending;
+    } finally { this.activeTaskId = 0; }
     if (this.cancelled) throw new CancelledError();
-    this.report('下载 assets', assetTotal, assetTotal, '完成');
+    this.report('下载 assets', toCheck, toCheck, '完成');
     // H-1 修复：原 "新下载 / 已存在" 区分依赖 ArkTS 短路；现在所有文件由引擎统一校验。
     let skippedNote = skippedTotal > 0 ? `，跳过 ${skippedTotal} 条无效条目` : '';
     return `✅ assets: ${toCheck} 校验/下载 (共 ${assetTotal})${skippedNote}`;
@@ -940,23 +808,8 @@ export class McDownloader {
   static filterLibraries(libraries: LibraryEntry[]): LibraryEntry[] {
     let result: LibraryEntry[] = [];
     for (let lib of libraries) {
-      if (!lib.rules) { result.push(lib); continue; }
-      // java-objc-bridge 必须保留（MC 硬依赖）
-      if (lib.name.indexOf('java-objc-bridge') >= 0) {
-        result.push(lib);
-        continue;
-      }
-      // 标准 rules 判断
-      let dominated_allow = false;
-      let dominated_disallow = false;
-      for (let rule of lib.rules) {
-        if (rule.action === 'allow') {
-          if (!rule.os || rule.os.name === 'linux') dominated_allow = true;
-        } else if (rule.action === 'disallow') {
-          if (rule.os && rule.os.name === 'linux') dominated_disallow = true;
-        }
-      }
-      if (dominated_allow && !dominated_disallow) {
+      // 和解析器、完整性面板共用同一份平台过滤，平台替代包仍由后续专门分支处理。
+      if (VersionParser.checkLibraryRules(lib.rules, lib.name)) {
         result.push(lib);
       } else {
         if (DiagnosticPolicy.isDeveloperBuild()) hilog.debug(0x0000, TAG, 'Excluded library by rules: %{public}s', lib.name);
@@ -973,85 +826,4 @@ export class McDownloader {
     try { fs.mkdirSync(dir, true); } catch (e) { /* 已存在 */ }
   }
 
-  private fileSize(path: string): number {
-    try { return fs.statSync(path).size; } catch (e) { return -1; }
-  }
-
-  /** 不完整缓存返回 undefined 触发有限重取；不删除原文件，也不把解析失败当成功。 */
-  private async readCheckedAssetIndex_(path: string, sha1: string, size: number): Promise<AssetIndexData | undefined> {
-    try {
-      let stat = fs.lstatSync(path);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > 64 * 1024 * 1024
-        || (size > 0 && stat.size !== size)) return undefined;
-      if (sha1.length > 0 && await computeFileSha1(path) !== sha1) return undefined;
-      let data = JSON.parse(fs.readTextSync(path)) as AssetIndexData;
-      if (data === null || data.objects === null || typeof data.objects !== 'object' || Array.isArray(data.objects)) return undefined;
-      for (let name of Object.keys(data.objects)) {
-        let object = data.objects[name];
-        if (object === null || !isValidSha1(object.hash) || !Number.isSafeInteger(object.size) || object.size < 0) return undefined;
-      }
-      return data;
-    } catch (e) { return undefined; }
-  }
-
-  private fileIsValid(path: string, expectedSize?: number): boolean {
-    let size = this.fileSize(path);
-    if (size <= 0) return false;
-    if (expectedSize !== undefined && expectedSize > 0 && size !== expectedSize) return false;
-    return true;
-  }
-
-  // 2026-05-23 ArkTS 严格模式：fs.openSync / writeSync / closeSync 报
-  // 'Function may throw'。详见 docs/guides/api-migration-2026-05.md。
-  private writeFile(path: string, content: string) {
-    let file: fs.File | null = null;
-    try {
-      file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      fs.writeSync(file.fd, content);
-    } catch (e) {
-      this.alog().warn(TAG, `writeFile ${path} failed`, e, LOG_DOMAIN_DOWNLOAD);
-      throw e as Error;
-    } finally {
-      if (file) {
-        try { fs.closeSync(file); } catch (_) { /* ignore */ }
-      }
-    }
-  }
-
-  /**
-   * 读全文件内容（UTF-8 解码）。
-   *
-   * M-6 修复：原实现固定 4MB 缓冲，对超大 asset_index（MC 1.21+ 接近或超过 4MB）
-   * 会**静默截断** → JSON.parse 抛错且根因难定位。
-   * 新实现先 `statSync` 拿真实大小再按需分配；分配上限 64MB 防御性兜底
-   * （asset_index 实测远小于此），超限直接报错返回空字符串。
-   */
-  private readFileContent(path: string): string {
-    try {
-      let stat = fs.statSync(path);
-      const MAX_SIZE = 64 * 1024 * 1024;  // 64MB 防御上限
-      if (stat.size <= 0) return '';
-      if (stat.size > MAX_SIZE) {
-        this.alog().warn(TAG, `readFileContent: file too large (${stat.size} bytes, max ${MAX_SIZE}): ${path}`, null, LOG_DOMAIN_DOWNLOAD);
-        return '';
-      }
-      let file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      try {
-        let buf = new ArrayBuffer(stat.size);
-        // 大文件可能需多次 read 才能填满（OHOS readSync 不保证一次读完）
-        let total = 0;
-        while (total < stat.size) {
-          let n = fs.readSync(file.fd, buf, { offset: total, length: stat.size - total });
-          if (n <= 0) break;
-          total += n;
-        }
-        // 2026-05-23 API NEXT 迁移：`new util.TextDecoder(...)` + `decodeWithStream`
-        // 在 API 12+ 起被弃用，官方推荐 `util.TextDecoder.create(encoding)`
-        // + `decodeToString(buffer)`。语义等价。
-        // 详见 docs/guides/api-migration-2026-05.md。
-        let decoder = util.TextDecoder.create('utf-8');
-        return decoder.decodeToString(new Uint8Array(buf, 0, total));
-      } finally { fs.closeSync(file); }
-    } catch (e) { return ''; }
-  }
 }

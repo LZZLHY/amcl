@@ -49,6 +49,9 @@ public:
     int listener = -1, port = 0;
     std::atomic<bool> stopping{false};
     std::atomic<int> requests{0}, gateway{0}, invalid_proof{0}, leaked_headers{0};
+    // 只在首批大文件测试启用。先交付一个突发窗口，再模拟所有旧连接同时受限。
+    std::atomic<int> slow_initial_count{0};
+    std::atomic<int> slow_initial_ms{0};
     std::mutex mutex;
     std::vector<std::pair<size_t, size_t>> ranges;
     std::thread acceptor;
@@ -130,7 +133,9 @@ public:
             offset += count;
             // 真实短响应曾向旧recordSample提供吞吐，但不能成为完成样本。
             if (partial_drop && offset - begin >= 256 * 1024) return;
-            if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+            const bool initial = ordinal <= slow_initial_count.load();
+            int wait_ms = initial && offset - begin > 768 * 1024 ? slow_initial_ms.load() : delay;
+            if (wait_ms) std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
         }
     }
     bool resumedInsidePiece() {
@@ -261,11 +266,82 @@ void cancelCase(download::DownloadEngine& engine, const fs::path& root,
     std::cout << "PASS cold user cancel wins over available completed-peer evidence and settles owners" << std::endl;
 }
 
+/** 把首次完成回包故意放在两个速度窗口之后，验证能用在途证据，且与 URL 排列无关。
+ * 模式 2 只有一个源：四条旧连接同时降速，仅靠轮询不同 URL 不能恢复。
+ * 模式 3 换连接无收益，模式 4 全程稳定弱网，模式 5 缺可信摘要。 */
+static void largeRanges(download::DownloadEngine& engine, const fs::path& root, int mode) {
+    const size_t bytes = 32 * 1024 * 1024;
+    std::string body(bytes, '\0');
+    for (size_t i = 0; i < body.size(); ++i) body[i] = static_cast<char>((i * 13 + i / 133) % 241);
+    download::Sha1 hash; hash.update(body.data(), bytes); const auto sha = hash.finalizeHex();
+    BodyServer fast(body, "127.0.0.101", mode == 2 || mode == 3 ? 2 : mode == 4 ? 145 : 15);
+    BodyServer slow(body, "127.0.0.102", 116);
+    if (mode == 2 || mode == 3) {
+        fast.slow_initial_count = mode == 2 ? 4 : 12;
+        fast.slow_initial_ms = 145;
+    }
+    auto target = root / ("live-range-" + std::to_string(mode) + ".jar");
+    auto cfg = config("live-range-sampling", root, target);
+    if (mode >= 2 && mode <= 4) cfg.files[0].urls = {fast.url()};
+    else if (mode == 1) cfg.files[0].urls = {fast.url(), slow.url()};
+    else cfg.files[0].urls = {slow.url(), fast.url()};
+    cfg.files[0].max_connections = 4;
+    cfg.files[0].check.expected_size = bytes;
+    if (mode != 5) cfg.files[0].check.expected_sha1 = sha;
+    startObservation();
+    const auto started = std::chrono::steady_clock::now();
+    auto task = engine.createTask(cfg); assert(engine.startTask(task->taskId()));
+    if (mode >= 3) {
+        // 候选无优势时无需等整份弱网传输结束。等过试换及后继两个窗口，再验证取消屏障。
+        const int wait_ms = mode == 3 ? 21500 : mode == 4 ? 16500 : 6800;
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+        task->abort(); waitForSettled(task);
+        const auto observed = stopObservation();
+        int changed = 0;
+        for (const auto& item : observed)
+            if (item.stop == static_cast<int>(download::NetThread::CallbackStopReason::PeerRebalance)) ++changed;
+        std::cout << "LARGE_RANGE guard=" << mode << " changed=" << changed
+                  << " GETs=" << fast.requests + slow.requests << std::endl;
+        assert(task->state() == download::LoadState::Aborted && !fs::exists(target));
+        assert(changed == (mode == 3 ? 1 : 0) && fast.requests + slow.requests == 4 + changed);
+        purgeSettled(engine, task->taskId());
+        return;
+    }
+    // 等待首个在途换源。不能等某段全部完成后才选源。
+    bool early = false;
+    for (int i = 0; i < (mode == 2 ? 1800 : 680); ++i) {
+        if (fast.resumedInsidePiece()) { early = true; break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::cout << "LARGE_RANGE mode=" << mode << " early=" << early << " fast=" << fast.requests
+              << " slow=" << slow.requests << std::endl;
+    assert(early);
+    waitForSettled(task);
+    const auto observed = stopObservation();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    assert(task->state() == download::LoadState::Finished);
+    assert(readFixtureFile(target) == body && download::computeFileSha1(target.string()) == sha);
+    std::map<uintptr_t, int> changes;
+    for (const auto& item : observed) {
+        if (item.curl != CURLE_ABORTED_BY_CALLBACK) continue;
+        assert(item.used && item.stop == static_cast<int>(download::NetThread::CallbackStopReason::PeerRebalance));
+        assert(++changes[item.thread] == 1);
+    }
+    for (const auto& source : task->files().front()->sources()) assert(!source->is_failed && source->fail_count == 0);
+    assert(changes.size() >= 1 && changes.size() <= 4);
+    assert(elapsed < (mode == 2 ? 29000 : 20000));
+    std::cout << "PASS large Range source selection mode=" << mode << " ms=" << elapsed
+              << " handoffs=" << changes.size() << " verified=" << bytes << std::endl;
+    purgeSettled(engine, task->taskId());
+}
+
 static void run(download::DownloadEngine& engine, const fs::path& root, int selected = -1) {
     std::string body(8 * 1024 * 1024, '\0');
     for (size_t i = 0; i < body.size(); ++i) body[i] = static_cast<char>((i * 31 + i / 251) % 251);
     download::Sha1 hash; hash.update(body.data(), body.size()); auto sha = hash.finalizeHex();
     if (selected < 0) proofBoundaries(root);
+    if (selected < 0) for (int mode = 0; mode < 6; ++mode) largeRanges(engine, root, mode);
     for (int mode = 0; mode < 7; ++mode) if (selected < 0 || selected == mode) runCase(engine, root, body, sha, mode);
     if (selected < 0) cancelCase(engine, root, body, sha);
 }

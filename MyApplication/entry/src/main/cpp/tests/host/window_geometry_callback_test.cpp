@@ -51,9 +51,31 @@ int main() {
     check(amclWindowHostClear(window, 2) == 3 && amclWindowHostPublish(window, 1000, 500, nullptr, nullptr) == 4, "same-address replacement published");
     work = 1;
     check(broker->geometryCheckpoint(window, 2, token) == 0 && configured == 1, "retired owner cannot configure replacement");
+    check(!amclWindowHostRenewEglSurface(window, 4, token, 1000, 500), "same-address replacement rejects old token");
     broker->releasePresentation(token);
     broker->release(leased);
-    amclWindowHostClear(window, 4);
+    // 资源换代只允许真实 GL owner，对同一指针重新发布同一尺寸。旧回执不能确认新图像。
+    check(broker->claimPresentation(window, 4, 2, &token) == 1, "Vulkan claim");
+    check(!amclWindowHostRenewEglSurface(window, 4, token, 1000, 500), "Vulkan cannot enter EGL repair");
+    broker->releasePresentation(token);
+    check(broker->claimPresentation(window, 4, 1, &token) == 1, "new EGL owner");
+    check(!amclWindowHostRenewEglSurface(window, 4, token + 1, 1000, 500) &&
+          !amclWindowHostRenewEglSurface(window, 4, 0, 1000, 500) &&
+          !amclWindowHostRenewEglSurface(window, 4, token, 500, 1000) &&
+          !amclWindowHostRenewEglSurface(window, 3, token, 1000, 500), "reject foreign or stale rebuilds");
+    check(amclWindowHostRenewEglSurface(window, 4, token, 1000, 500) == 5, "force a fresh drawable generation");
+    AmclNativeWindowIdentityV1 renewed{sizeof(renewed), 1};
+    check(broker->acquireIdentity(nullptr, 0, &renewed) == 1 && renewed.generation == 5 &&
+          renewed.resourceEpoch == 5 && renewed.geometryEpoch == 5 && renewed.width == 1000 &&
+          renewed.height == 500 && renewed.nativeWindow == window, "identity carries new resource, same target");
+    broker->release(renewed.nativeWindow);
+    check(!broker->movePresentationGeometry(token, window, 4, 5, 4), "old resource cannot take the fast path");
+    work = 2;
+    broker->observeDrawable(window, 4, token, 1000, 500, 1);
+    check(observed == 1, "old presentation no longer counts");
+    check(broker->movePresentation(token, window, 5) == 1, "owner can commit the replacement");
+    broker->releasePresentation(token);
+    amclWindowHostClear(window, 5);
     check(references == 0, "all reference leases retired");
     if (!failures) std::cout << "window_geometry_callback_test: OK\n";
     return failures ? 1 : 0;

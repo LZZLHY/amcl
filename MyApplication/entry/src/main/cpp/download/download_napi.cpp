@@ -33,6 +33,7 @@
 #include "loader_download.h"
 #include "napi_bridge.h"
 #include "net_file.h"
+#include "transport_policy.h"
 #include "relay.h"
 
 #include "../utils/amcl_log.h"
@@ -175,36 +176,6 @@ bool isValidHeaderName(const std::string& value) {
     });
 }
 
-bool normalizeContainedPath(const std::string& local_path,
-                            const std::string& allowed_root,
-                            std::string& normalized_path,
-                            std::string& normalized_root) {
-    namespace fs = std::filesystem;
-    if (local_path.empty() || allowed_root.empty() ||
-        local_path.size() > kMaxPathBytes || allowed_root.size() > kMaxPathBytes ||
-        containsControlChar(local_path) || containsControlChar(allowed_root)) {
-        return false;
-    }
-    fs::path path(local_path);
-    fs::path root(allowed_root);
-    if (!path.is_absolute() || !root.is_absolute()) return false;
-
-    std::error_code ec;
-    root = fs::weakly_canonical(root, ec);
-    if (ec || root.empty()) return false;
-    path = fs::weakly_canonical(path, ec);
-    if (ec || path.empty() || path == root) return false;
-
-    auto root_it = root.begin();
-    auto path_it = path.begin();
-    for (; root_it != root.end(); ++root_it, ++path_it) {
-        if (path_it == path.end() || *root_it != *path_it) return false;
-    }
-    normalized_path = path.string();
-    normalized_root = root.string();
-    return normalized_path.size() <= kMaxPathBytes && normalized_root.size() <= kMaxPathBytes;
-}
-
 /** 从 JS 参数取正的安全整数 taskId。 */
 bool readTaskIdArg(napi_env env, napi_callback_info info, size_t expected_argc,
                    uint64_t& task_id, std::vector<napi_value>& argv) {
@@ -248,11 +219,14 @@ bool parseFileConfig(napi_env env, napi_value js_file, NetFile::Config& out,
         return false;
     }
 
-    if (!normalizeContainedPath(local_path, allowed_root,
-                                out.local_path, out.allowed_root)) {
-        err = "file.localPath must be an absolute path strictly inside allowedRoot";
+    // 这里只接收有界的普通数据。真实路径与别名冲突统一交给启动线程，不能在 JS 回调中做 stat。
+    if (local_path.front() != '/' || allowed_root.front() != '/' ||
+        containsControlChar(local_path) || containsControlChar(allowed_root)) {
+        err = "file.localPath and allowedRoot must be absolute control-free paths";
         return false;
     }
+    out.local_path = std::move(local_path);
+    out.allowed_root = std::move(allowed_root);
     normalized_key = out.local_path;
 
     std::vector<std::string> urls;
@@ -288,6 +262,15 @@ bool parseFileConfig(napi_env env, napi_value js_file, NetFile::Config& out,
             check_type != napi_object) {
             err = "file.check must be an object";
             return false;
+        }
+        // 可选约束按属性存在性读取，错误类型不能静默降级为不校验。
+        if (hasNamedProp(env, js_check, "requireJar")) {
+            napi_value flag = nullptr;
+            if (napi_get_named_property(env, js_check, "requireJar", &flag) != napi_ok ||
+                napi_get_value_bool(env, flag, &out.check.require_jar) != napi_ok) {
+                err = "file.check.requireJar must be a boolean";
+                return false;
+            }
         }
         if (hasNamedProp(env, js_check, "sha1")) {
             std::string sha1;
@@ -343,6 +326,7 @@ bool parseFileConfig(napi_env env, napi_value js_file, NetFile::Config& out,
             err = "download authorization policy is invalid"; return false;
         }
         out.authorized_policy = true; out.authorized_max_http_attempts = static_cast<int>(attempts);
+        out.authorized_deadline_ms = netThreadSteadyNowMs() + static_cast<int64_t>(duration);
         out.authorized_valid_for_ms = static_cast<int64_t>(duration); out.authorized_max_bytes = static_cast<int64_t>(budget);
     } else if (hasNamedProp(env, js_file, "authorizedPolicy")) {
         err = "download policy requires a bearer token"; return false;
@@ -394,11 +378,40 @@ bool parseTaskConfig(napi_env env, napi_value js_spec, LoaderDownload::Config& o
     uint32_t file_count = 0;
     if (napi_is_array(env, js_files, &is_array) != napi_ok || !is_array ||
         napi_get_array_length(env, js_files, &file_count) != napi_ok ||
-        file_count == 0 || file_count > kMaxTaskFiles) {
+        file_count > kMaxTaskFiles) {
         err = "spec.files must contain 1..16384 files";
         return false;
     }
 
+    // 一次跨语言传入紧凑资源块，禁止混装普通/授权文件。逐项解析在启动线程执行。
+    if (hasNamedProp(env, js_spec, "objectBatch")) {
+        napi_value batch = nullptr, ordered = nullptr;
+        auto& objects = out.objects;
+        double count = 0;
+        if (file_count || napi_get_named_property(env, js_spec, "objectBatch", &batch) != napi_ok ||
+            napi_typeof(env, batch, &type) != napi_ok || type != napi_object ||
+            !readNumberProp(env, batch, "count", count) || count < 1 || count > kMaxTaskFiles ||
+            count != std::floor(count) ||
+            !readStringProp(env, batch, "root", objects.root, kMaxPathBytes - 44, false) ||
+            objects.root.front() != '/' || containsControlChar(objects.root) ||
+            !readStringProp(env, batch, "rows", objects.rows, static_cast<size_t>(count) * 54, false) ||
+            !readStringArrayProp(env, batch, "bases", 2, kMaxUrlBytes - 43, objects.bases) ||
+            objects.bases.empty() ||
+            napi_get_named_property(env, batch, "ordered", &ordered) != napi_ok ||
+            napi_get_value_bool(env, ordered, &objects.ordered) != napi_ok) {
+            err = "invalid object batch";
+            return false;
+        }
+        for (const auto& base : objects.bases) {
+            if (!isHttpUrl(base) || base.back() != '/' || base.find_first_of("@?#") != std::string::npos) {
+                err = "invalid asset source";
+                return false;
+            }
+        }
+        objects.count = static_cast<size_t>(count);
+        return true;
+    }
+    if (file_count == 0) { err = "spec.files must contain 1..16384 files"; return false; }
     std::unordered_set<std::string> normalized_paths;
     out.files.reserve(file_count);
     normalized_paths.reserve(file_count);
@@ -506,8 +519,8 @@ bool isTerminalState(LoadState state) {
 napi_value createTaskSnapshot(napi_env env, const LoaderDownloadPtr& task) {
     napi_value object = nullptr;
     napi_create_object(env, &object);
-    const TaskProgress progress = task->computeProgress();
     const LoadState state = task->state();
+    const TaskProgress progress = task->progressSnapshot();
 
     setInt64Prop(env, object, "taskId", static_cast<int64_t>(task->taskId()));
     setInt64Prop(env, object, "executionEpoch",
@@ -523,13 +536,17 @@ napi_value createTaskSnapshot(napi_env env, const LoaderDownloadPtr& task) {
     setInt32Prop(env, object, "filesTotal", progress.files_total);
     setInt64Prop(env, object, "bytesDone", progress.bytes_done);
     setInt64Prop(env, object, "bytesTotal", progress.bytes_total);
+    setInt64Prop(env, object, "verifiedBytes", progress.verified_bytes);
+    setInt64Prop(env, object, "verifiedFiles", progress.verified_files);
+    setInt64Prop(env, object, "receivedBytes", progress.received_bytes);
+    setInt64Prop(env, object, "cachedBytes", progress.cached_bytes);
     setInt64Prop(env, object, "etaSeconds", progress.eta_seconds);
     setInt64Prop(env, object, "durationMs", task->durationMs());
     setBoolProp(env, object, "terminal", isTerminalState(state));
     // 逻辑终态与真实执行收敛分开：此事实包含 startup、callback、文件操作和传输引用，
     // 仍由 Engine 统一裁决。调用方最终释放 owner 必须继续检查 purge 的原子结果。
     setBoolProp(env, object, "executionSettled",
-                DownloadEngine::instance().isTaskExecutionSettled(task->taskId()));
+                isTerminalState(state) && DownloadEngine::instance().observedSettled(task->taskId(), progress.execution_epoch));
     napi_set_named_property(env, object, "currentFiles",
                             createStringArray(env, progress.current_files));
 
@@ -538,8 +555,10 @@ napi_value createTaskSnapshot(napi_env env, const LoaderDownloadPtr& task) {
         napi_set_named_property(env, object, "error",
                                 createDownloadErrorSnapshot(env, DownloadErrorSnapshot::Capture(error)));
     }
-    napi_set_named_property(env, object, "failedFiles",
-                            createFailedFilesSnapshot(env, task->failedFiles()));
+    const size_t failed_count = isTerminalState(state) ? task->failureCount() : 0;
+    setInt64Prop(env, object, "failedCount", failed_count);
+    napi_set_named_property(env, object, "failedFiles", createFailedFilesSnapshot(env,
+        failed_count ? task->failedFiles(0, LoaderDownload::kFailurePageSize) : std::vector<FailedFileInfo>{}));
     return object;
 }
 
@@ -677,7 +696,7 @@ EnvBridgeRegistry* ensureRegistry(napi_env env) {
 // NAPI 方法实现
 // ============================================================================
 
-napi_value DownloadCreateTask(napi_env env, napi_callback_info info) {
+napi_value DownloadCreateTask(napi_env env, napi_callback_info info) try {
     size_t argc = 1;
     napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
@@ -691,14 +710,18 @@ napi_value DownloadCreateTask(napi_env env, napi_callback_info info) {
         return throwErrorAndReturnNull(env, "downloadCreateTask: " + err);
     }
 
-    auto task = DownloadEngine::instance().createTask(std::move(cfg));
+    auto task = DownloadEngine::instance().reserveTask(std::move(cfg));
+    if (!task) return throwErrorAndReturnNull(env, "download engine unavailable");
     AMCL_LOG_I(LOG_TAG, "createTask id=%{public}llu name='%{public}s' files=%{public}zu",
                 (unsigned long long)task->taskId(), task->name().c_str(),
-                task->files().size());
+                task->fileCount());
 
     napi_value result;
     napi_create_int64(env, static_cast<int64_t>(task->taskId()), &result);
     return result;
+} catch (...) {
+    // 分配或参数转换异常不可越过 NAPI；尚未 start 的任务没有网络或文件副作用。
+    return throwErrorAndReturnNull(env, "downloadCreateTask: task registration failed");
 }
 
 napi_value DownloadStart(napi_env env, napi_callback_info info) {
@@ -721,7 +744,7 @@ napi_value DownloadCancel(napi_env env, napi_callback_info info) {
         return throwErrorAndReturnNull(env, "downloadCancel: invalid taskId");
     }
 
-    bool ok = DownloadEngine::instance().cancelTask(task_id);
+    bool ok = DownloadEngine::instance().requestCancel(task_id);
     napi_value r;
     napi_get_boolean(env, ok, &r);
     return r;
@@ -734,7 +757,7 @@ napi_value DownloadPauseTask(napi_env env, napi_callback_info info) {
     if (!readTaskIdArg(env, info, 1, task_id, argv)) {
         return throwErrorAndReturnNull(env, "downloadPauseTask: invalid taskId");
     }
-    bool ok = DownloadEngine::instance().pauseTask(task_id);
+    bool ok = DownloadEngine::instance().requestCancel(task_id);
     napi_value r;
     napi_get_boolean(env, ok, &r);
     return r;
@@ -819,7 +842,7 @@ napi_value DownloadPurgeTask(napi_env env, napi_callback_info info) {
     if (!readTaskIdArg(env, info, 1, task_id, argv)) {
         return throwErrorAndReturnNull(env, "downloadPurgeTask: invalid taskId");
     }
-    bool ok = DownloadEngine::instance().purgeTask(task_id);
+    bool ok = DownloadEngine::instance().requestPurge(task_id);
     // createTask可能已原子回收旧终态owner。底层purge(missing)仍保持false合同，
     // 但该ID不会复用，env里残留的观察者也必须幂等关闭，否则两类TSFN会持有旧
     // JS closure直到env cleanup。仍存在但未收敛的任务不得被此分支提前解绑。
@@ -859,8 +882,12 @@ napi_value DownloadOnProgress(napi_env env, napi_callback_info info) {
         return result;
     }
 
+    // 同一代进度通道只发送轻量提示，丢失时由管理器的状态查询补偿。
     task->setOnProgressChanged([bridge](const TaskProgress& progress) {
         bridge->push(progress);
+    });
+    task->setOnExecutionSettled([bridge](const TaskProgress& signal) {
+        bridge->push(signal);
     });
     napi_get_boolean(env, true, &result);
     return result;
@@ -900,12 +927,14 @@ napi_value DownloadOnComplete(napi_env env, napi_callback_info info) {
                                             const TaskProgress& final_progress) {
         std::vector<FailedFileInfo> failed;
         int64_t duration_ms = 0;
+        size_t failed_count = 0;
         if (auto current = weak_task.lock()) {
-            failed = current->failedFiles();
+            failed_count = current->failureCount();
+            if (failed_count) failed = current->failedFiles(0, LoaderDownload::kFailurePageSize);
             duration_ms = current->durationMs();
         }
         if (!bridge->push(success, aborted, std::move(error), final_progress,
-                          std::move(failed), duration_ms)) {
+                          std::move(failed), duration_ms, failed_count)) {
             AMCL_LOG_E(LOG_TAG,
                 "Complete callback unavailable; task terminal snapshot remains queryable");
         }
@@ -916,8 +945,8 @@ napi_value DownloadOnComplete(napi_env env, napi_callback_info info) {
     const LoadState state = task->state();
     if (isTerminalState(state)) {
         bridge->push(state == LoadState::Finished, state == LoadState::Aborted,
-                     task->error(), task->computeProgress(), task->failedFiles(),
-                     task->durationMs());
+                     task->error(), task->progressSnapshot(), task->failedFiles(0, LoaderDownload::kFailurePageSize),
+                     task->durationMs(), task->failureCount());
     }
 
     napi_get_boolean(env, true, &result);
@@ -933,6 +962,50 @@ napi_value DownloadListActive(napi_env env, napi_callback_info /*info*/) {
                          createTaskSnapshot(env, tasks[i]));
     }
     return array;
+}
+
+// 单独的状态入口不构造 URL、错误清单或完整进度。记录真正消失时一并回收本 env 观察者。
+napi_value DownloadQueryStatus(napi_env env, napi_callback_info info) {
+    uint64_t id = 0;
+    std::vector<napi_value> argv;
+    if (!readTaskIdArg(env, info, 1, id, argv)) return throwErrorAndReturnNull(env, "invalid status taskId");
+    auto task = DownloadEngine::instance().getTask(id);
+    napi_value result = nullptr;
+    if (!task) {
+        if (auto* registry = getRegistry(env)) registry->closeTask(id);
+        napi_get_null(env, &result);
+        return result;
+    }
+    const auto epoch = task->selectionEpoch();
+    const bool terminal = isTerminalState(task->state());
+    napi_create_object(env, &result);
+    setInt64Prop(env, result, "executionEpoch", epoch);
+    setBoolProp(env, result, "terminal", terminal);
+    setBoolProp(env, result, "executionSettled", terminal && DownloadEngine::instance().observedSettled(id, epoch));
+    return result;
+}
+
+// 失败详情可达数千项。每轮只创建一页 JS 对象，代次或任务不符时拒绝混读。
+napi_value DownloadFailurePage(napi_env env, napi_callback_info info) try {
+    size_t argc = 3;
+    napi_value argv[3];
+    double id = 0, epoch = 0, offset = 0;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
+        napi_get_value_double(env, argv[0], &id) != napi_ok || !std::isfinite(id) || id < 1 ||
+        id > kMaxSafeJsInteger || id != std::floor(id) ||
+        napi_get_value_double(env, argv[1], &epoch) != napi_ok || !std::isfinite(epoch) || epoch < 0 ||
+        epoch > kMaxSafeJsInteger || epoch != std::floor(epoch) ||
+        napi_get_value_double(env, argv[2], &offset) != napi_ok || !std::isfinite(offset) || offset < 0 ||
+        offset >= kMaxTaskFiles || offset != std::floor(offset)) return throwErrorAndReturnNull(env, "invalid failure page");
+    auto task = DownloadEngine::instance().getTask(static_cast<uint64_t>(id));
+    if (!task || !isTerminalState(task->state()) || task->selectionEpoch() != static_cast<uint64_t>(epoch))
+        return throwErrorAndReturnNull(env, "download execution replaced");
+    auto files = task->failedFiles(static_cast<size_t>(offset), LoaderDownload::kFailurePageSize);
+    if (task->selectionEpoch() != static_cast<uint64_t>(epoch) || !isTerminalState(task->state()))
+        return throwErrorAndReturnNull(env, "download execution changed");
+    return createFailedFilesSnapshot(env, files);
+} catch (...) {
+    return throwErrorAndReturnNull(env, "download failure page unavailable");
 }
 
 napi_value DownloadQueryTask(napi_env env, napi_callback_info info) {
@@ -1214,7 +1287,7 @@ napi_value DownloadFetchText(napi_env env, napi_callback_info info) {
 
 /** 限量样本只携带标量结果；不创建TSFN、任务、文件或跨env可用的取消句柄。 */
 struct TransferProbeData {
-    std::string url, user_agent = "amcl/0.1 (OHOS; libcurl/8.10.1)";
+    std::string url, user_agent = kDownloadUserAgent;
     int64_t expected_size = 0, submitted_at_ms = netThreadSteadyNowMs();
     size_t sample_bytes = 262144;
     int timeout_seconds = 5;
@@ -1357,25 +1430,8 @@ napi_value ArchiveMutateConfirmedEntry(napi_env env, napi_callback_info info) {
     } catch (...) { return throwErrorAndReturnNull(env, "archiveMutateConfirmedEntry: operation incomplete"); }
 }
 
-napi_value DownloadPublishNoReplace(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2] = {nullptr, nullptr};
-    std::string source;
-    std::string destination;
-    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
-        !readBoundedString(env, argv[0], kMaxPathBytes, source, false) ||
-        !readBoundedString(env, argv[1], kMaxPathBytes, destination, false) ||
-        containsControlChar(source) || containsControlChar(destination)) {
-        return throwErrorAndReturnNull(env,
-            "downloadPublishNoReplace: paths must be bounded strings");
-    }
-    std::filesystem::path source_path(source);
-    std::filesystem::path destination_path(destination);
-    if (!source_path.is_absolute() || !destination_path.is_absolute() ||
-        source_path.parent_path() != destination_path.parent_path()) {
-        return throwErrorAndReturnNull(env,
-            "downloadPublishNoReplace: source and destination must share a parent");
-    }
+// 同目录不覆盖发布和父目录刷盘只保留这一份实现，异步接口不会在 JS 环境里做文件操作。
+bool publishLibrary(const std::filesystem::path& source_path, const std::filesystem::path& destination_path) {
     const std::string parent = source_path.parent_path().string();
     int parent_fd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC
 #ifdef O_NOFOLLOW
@@ -1400,9 +1456,101 @@ napi_value DownloadPublishNoReplace(napi_env env, napi_callback_info info) {
         }
         ::close(parent_fd);
     }
+    return ok;
+}
+
+napi_value DownloadPublishNoReplace(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    std::string source;
+    std::string destination;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2 ||
+        !readBoundedString(env, argv[0], kMaxPathBytes, source, false) ||
+        !readBoundedString(env, argv[1], kMaxPathBytes, destination, false) ||
+        containsControlChar(source) || containsControlChar(destination)) {
+        return throwErrorAndReturnNull(env,
+            "downloadPublishNoReplace: paths must be bounded strings");
+    }
+    std::filesystem::path source_path(source);
+    std::filesystem::path destination_path(destination);
+    if (!source_path.is_absolute() || !destination_path.is_absolute() ||
+        source_path.parent_path() != destination_path.parent_path()) {
+        return throwErrorAndReturnNull(env,
+            "downloadPublishNoReplace: source and destination must share a parent");
+    }
+    const bool ok = publishLibrary(source_path, destination_path);
     napi_value result = nullptr;
     napi_get_boolean(env, ok, &result);
     return result;
+}
+
+// 加载器合并时仅传边界已检查的路径，工作线程从不接触 napi_value 或 JS 所有者。
+// 完成回调与原 Promise 绑定，调用者等待它后才能发布实例或回收安装沙箱。
+struct LibraryIo {
+    napi_deferred deferred = nullptr;
+    napi_async_work work = nullptr;
+    std::string source, target, hash;
+    bool ok = false;
+};
+
+void runLibraryIo(napi_env, void* data) noexcept {
+    auto* io = static_cast<LibraryIo*>(data);
+    try {
+        if (io->target.empty()) {
+            io->hash = computeFileSha1(io->source);
+            io->ok = !io->hash.empty();
+        } else io->ok = publishLibrary(io->source, io->target);
+    } catch (...) { io->ok = false; }
+}
+
+void finishLibraryIo(napi_env env, napi_status status, void* data) {
+    std::unique_ptr<LibraryIo> io(static_cast<LibraryIo*>(data));
+    napi_value result = nullptr;
+    if (status == napi_ok && io->ok) {
+        if (io->target.empty()) napi_create_string_utf8(env, io->hash.data(), io->hash.size(), &result);
+        else napi_get_boolean(env, true, &result);
+    }
+    if (result) napi_resolve_deferred(env, io->deferred, result);
+    else {
+        napi_value msg = nullptr, error = nullptr;
+        napi_create_string_utf8(env, io->target.empty() ? "library hash failed" : "library publish failed",
+                                NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &error);
+        napi_reject_deferred(env, io->deferred, error);
+    }
+    napi_delete_async_work(env, io->work);
+}
+
+napi_value scheduleLibraryIo(napi_env env, napi_callback_info info, bool publish) try {
+    size_t count = 2;
+    napi_value args[2]{};
+    auto io = std::make_unique<LibraryIo>();
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != (publish ? 2u : 1u) ||
+        !readBoundedString(env, args[0], kMaxPathBytes, io->source, false) || containsControlChar(io->source) ||
+        !std::filesystem::path(io->source).is_absolute()) return throwErrorAndReturnNull(env, "invalid library source");
+    if (publish && (!readBoundedString(env, args[1], kMaxPathBytes, io->target, false) ||
+        containsControlChar(io->target) || !std::filesystem::path(io->target).is_absolute() ||
+        std::filesystem::path(io->target).parent_path() != std::filesystem::path(io->source).parent_path()))
+        return throwErrorAndReturnNull(env, "invalid library destination");
+    napi_value promise = nullptr, name = nullptr;
+    if (napi_create_string_utf8(env, "downloadLibraryIo", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_promise(env, &io->deferred, &promise) != napi_ok ||
+        napi_create_async_work(env, nullptr, name, runLibraryIo, finishLibraryIo, io.get(), &io->work) != napi_ok)
+        return throwErrorAndReturnNull(env, "failed to prepare library work");
+    if (napi_queue_async_work(env, io->work) != napi_ok) {
+        napi_delete_async_work(env, io->work);
+        return throwErrorAndReturnNull(env, "failed to queue library work");
+    }
+    io.release();
+    return promise;
+} catch (...) { return throwErrorAndReturnNull(env, "library work unavailable"); }
+
+napi_value DownloadHashLibrary(napi_env env, napi_callback_info info) {
+    return scheduleLibraryIo(env, info, false);
+}
+
+napi_value DownloadPublishLibrary(napi_env env, napi_callback_info info) {
+    return scheduleLibraryIo(env, info, true);
 }
 
 napi_value DownloadSetCaBundle(napi_env env, napi_callback_info info) {
@@ -1547,12 +1695,16 @@ void registerDownloadNapi(napi_env env, napi_value exports) {
         DL_NAPI_FUNC("downloadOnComplete",      DownloadOnComplete),
         DL_NAPI_FUNC("downloadListActive",      DownloadListActive),
         DL_NAPI_FUNC("downloadQueryTask",       DownloadQueryTask),
+        DL_NAPI_FUNC("downloadQueryStatus",     DownloadQueryStatus),
+        DL_NAPI_FUNC("downloadFailurePage",     DownloadFailurePage),
         DL_NAPI_FUNC("downloadDetachCallbacks", DownloadDetachCallbacks),
         DL_NAPI_FUNC("downloadShutdown",        DownloadShutdown),
         DL_NAPI_FUNC("downloadSetCaBundle",     DownloadSetCaBundle),
         DL_NAPI_FUNC("downloadComputeFileSha1", DownloadComputeFileSha1),
         DL_NAPI_FUNC("archiveMutateConfirmedEntry", ArchiveMutateConfirmedEntry),
         DL_NAPI_FUNC("downloadPublishNoReplace", DownloadPublishNoReplace),
+        DL_NAPI_FUNC("downloadHashLibrary",      DownloadHashLibrary),
+        DL_NAPI_FUNC("downloadPublishLibrary",   DownloadPublishLibrary),
         // Phase 3 (S2-2): metadata fetch through engine
         DL_NAPI_FUNC("downloadFetchText",       DownloadFetchText),
         DL_NAPI_FUNC("downloadProbeTransfer",   DownloadProbeTransfer),

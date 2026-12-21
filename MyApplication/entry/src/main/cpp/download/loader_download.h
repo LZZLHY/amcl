@@ -29,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <condition_variable>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -48,6 +49,12 @@ struct TaskProgress {
     int                  files_done       = 0;
     int                  files_total      = 0;
     int64_t              bytes_done       = 0;
+    // 校验完成工作量、命中量和实际写入响应正文彼此独立，重试、断点不能伪造新的传输。
+    int64_t              verified_bytes   = 0;
+    int                  verified_files   = 0;
+    int64_t              received_bytes   = 0;
+    int64_t              cached_bytes     = 0;
+    bool                 execution_settled = false;
     int64_t              bytes_total      = 0;     // -1 = 部分文件 size 未知
     // v5 新增：剩余秒数。-1 = 未知（bytes_total 未知或速度为 0）
     int64_t              eta_seconds      = -1;
@@ -79,13 +86,32 @@ public:
                                                  DownloadExceptionPtr err,
                                                  const TaskProgress& final_progress)>;
 
+    // 仅限现代哈希寻址资源。传递有界的摘要/长度行和来源前缀，后台还原普通 NetFile 规格；
+    // 不携带 URL 凭据、单次授权、目录名或可执行选项，旧版按名称落盘仍用通用规格。
+    // 整批按不可变路径登记写入权。命中时只保留本地事实，缺件才构造 URL 和传输对象。
+    struct ObjectEntry {
+        std::string path;
+        int64_t expected_size = -1;
+        int64_t local_size = -1;
+    };
+    struct ObjectBatch {
+        std::string root;
+        std::vector<std::string> bases;
+        std::string rows;
+        size_t count = 0;
+        bool ordered = false;
+    };
+
     struct Config {
         uint64_t                 task_id = 0;   // 由 Engine 生成
         std::string              name;
         std::vector<NetFile::Config> files;
+        ObjectBatch objects;
+        std::vector<ObjectEntry> object_entries;
     };
 
-    explicit LoaderDownload(Config cfg);
+    // 生产桥只登记可取消的任务，磁盘解析和文件对象构造随受管理 startup 在后台进行。
+    explicit LoaderDownload(Config cfg, bool deferred = false);
     ~LoaderDownload();
 
     LoaderDownload(const LoaderDownload&) = delete;
@@ -99,11 +125,21 @@ public:
     LoadState                  state() const { return state_.load(std::memory_order_acquire); }
     TaskProgress               computeProgress() const;
     DownloadExceptionPtr       error() const;
-    const std::vector<NetFilePtr>& files() const { return files_; }
+    // 建批期间只读空视图。文件向量完整发布后不再换址，取消和 ticker 不会读到半批。
+    const std::vector<NetFilePtr>& files() const {
+        static const std::vector<NetFilePtr> empty;
+        return prepared_.load(std::memory_order_acquire) ? files_ : empty;
+    }
+    size_t fileCount() const { return file_count_; }
+    bool prepared() const { return prepared_.load(std::memory_order_acquire); }
+    TaskProgress progressSnapshot() const;
     /** v5: 任务启动到当前（或终态）的毫秒数；未启动返回 0 */
     int64_t                    durationMs() const;
     /** v5: 聚合所有 NetState::Failed 的文件（last_error + tried_urls），供 UI 展示 */
-    std::vector<FailedFileInfo> failedFiles() const;
+    // 同一执行内按归集顺序分页。Native 直接调用者保持完整结果，桥接首帧最多传一页。
+    static constexpr size_t kFailurePageSize = 48;
+    size_t failureCount() const;
+    std::vector<FailedFileInfo> failedFiles(size_t offset = 0, size_t limit = SIZE_MAX) const;
 
     // ---- 生命周期 ----
     /** Engine 启动时调用：创建 NetFile + 设置 state=Loading */
@@ -112,8 +148,11 @@ public:
     void reportFileFinished(NetFile* f);
     /** Engine startup 在取消发生于 NetFile::start 前时，用逻辑 Aborted 收敛该文件。 */
     void reportFileAbortedBeforeStart(NetFile* f);
-    /** Engine 在实际入队时登记 NetThread，供 active_threads 做严格线程态统计。 */
-    void trackThreadsForProgress(const std::vector<NetThreadPtr>& threads);
+    /** 写入回调只做单个原子累加。保留重复传输量，不把复用的前缀、预分配区或缓存算作网络。 */
+    void recordReceived(int64_t bytes) { received_bytes_.fetch_add(bytes, std::memory_order_relaxed); }
+    /** 运行对象数与逻辑工件数分开，供宿主直接验证缓存不会被展开为完整网络任务。 */
+    size_t runtimeCount() const;
+    std::vector<NetFilePtr> activeFiles() const;
     /** 外部取消 */
     void abort();
     bool isAbortRequested() const { return abort_requested_.load(std::memory_order_acquire); }
@@ -157,14 +196,60 @@ public:
     // ---- 回调注册 ----
     void setOnStateChanged(StateChangedCb cb);
     void setOnProgressChanged(ProgressChangedCb cb);
+    /** 单独的退出提示，不向普通 Native 进度观察者发送空白进度。 */
+    void setOnExecutionSettled(ProgressChangedCb cb);
     void setOnComplete(CompleteCb cb);
 
     /** Engine 定时触发：调 computeProgress 并且如果变化超过阈值就 fire callback */
     void tickProgress();
 
 private:
-    const Config             cfg_;
+    friend class DownloadEngine;
+    // 只有创建者或初次 startup 写 cfg_.files。外界只读不变的名称、身份、数量和已发布向量。
+    Config                   cfg_;
+    const size_t             file_count_;
+    // 只对受限的哈希对象格式并行启动。普通文件和带授权的传输不进入该路径。
+    const bool               object_batch_;
+    std::atomic<bool>        prepared_{false};
+    void buildFiles_();
+    // 只由 Engine 在唯一写入权真正取得后置位；拒绝的任务不可复用以绕过冲突检查。
+    bool                     admitted_ = true;
+    // 普通查询不扫描所有资源、不进入逐文件锁。首次 tick 前展示已知数量和未知字节。
+    mutable std::mutex       snapshot_mu_;
+    TaskProgress             snapshot_;
+    bool                     terminal_snapshot_ = false;
+    void rememberProgress_(const TaskProgress& progress, bool terminal);
+    // 只在首次准备时定长，紧凑批次允许空槽。发布/读取并发写入的 shared_ptr 必须使用原子接口。
     std::vector<NetFilePtr>  files_;
+    NetFilePtr fileAt_(size_t index) const { return std::atomic_load(&files_[index]); }
+    const std::string& pathAt_(size_t index) const;
+    NetFilePtr prepareObject_(size_t index);
+    void accountCached_(size_t index, int64_t bytes);
+    void resetAccountingLocked_();
+    void accountResultLocked_(const NetFile& file, NetState state, int64_t bytes);
+    bool beginFile_(const NetFilePtr& file);
+    // 部分重试时，未领取且未选中的对象仍是本轮取消项。它们没有 NetFile，也不会有完成回调。
+    size_t settledCountLocked_() const { return completed_files_.size() + local_objects_ + skipped_objects_; }
+    LoadState resultLocked_() const;
+    void stopFiles_() noexcept;
+    std::atomic<bool> cancel_pending_{false};
+    std::atomic<bool> purge_pending_{false};
+    std::atomic<uint64_t> settled_epoch_{UINT64_MAX};
+    std::atomic<int64_t> received_bytes_{0};
+    // 存活文件仅在真正开始到收据归集期间参与进度、拆段和落盘。对象仍由定长向量保活。
+    std::unordered_set<NetFile*> active_files_;
+    static constexpr size_t kObjectHighWater = 768;
+    static constexpr size_t kObjectLowWater = 256;
+    std::condition_variable ready_for_file_;
+    int64_t plan_bytes_ = 0;
+    int64_t verified_bytes_ = 0;
+    int64_t cached_bytes_ = 0;
+    int64_t unverified_bytes_ = 0;
+    size_t unknown_sizes_ = 0;
+    size_t verified_files_ = 0;
+    size_t local_objects_ = 0;
+    size_t skipped_objects_ = 0;
+    std::vector<size_t> failed_indices_;
 
     std::atomic<LoadState>   state_{LoadState::Waiting};
     // 覆盖 Loading/终态的同步回调，防止观察到终态后抢先销毁或复位任务。
@@ -196,18 +281,8 @@ private:
     bool                     selection_enabled_{false};
     std::atomic<uint64_t>    selection_epoch_{0};
 
-    // Threads are registered exactly once when Engine enqueues them. Weak references avoid
-    // extending segment lifetime; the set prevents retry/requeue from double-counting.
-    mutable std::mutex progress_threads_mu_;
-    mutable std::vector<std::pair<const NetThread*, std::weak_ptr<NetThread>>> tracked_threads_;
-    mutable std::unordered_set<const NetThread*> tracked_thread_ids_;
-
     mutable std::mutex       mu_;
     DownloadExceptionPtr     error_;
-
-    // v4.2 P1: 预计算缓存，避免每次 tick 遍历全部文件
-    int64_t                  bytes_total_precomputed_{0};  // onStart 时一次性算好
-    bool                     all_sizes_known_{true};       // 是否所有文件都有 expected_size
 
     // 上次 tick 推送给 UI 的数据，用于比较是否值得再推
     // H-5 修复：由 mu_ 保护（与 error_ 同 mutex）。ticker 线程 + NAPI 线程
@@ -231,6 +306,7 @@ private:
 
     StateChangedCb           on_state_changed_;
     ProgressChangedCb        on_progress_changed_;
+    ProgressChangedCb        on_execution_settled_;
     CompleteCb               on_complete_;
     std::function<void(uint64_t)> on_terminal_;
 

@@ -69,6 +69,30 @@ function fixture(options={}){
 
 // SDL桌面菜单的物理组件保持挂载，但没有游戏文本需求时不取得系统IME。
 {
+  const f=fixture(); let demand='37';
+  f.runtime.bindFieldDemandReader(()=>demand); f.runtime.start();
+  const a=f.create('field'); await flush();
+  const original=f.callbacks.get('insertText');
+  assert.equal(f.runtime.operation.lease.demandIdentity,'37');
+  demand='38'; original('旧候选');
+  assert.equal(f.calls.filter(v=>v.kind==='commit').length,0,'焦点通知和心跳之前，旧回调也不能提交');
+  f.state.delayDetach=true; f.runtime.maintain(); await flush();
+  assert.equal(a.closes,1); const b=f.create('field'); await flush();
+  assert.equal(f.calls.filter(v=>v.kind==='attach').length,1,'新框须等旧系统会话撤完');
+  f.state.delayDetach=false; f.pendingDetach[0].resolve(); await flush();
+  assert.equal(f.runtime.operation.lease.demandIdentity,'38');
+  original('迟到'); f.callbacks.get('insertText')('能');
+  assert.deepEqual(f.calls.filter(v=>v.kind==='commit').map(v=>v.text),['能']);
+  b.aboutToDisappear(); await flush();
+  demand=''; const missing=f.create('field'); await flush();
+  assert.equal(missing.closes,1,'没有活动 SDL 文本框不能借以后出现的需求提交');
+  assert.equal(f.calls.filter(v=>v.kind==='attach').length,2);
+  const chat=f.create('chat'); await flush();
+  assert.equal(f.runtime.operation.lease.demandIdentity,'','聊天保持独立的显式会话');
+  chat.aboutToDisappear(); await flush();
+}
+
+{
   const f=fixture(); let wanted='';
   f.runtime.bindPhysicalDemandReader(()=>wanted); f.runtime.setPhysicalDemandIdentity(''); f.runtime.start();
   const hard=f.create(); await flush();
@@ -380,6 +404,18 @@ console.log('ENTRY_SOFT_CONTEXT_CASES_PASS real Runtime callbacks/resource/lease
   assert.ok(lease);f.state.route='legacy';soft.cancel();await flush();
   assert.equal(f.calls.some(x=>x.kind==='legacy'),false);assert.equal(soft.closes,1);assert.equal(modal.releaseEntryTouchModal(lease),true);
   soft.aboutToDisappear();console.log('PASS actual modal broker prevents ordinary fallback while UI closes');
+}
+
+// 单次超过 4096 标量的真实 IMF 提交必须有序交付，跨界的代理对不能被截断。
+{
+  const f=fixture();f.runtime.start();const hard=f.create();await flush();
+  for(const message of ['a'.repeat(4097),'a'.repeat(4095)+'😀'+'汉'.repeat(4097)]){
+    f.calls.length=0;f.callbacks.get('insertText')(message);
+    const parts=f.calls.filter(c=>c.kind==='commit').map(c=>c.text);
+    assert.equal(parts.join(''),message);assert.ok(parts.length>1&&parts.every(p=>Array.from(p).length<=4096));
+    assert.ok(parts.every(p=>!/[\uD800-\uDBFF]$/.test(p)));
+  }
+  hard.aboutToDisappear();await flush();
 }
 
 /** 非prepared的真实UI资源请求只能Pending；显式start才真实取得controller与Native lease。 */

@@ -50,6 +50,8 @@ export enum AppMessageActionType {
   OPEN_ERROR_SHEET = 1,
   /** 打开某个页面，payload = 路由 url。 */
   OPEN_PAGE = 2,
+  /** 官网消息只携带本地已校验的稳定 ID，绝不把服务端字段解释为路由。 */
+  OPEN_ANNOUNCEMENT = 3,
 }
 
 /** 消息的点击行为。 */
@@ -280,6 +282,21 @@ export class AppMessageStore {
     });
   }
 
+  /** 合并完整远程快照。使用写队列内的最新已读状态，清单无变化时不反复唤醒铃铛。 */
+  async reconcileAnnouncements(items: AppMessage[], first: string[]): Promise<void> {
+    await this.change_((list: AppMessage[]): AppMessage[] => {
+      const next = list.filter((v: AppMessage): boolean => v.action.type !== AppMessageActionType.OPEN_ANNOUNCEMENT);
+      for (const item of items) {
+        const old = list.find((v: AppMessage): boolean => v.id === item.id);
+        if (!old && !first.includes(item.id)) continue;
+        if (old) { item.read = old.read; item.createdAt = old.createdAt; }
+        next.push(item);
+      }
+      next.sort((a: AppMessage,b: AppMessage): number => b.createdAt-a.createdAt);
+      return trimMessages(next,APP_MESSAGE_CAPACITY);
+    });
+  }
+
   /** 标记单条已读。返回是否有变化。 */
   async markRead(id: string, expected?: AppMessage): Promise<boolean> {
     let changed = false;
@@ -329,6 +346,7 @@ export class AppMessageStore {
       if (p === null) throw new Error('消息存储未就绪');
       const before: string = JSON.stringify(this.list_);
       const next: AppMessage[] = change(deserializeMessages(before));
+      if (JSON.stringify(next) === before) return;
       try {
         await p.put(PREF_KEY_LIST, JSON.stringify(next));
         await p.flush();

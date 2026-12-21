@@ -1,5 +1,96 @@
 # 存储、通知、技术支持及备份
 
+### exportActivityEvidence
+
+通过系统保存面板导出指定活动的脱敏 ZIP，区分已保存、取消和错误。 用 getActivityChoiceOutcome 回读本次结果。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'exportActivityEvidence' --args '{"arg1":42}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"integer","description":"原产品账本中的活动号"}},"required":["arg1"],"additionalProperties":false}
+```
+
+执行返回值
+
+返回 `activityId` 时，该值等于原请求的 `arg1`（activityId）。
+
+当请求参数为 `{"activityId":42}` 时：
+- `{"state":"needsUser","operationRef":"1aab259c-0932-4109-8776-70b808c03009","activityId":42,"operation":"exportActivityEvidence","reason":"evidenceChoice"}`
+- `{"state":"busy","reason":"pendingChoices"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+当请求参数为 `{"activityId":42}` 时：
+- `{"operationRef":"1aab259c-0932-4109-8776-70b808c03009","activityId":42,"operation":"exportActivityEvidence","state":"needsUser","reason":"evidenceChoice"}`
+当请求参数为 `{"activityId":42}` 时：
+- `{"operationRef":"1aab259c-0932-4109-8776-70b808c03009","operation":"exportActivityEvidence","activityId":42,"state":"busy","reason":"existingChoice"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","busy","unavailable","failed","unknown"]},"reason":{"type":"string"},"operationRef":{"type":"string","minLength":1},"activityId":{"type":"integer"},"operation":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["operationRef","activityId","operation"]}},{"if":{"required":["state","reason"],"properties":{"state":{"const":"needsUser"},"reason":{"const":"evidenceChoice"}}},"then":{"required":["operationRef","operation","activityId"],"properties":{}}},{"if":{"required":["state","reason"],"properties":{"state":{"const":"busy"},"reason":{"const":"existingChoice"}}},"then":{"required":["operationRef","operation","activityId"],"properties":{}}}]}
+```
+
+### reviewActivityShare
+
+在设备上预览要发送的文件和目标，取得玩家的实际决定；用 readActivity 查询接收结果。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'reviewActivityShare' --args '{"arg1":42,"arg2":"logshare"}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"integer","description":"原产品账本中的活动号"},"arg2":{"type":"string","description":"公开分享或允许渠道的作者反馈","maxLength":16384,"enum":["logshare","author"]}},"required":["arg1","arg2"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
+```
+
+执行返回值
+
+返回 `activityId` 时，该值等于原请求的 `arg1`（activityId）。
+
+当请求参数为 `{"activityId":42,"destination":"logshare"}` 时：
+- `{"state":"needsUser","surface":"sharePreview","activityId":42,"operationRef":"share-1"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+当请求参数为 `{"activityId":42,"destination":"logshare"}` 时：
+- `{"surface":"sharePreview","activityId":42,"operationRef":"share-1","state":"needsUser"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","unavailable","busy","unknown","failed"]},"reason":{"type":"string"},"surface":{"type":"string"},"activityId":{"type":"integer"},"operationRef":{"type":"string","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["surface","activityId","operationRef"]}},{"if":{"required":["state","surface"],"properties":{"state":{"const":"needsUser"},"surface":{"const":"sharePreview"}}},"then":{"required":["activityId","operationRef"],"properties":{}}}]}
+```
+
+### readHistoricalAnalysis
+
+检查本地是否保留旧分析报告，存在时打开真实报告阅读页。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readHistoricalAnalysis' --args '{"arg1":1}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"integer","description":"原产品账本中的活动号"}},"required":["arg1"],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","available":false}`
+- `{"state":"needsUser","available":true,"surface":"historicalReport","identifiedSource":true,"completedAt":1795456400000}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"available":{"type":"boolean"},"completedAt":{"type":"integer"},"surface":{"type":"string"},"identifiedSource":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["available"]}},{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["available","surface","identifiedSource","completedAt"]}}]}
+```
+
 ### readActivityStorage
 
 通过生产活动账本读取已用字节数、各组数量与提醒阈值，不能读取时报告缺口。
@@ -239,86 +330,4 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ```json
 {"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","failed","unavailable","unknown"]},"reason":{"type":"string"}},"additionalProperties":true}
-```
-
-### readActivityFindings
-
-读取该次活动的真实本地诊断线索，返回原文件及行号、严重度和证据缺口。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readActivityFindings' --args '{"arg1":1}')
-```
-
-```json
-{"type":"object","properties":{"arg1":{"type":"integer","description":"本次产品活动号"}},"required":["arg1"],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","findings":[],"gaps":0}`
-- `{"state":"partial","findings":[],"gaps":1}`
-- `{"state":"initializing"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"findings":[],"gaps":0,"state":"ready"}`
-- `{"findings":[],"gaps":1,"state":"partial"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","partial","initializing","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"fileId":{"type":"string"},"line":{"type":"integer"},"endLine":{"type":"integer"},"level":{"type":"integer"},"count":{"type":"integer"},"title":{"type":"string"}},"required":["fileId","line","endLine","level","count","title"]}},"gaps":{"type":"integer"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["findings","gaps"]}},{"if":{"properties":{"state":{"const":"partial"}}},"then":{"required":["findings","gaps"]}},{"if":{"required":["state"],"properties":{"state":{"const":"ready"}}},"then":{"required":["findings","gaps"],"properties":{"gaps":{"const":0}}}},{"if":{"required":["state"],"properties":{"state":{"const":"partial"}}},"then":{"required":["findings","gaps"],"properties":{"gaps":{"minimum":1}}}}]}
-```
-
-### readLauncherDiagnostics
-
-读取启动器脱敏诊断摘要的可用性和版本；具体内容由用户在应用中阅读。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readLauncherDiagnostics' --args '{}')
-```
-
-```json
-{"type":"object","properties":{},"required":[],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","version":"1.0.8-pre2","summaryCharacters":842,"logPanelVisible":false}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"version":{"type":"string"},"summaryCharacters":{"type":"integer"},"logPanelVisible":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["version","summaryCharacters","logPanelVisible"]}}]}
-```
-
-### readSystemBackupStatus
-
-查询本机已安装包的系统备份扩展配置以及应用最近实际收到的备份、恢复回调。备份由系统发起，回调不证明系统归档完成或某个世界已恢复。
-
-执行参数
-
-```text
-exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readSystemBackupStatus' --args '{}')
-```
-
-```json
-{"type":"object","properties":{},"required":[],"additionalProperties":false}
-```
-
-执行返回值
-
-- `{"state":"ready","allowed":true,"initiator":"system","lastBackupCallback":{"state":"notObserved"},"lastRestoreCallback":{"state":"notObserved"},"systemOutcome":"notReportedByExtension"}`
-- `{"state":"unavailable","reason":"launcherNotReady"}`
-- `{"state":"unknown","reason":"operationUnconfirmed"}`
-- `{"state":"busy","reason":"anotherRequest"}`
-- `{"state":"failed","reason":"invalidArguments"}`
-
-```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","unavailable","unknown","busy","failed"]},"reason":{"type":"string"},"allowed":{"type":"boolean"},"initiator":{"const":"system"},"lastBackupCallback":{"type":"object","properties":{"state":{"enum":["observed","notObserved","unreadable"]},"at":{"type":"integer"}},"required":["state"]},"lastRestoreCallback":{"type":"object","properties":{"state":{"enum":["observed","notObserved","unreadable"]},"at":{"type":"integer"}},"required":["state"]},"systemOutcome":{"const":"notReportedByExtension"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["allowed","initiator","lastBackupCallback","lastRestoreCallback","systemOutcome"]}}]}
 ```

@@ -1,9 +1,9 @@
 {
   "schema": 2,
-  "sha256": "3f0d56f60fc6b2940759b0f3484384a8370fd3d0333d0d3043942de3944675e6",
-  "size": 30631,
+  "sha256": "1129234f4e369d04081a1a55abfa8750260f5bf940e67a722b062e3010c86de0",
+  "size": 33222,
   "javaOutputRelease": 21,
-  "compileOnlyLockSha256": "92675dba5443c7232e6ab76522d7480562933428d2f6ae800b2207e1d3ea19f2",
+  "compileOnlyLockSha256": "2d7a009402f0a937f046d93faec5209ab64e42d1374bdf321881e1629590b71b",
   "compileClasspath": [
     {
       "position": 0,
@@ -44,14 +44,14 @@
     {
       "position": 6,
       "path": "prebuilt/lwjgl3/jars/lwjgl.jar",
-      "size": 1273767,
-      "sha256": "8d35ad76334c86b037aa57bc73c8e7f32a4a6b0655e59f9a3b3d32d3d3f7bcf3"
+      "size": 1274323,
+      "sha256": "25c4e24cdb42e9773a5e5ebbaf7f3faa432df94edca51e2e23cc0a8fc8bc2a05"
     },
     {
       "position": 7,
       "path": "prebuilt/lwjgl3/jars/lwjgl-opengl.jar",
-      "size": 954157,
-      "sha256": "027beefe18102b6393236ec632aeb5533c02ce788b4fdcb678018cc22bfdafbf"
+      "size": 954155,
+      "sha256": "fe2c71b7570f5786ad58d3cb9026244f9703a13e959dd0ee66687a1dcb182b7d"
     },
     {
       "position": 8,
@@ -382,20 +382,26 @@
       "path": "compile-only/libraries/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar",
       "size": 69908,
       "sha256": "7b751d952061954d5abfed7181c1f645d336091b679891591d63329c622eb832"
+    },
+    {
+      "position": 63,
+      "path": "compile-only/controlify-3.5.3+mc26.3-universal.jar",
+      "size": 6410187,
+      "sha256": "bc759f557d122079bb9078741065935bf3aa9bfd5e60b414e242633c0dded86a"
     }
   ],
   "sources": [
     {
       "path": "scripts/build-game-compat.py",
-      "sha256": "8ea2b15eb8411937a47d6d4fbfab7d5ecffeffbb5b5930a87d4bcd71bf4bba4b"
+      "sha256": "f74180c1ca7107cab4e9685f0617392ecaa61eeec833e975ad8927102ebd786c"
     },
     {
       "path": "scripts/lib/game_compat_inputs.py",
-      "sha256": "185b696019ce622ce1cd6ec9a5076b0251333e82defbdb5cd5c65896dcdee433"
+      "sha256": "f016b49a11032c14463ef79e683e70d685599f933e77535606ec45ea10fd1667"
     },
     {
       "path": "scripts/lib/game_compat_sessions.py",
-      "sha256": "89005b054576d69b06792e715e820e1c2a70914ab0f4b1461a53719cf18a862c"
+      "sha256": "b53cdc6a4e3581796e799dd4ba5f48b6c62ec344d37cfd1045d970eca1f4ccf5"
     },
     {
       "path": "scripts/lib/build_dependencies.py",
@@ -403,11 +409,11 @@
     },
     {
       "path": "prebuilt/runtime-compat/threading-inputs.json",
-      "sha256": "92675dba5443c7232e6ab76522d7480562933428d2f6ae800b2207e1d3ea19f2"
+      "sha256": "2d7a009402f0a937f046d93faec5209ab64e42d1374bdf321881e1629590b71b"
     },
     {
       "path": "prebuilt/lwjgl3/modern-slot.manifest.json",
-      "sha256": "c43c04fa66ea40a22e542fe157b82b1278782d4814ec72233527d223371b9758"
+      "sha256": "4bcce493cf49a46562a92455b424e6adf88b80a4b3961233882159e5e768f0de"
     },
     {
       "path": "scripts/lwjgl-stack-backfill/lib/sources.json",
@@ -419,7 +425,7 @@
     },
     {
       "path": "prebuilt/runtime-compat/src/com/amcl/compat/CompatMixinPlugin.java",
-      "sha256": "33546bbd444d48e8b2b468146adbe82f6ae5651bb000e412147b18a5b037aad0"
+      "sha256": "d0688d782e673c94dbb7fdbaf8684bcaa33b7276bb9352445c7a77b1ad6f50de"
     },
     {
       "path": "prebuilt/runtime-compat/src/com/amcl/compat/CreateFlyPacketThreading26.java",
@@ -432,6 +438,10 @@
     {
       "path": "prebuilt/runtime-compat/src/com/amcl/compat/DeferredResize.java",
       "sha256": "4ef71f492b1e3e0ef937ce5288e14119d946f519869d714ad537e553f11cf4ca"
+    },
+    {
+      "path": "prebuilt/runtime-compat/src/com/amcl/compat/mixin/ControlifySdlManagerMixin.java",
+      "sha256": "499449d1577420cb5e82bcc6a5c63d26da37581134ea01259c5cddf8212a9f7b"
     },
     {
       "path": "prebuilt/runtime-compat/src/com/amcl/compat/mixin/CreateFlyClientPacketThreadingMixin.java",
@@ -463,7 +473,7 @@
     },
     {
       "path": "prebuilt/runtime-compat/resources/fabric.mod.json",
-      "sha256": "7730e8f786de08adb903a88ff8c33ba7a1885930f718379473d70d5e14f22409"
+      "sha256": "76989c805893757e56d7611aae34978493f45d33fc6ccda6c461476859fbf53e"
     }
   ]
 }

@@ -28,7 +28,8 @@ import {
 const TAG = 'DownloadTaskRegistry';
 
 /** 监听器签名：任意 task 增/删/状态变化时被调用 */
-export type RegistryListener = () => void;
+// true 只表示同一批活动卡片的进度字段有变化，未带参数的原有监听器继续收到所有事件。
+export type RegistryListener = (progressOnly?: boolean) => void;
 
 class PendingStart {
   /** 首次执行/重试开启新活动，暂停恢复沿用同一活动。 */
@@ -55,11 +56,12 @@ export class DownloadTaskRegistry {
   private adapters_: Map<string, UnifiedDownloadAdapter> = new Map();
   /** 等待旧 Native 释放的准入预约；异步等待期间同 ID 仍只能有一个候选 owner。 */
   private admissions_: Map<string, UnifiedDownloadAdapter> = new Map();
-  /** 排队取消也可能清理持久现场，结束前不允许 retry/remove/同 ID 入队。 */
-  private queuedCancellations_: Map<string, Promise<void>> = new Map();
+  /** 排队和暂停任务都已离开运行槽，由取消者独占原活动，直至清理和结束记录已交接。 */
+  private cancellations_: Map<string, Promise<void>> = new Map();
   /** 维持插入顺序的 id 数组（Map.values() 顺序在 ArkTS 严格模式下不保证） */
   private orderedIds_: string[] = [];
   private listeners_: RegistryListener[] = [];
+  private progressOnly_: boolean = true;
   /** Registry 层任务并发上限；native 内部线程并发仍由引擎自行控制。 */
   maxConcurrent: number = 3;
   private waitingIds_: string[] = [];
@@ -92,7 +94,7 @@ export class DownloadTaskRegistry {
   /** 在同一 ArkTS 事件循环内原子检查并封住新入队，返回幂等释放函数。 */
   acquireReplacementLease(): () => void {
     if (this.replacementHeld_ || this.activeCount() > 0 || this.waitingCount() > 0 ||
-      this.runningIds_.length > 0 || this.pendingStarts_.size > 0 || this.admissions_.size > 0 || this.queuedCancellations_.size > 0) {
+      this.runningIds_.length > 0 || this.pendingStarts_.size > 0 || this.admissions_.size > 0 || this.cancellations_.size > 0) {
       throw new Error('下载、解压或文件安装任务尚未结束，请完成后再更新应用');
     }
     this.replacementHeld_ = true;
@@ -132,6 +134,30 @@ export class DownloadTaskRegistry {
     }
   }
 
+  /**
+   * 首页一次安装可跨越多次暂停。普通 enqueue 仍在每次 action 结束时归还文件预约，
+   * 仅原安装的完成通知继续等待，避免暂停误触发 Fabric API，或把后来重试当成原请求成功。
+   */
+  async enqueueVersionInstall(adapter: UnifiedDownloadAdapter): Promise<void> {
+    await this.enqueue(adapter);
+    const view = adapter.view;
+    if (view.state === UnifiedTaskState.DONE) return;
+    const original = view.startedAtMs;
+    await new Promise<void>((resolve, reject): void => {
+      const observe = (): void => {
+        const replaced = this.adapters_.get(view.id) !== adapter || view.startedAtMs !== original;
+        if (!replaced && (this.runningIds_.indexOf(view.id) >= 0 || this.isCancelling(view.id) ||
+          !isTerminalState(view.state))) return;
+        // 通知时仍在遍历监听器，下一微任务再解除订阅，避免跳过相邻观察者。
+        Promise.resolve().then((): void => this.removeListener(observe));
+        if (!replaced && view.state === UnifiedTaskState.DONE) resolve();
+        else reject(new Error(replaced ? '原安装任务已变化' : view.errorMessage || '已取消'));
+      };
+      this.addListener(observe);
+      observe();
+    });
+  }
+
   /** 原入队算法；外层预约同时覆盖异步旧 owner 清理等待。 */
   private enqueueInternal_(adapter: UnifiedDownloadAdapter): Promise<void> {
     if (this.replacementHeld_) return Promise.reject(new Error('应用正在更新，暂不可开始文件任务'));
@@ -140,11 +166,11 @@ export class DownloadTaskRegistry {
       return Promise.reject(new Error('adapter.view.id 不能为空'));
     }
     if (this.admissions_.has(id)) return Promise.reject(new Error('任务正在等待旧下载资源释放：' + adapter.view.title));
-    if (this.queuedCancellations_.has(id)) return Promise.reject(new Error('任务仍在结束：' + adapter.view.title));
+    if (this.cancellations_.has(id)) return Promise.reject(new Error('任务仍在结束：' + adapter.view.title));
 
     let existing = this.adapters_.get(id);
     if (existing) {
-      if (!isTerminalState(existing.view.state)) {
+      if (!isTerminalState(existing.view.state) || this.runningIds_.indexOf(id) >= 0) {
         AppLogger.warn(TAG, `enqueue rejected: task id=${id} already active (state=${existing.view.state})`, null, LOG_DOMAIN_DOWNLOAD);
         return Promise.reject(new Error('任务 "' + adapter.view.title + '" 已在进行中'));
       }
@@ -191,6 +217,24 @@ export class DownloadTaskRegistry {
       this.removeInternal_(id);
     }
     return this.commitEnqueue_(id, adapter);
+  }
+
+  /** 冷启动只把未结安装登记成可操作的卡片，不开账、不占队列槽、不写目录。已有任务永远优先。
+   * 扫描结果可跨事件轮，提交时再次核对同名、待准入、停止中和已有卡片，并且只刷新列表一次。 */
+  restoreInactive(tasks: UnifiedDownloadAdapter[]): number {
+    if (this.replacementHeld_) return 0;
+    let added = 0;
+    for (const task of tasks) {
+      const view = task.view;
+      if (!view.restored || view.startedAtMs !== 0 || view.category !== TaskCategory.MODPACK ||
+          (view.state !== UnifiedTaskState.PAUSED && view.state !== UnifiedTaskState.DONE) ||
+          this.adapters_.has(view.id) || this.admissions_.has(view.id) || this.cancellations_.has(view.id)) continue;
+      this.adapters_.set(view.id, task);
+      this.orderedIds_.push(view.id);
+      added++;
+    }
+    if (added > 0) this.notify();
+    return added;
   }
 
   /** 真正落地入队（adapters_ 登记 + waiting/pending 配对 + drain）。 */
@@ -272,10 +316,15 @@ export class DownloadTaskRegistry {
     }
   }
 
-  /** 原取消算法；外层只管理进程生存期预约，不改变任务归属与错误处理。 */
+  /** 选择确认会先持久化计划，须在写入前检查取消是否仍占用本任务。 */
+  isCancelling(id: string): boolean {
+    return this.cancellations_.has(id);
+  }
+
+  /** 运行中的生产者在 executeAttempt_ 收尾。已经交还运行槽的任务由取消请求收尾。 */
   private cancelInternal_(id: string, cleanupFiles: boolean, onStarted?: (owner: UnifiedDownloadAdapter) => void): Promise<void> {
     if (this.replacementHeld_) return Promise.reject(new Error('应用正在更新，暂不可修改文件任务'));
-    let cancelling = this.queuedCancellations_.get(id);
+    let cancelling = this.cancellations_.get(id);
     if (cancelling !== undefined) return cancelling;
     const ownerId = this.attachedOwners_.get(id);
     if (ownerId !== undefined) return this.cancel(ownerId, cleanupFiles,onStarted);
@@ -309,36 +358,75 @@ export class DownloadTaskRegistry {
       let adapter: UnifiedDownloadAdapter = a;
       // 先登记取消 owner，再调用可能同步通知的 adapter，避免重入启动下一轮。
       if (pending?.newAttempt === true || adapter.view.startedAtMs <= 0) adapter.view.startedAtMs = this.reserveActivityId();
-      // 等候中的重试现在已有单独的取消活动号，回执不得借用父活动。
-      if (onStarted) onStarted(adapter);
-      let completion = (async (): Promise<void> => {
+      // 回调可同步触发清理或再次取消。先登记本次清理，再报告独立的活动号。
+      const completion = Promise.resolve().then(async (): Promise<void> => {
+        if (onStarted) onStarted(adapter);
         // 排队取消仍是一条真实用户结果。先建立身份，再等待适配器清理，最后持久封账。
         try { await getTaskActivityOwner().beginTask(adapter.view); }
         catch (error) { AppLogger.warn(TAG, '排队取消活动开账失败，取消仍继续', error, LOG_DOMAIN_DOWNLOAD); }
         await adapter.cancel(cleanupFiles);
-      })()
+      })
         .catch((e: Error): void => { adapter.view.errorMessage = e.message; })
         .finally(async (): Promise<void> => {
           adapter.view.state = UnifiedTaskState.ABORTED;
           await getTaskActivityOwner().finishTask(adapter.view);
-          this.queuedCancellations_.delete(id);
+          this.cancellations_.delete(id);
           this.enableRecovery_(adapter);
           this.notify();
         });
-      this.queuedCancellations_.set(id, completion);
+      this.cancellations_.set(id, completion);
       if (pending) pending.reject(new Error('已取消'));
       this.updateQueuePositions_();
       this.notify();
       this.drainQueue_();
       return completion;
     }
-    if (onStarted) onStarted(a);
-    return a.cancel(cleanupFiles).then(() => this.notify());
+    if (a.view.state === UnifiedTaskState.PAUSED) {
+      // 等待确认的任务可能早已交还运行槽。先登记，再允许适配器同步通知页面。
+      const adapter: UnifiedDownloadAdapter = a;
+      const activityId = adapter.view.startedAtMs;
+      const completion = Promise.resolve().then(async (): Promise<void> => {
+        if (onStarted) onStarted(adapter);
+        try {
+          await adapter.cancel(cleanupFiles);
+        } finally {
+          // 取消失败不能伪造 ABORTED。仅接管本次活动的真实终态，写盘失败沿用原补写队列。
+          if (this.adapters_.get(id) === adapter && adapter.view.startedAtMs === activityId &&
+            isTerminalState(adapter.view.state)) {
+            await getTaskActivityOwner().finishTask(adapter.view);
+          }
+        }
+      }).finally((): void => {
+        this.cancellations_.delete(id);
+        this.notify();
+      });
+      this.cancellations_.set(id, completion);
+      return completion;
+    }
+    // 运行中也先登记唯一收尾操作，再进入可能同步回调的适配器。重复点击返回原 Promise。
+    const adapter = a;
+    const activity = adapter.view.startedAtMs;
+    const completion = Promise.resolve().then(async (): Promise<void> => {
+      if (this.adapters_.get(id) !== adapter || adapter.view.startedAtMs !== activity ||
+          isTerminalState(adapter.view.state)) return;
+      if (onStarted) onStarted(adapter);
+      await adapter.cancel(cleanupFiles);
+    }).finally((): void => {
+      if (this.cancellations_.get(id) === completion) this.cancellations_.delete(id);
+      if (this.adapters_.get(id) === adapter && adapter.view.startedAtMs === activity) {
+        adapter.view.cancelling = false;
+        this.notify();
+      }
+    });
+    this.cancellations_.set(id, completion);
+    adapter.view.cancelling = true;
+    this.notify();
+    return completion;
   }
 
   pause(id: string): Promise<void> {
     let a = this.adapters_.get(id);
-    if (!a || !a.view.canPause || a.view.state === UnifiedTaskState.WAITING) return Promise.resolve();
+    if (!a || this.isCancelling(id) || !a.view.canPause || a.view.state === UnifiedTaskState.WAITING) return Promise.resolve();
     return a.pause().then(() => this.notify());
   }
 
@@ -386,9 +474,6 @@ export class DownloadTaskRegistry {
     const previousState: string = adapter.view.state;
     const previousActivity: number = adapter.view.startedAtMs;
     let invoked: boolean = false;
-    // 在出队重设 startedAtMs 之前保存上次尝试身份；暂停恢复不建立新的重试关系。
-    adapter.view.parentActivityId = adapter.view.startedAtMs;
-    adapter.view.activityRelation = 'retry';
     return this.scheduleAction_(id, UnifiedTaskState.PREPARING,
       (): Promise<void> => {
         invoked = true;
@@ -426,7 +511,7 @@ export class DownloadTaskRegistry {
   /** 原 FIFO 调度；调用方保留持续预约直到实际 action 的 finally 结束。 */
   private scheduleReservedAction_(id: string, startState: string, action: () => Promise<void>, newAttempt: boolean = false): Promise<void> {
     if (this.replacementHeld_) return Promise.reject(new Error('应用正在更新，暂不可恢复文件任务'));
-    if (this.queuedCancellations_.has(id)) return Promise.reject(new Error('任务仍在取消收尾，请稍后重试'));
+    if (this.cancellations_.has(id)) return Promise.reject(new Error('任务仍在取消收尾，请稍后重试'));
     let a = this.adapters_.get(id);
     if (!a) return Promise.reject(new Error('任务不存在: ' + id));
     if (this.pendingStarts_.has(id) || this.runningIds_.indexOf(id) >= 0) {
@@ -446,6 +531,30 @@ export class DownloadTaskRegistry {
       AppLogger.warn(TAG,
         `scheduleAction_: removed stale waiting entry for id=${id} before re-enqueue`,
         null, LOG_DOMAIN_DOWNLOAD);
+    }
+    // 保留材料的取消与失败后重选都可走 resume；只有仍开着的暂停活动才能复用旧号。
+    // 准入失败不改父子关系，排队取消与真正出队沿用同一判定。
+    if (a.view.startedAtMs > 0) {
+      if (a.view.state === UnifiedTaskState.PAUSED) {
+        newAttempt = !getTaskActivityOwner().hasOpenTask(a.view.startedAtMs);
+      } else if (isTerminalState(a.view.state)) {
+        newAttempt = true;
+      }
+      if (newAttempt) {
+        a.view.parentActivityId = a.view.startedAtMs;
+        a.view.activityRelation = 'retry';
+      }
+    }
+    // 调度器受理即收回原来的继续和重试资格。排队、开账都可能跨事件轮，不能等到
+    // adapter.start 才隐藏旧操作。准入拒绝在本段之前返回，原卡仍能重试或恢复。
+    a.view.canResume = false;
+    a.view.canRetry = false;
+    a.view.canPause = false;
+    if (a.view.category === TaskCategory.MODPACK) {
+      a.view.restored = false;
+      a.view.canCancel = true;
+      a.view.progressPending = true;
+      a.view.currentLabel = '等待开始安装';
     }
     a.view.state = UnifiedTaskState.WAITING;
     a.view.queuePosition = 0;
@@ -584,7 +693,7 @@ export class DownloadTaskRegistry {
   /** 主动把已 finalize 的任务从清单移除（用户点"清理"） */
   remove(id: string): void {
     if (this.replacementHeld_) return;
-    if (this.queuedCancellations_.has(id) || this.admissions_.has(id) || this.runningIds_.indexOf(id) >= 0) return;
+    if (this.cancellations_.has(id) || this.admissions_.has(id) || this.runningIds_.indexOf(id) >= 0) return;
     let a = this.adapters_.get(id);
     if (!a) return;
     if (!isTerminalState(a.view.state)) {
@@ -603,11 +712,13 @@ export class DownloadTaskRegistry {
     let terminalIds: string[] = [];
     for (let id of this.orderedIds_) {
       let a = this.adapters_.get(id);
-      if (a && isTerminalState(a.view.state)) terminalIds.push(id);
+      // 可恢复的安装需用户单独明确放弃。批量清理仅移除无需后续处理的历史。
+      if (a && isTerminalState(a.view.state) && !a.view.resumableInstall) terminalIds.push(id);
     }
     for (let id of terminalIds) {
       let a = this.adapters_.get(id);
-      if (!a || !this.tryPurgeNativeOwner_(id, a)) continue;
+      if (!a || !isTerminalState(a.view.state) || this.cancellations_.has(id) ||
+        this.admissions_.has(id) || this.runningIds_.indexOf(id) >= 0 || !this.tryPurgeNativeOwner_(id, a)) continue;
       this.removeInternal_(id);
       removed++;
     }
@@ -694,7 +805,7 @@ export class DownloadTaskRegistry {
     let n = 0;
     for (let id of this.orderedIds_) {
       let a = this.adapters_.get(id);
-      if (a && isInProgressState(a.view.state)) n++;
+      if (a && !a.view.restored && isInProgressState(a.view.state)) n++;
     }
     return n;
   }
@@ -778,11 +889,15 @@ export class DownloadTaskRegistry {
    *
    * adapter 调用方：所有 adapter 在 progress / 阶段变化回调里调本方法。
    */
-  notifyChange(): void {
+  notifyChange(progressOnly: boolean = false): void {
+    // 同一节流窗口只要混入结构变更，就必须做完整刷新，不能让迟到的进度把它降级。
+    this.progressOnly_ = this.progressOnly_ && progressOnly;
     if (this.notifyTimer_ !== 0) return;  // 已有 pending notify
     this.notifyTimer_ = setTimeout(() => {
       this.notifyTimer_ = 0;
-      this.fireListeners_();
+      const only = this.progressOnly_;
+      this.progressOnly_ = true;
+      this.fireListeners_(only);
     }, DownloadTaskRegistry.NOTIFY_THROTTLE_MS);
   }
 
@@ -795,12 +910,13 @@ export class DownloadTaskRegistry {
       clearTimeout(this.notifyTimer_);
       this.notifyTimer_ = 0;
     }
-    this.fireListeners_();
+    this.progressOnly_ = true;
+    this.fireListeners_(false);
   }
 
-  private fireListeners_(): void {
+  private fireListeners_(progressOnly: boolean): void {
     for (let l of this.listeners_) {
-      try { l(); } catch (e) {
+      try { l(progressOnly); } catch (e) {
         let err = e as Error;
         AppLogger.error(TAG, 'listener threw', err, LOG_DOMAIN_DOWNLOAD);
       }

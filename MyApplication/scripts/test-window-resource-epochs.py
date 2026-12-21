@@ -21,7 +21,7 @@ with workspace_temporary_directory(prefix='amcl-window-epochs-') as temporary:
         compile_cpp(source, binary)
         subprocess.run([str(binary)], check=True, timeout=30)
     subprocess.run(['node', str(root / 'scripts/extract-sdl3-presentation-header.mjs'),
-        '--patch', str(root / 'prebuilt/sdl3/patches/0012-openharmony-presentation-session.patch'),
+        '--series', str(root / 'prebuilt/sdl3/upstream/series'),
         '--output', str(output / 'SDL_amclpresentation.h')], check=True, timeout=30)
     binary = output / ('sdl.exe' if os.name == 'nt' else 'sdl')
     compile_cpp(host / 'sdl_presentation_host_test.cpp', binary,

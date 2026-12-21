@@ -1,8 +1,9 @@
 /**
  * store新游戏准入。偏好负责用户的持久选择，私有原子记录负责跨进程即时撤销。
  * child从经验证的启动票据取得epoch/revision，并在JVM派发前重读磁盘；不把冻结偏好
- * 当实时授权。非store原样放行；已运行会话的返回/退出不属于新启动，不受此门控干扰。
+ * 当实时授权。各产品的新游戏均检查单独核实的版本要求，现有会话返回和退出不受影响。
  */
+import { MessageLifecycle } from '../announcements/MessageLifecycle';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -89,6 +90,7 @@ export class GameRunAdmission {
 
   /** 为一轮准备捕获token；后继await必须验证此token，不能重新捕获替旧任务续命。 */
   static capture(context: common.UIAbilityContext): string {
+    MessageLifecycle.assertStart(context);
     if (!ProductBuildProfile.storeChannel) return '';
     const record = GameRunAdmission.read(context);
     return record.epoch + ':' + record.revision;
@@ -96,6 +98,7 @@ export class GameRunAdmission {
 
   /** 同进程异步续体及child票据消费都用同一比较规则，关闭/重开/owner重建均失效。 */
   static assertToken(context: common.UIAbilityContext, token: string): void {
+    MessageLifecycle.assertStart(context);
     if (!ProductBuildProfile.storeChannel) return;
     const record = GameRunAdmission.read(context);
     if (token.length === 0 || token !== record.epoch + ':' + record.revision) throw new Error('运行授权已变化，请重新开启运行调试并发起启动');
@@ -110,6 +113,7 @@ export class GameRunAdmission {
 
   /** 游戏页必须持有父派发绑定的原token，不能由直接打开旧路由重新取得授权。 */
   static captureDispatch(context: common.UIAbilityContext): string {
+    MessageLifecycle.assertStart(context);
     if (!ProductBuildProfile.storeChannel) return '';
     GameRunAdmission.assertToken(context, GameRunAdmission.installedTicket);
     return GameRunAdmission.installedTicket;
@@ -117,6 +121,7 @@ export class GameRunAdmission {
 
   /** 紧邻实际新JVM派发前调用；已运行Host的复用分支在调用此方法前返回。 */
   static assertNewLaunch(context: common.UIAbilityContext): void {
+    MessageLifecycle.assertStart(context);
     if (!ProductBuildProfile.storeChannel) return;
     if (GameRunAdmission.installedTicket.length > 0) GameRunAdmission.assertToken(context, GameRunAdmission.installedTicket);
     else GameRunAdmission.read(context);

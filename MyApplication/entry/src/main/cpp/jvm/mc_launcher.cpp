@@ -734,97 +734,8 @@ static bool rejectUnsupportedVulkanPreference(const std::string& gameDir) {
 // 与 ArkTS LaunchProfileBuilder.disableForgeEarlyDisplay + Java ForgeHelper.disableEarlyDisplay
 // 构成三重冗余：本函数是 C 层最后一道，确保即使前两者漏写也兜底。
 static void forceDisableForgeEarlyWindow(const std::string& gameDir) {
-    std::string fmlToml = gameDir + "/config/fml.toml";
-
-    std::string content;
-    FILE* f = fopen(fmlToml.c_str(), "r");
-    if (f) {
-        fseek(f, 0, SEEK_END);
-        long sz = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (sz > 0) {
-            content.resize(sz);
-            fread(&content[0], 1, sz, f);
-        }
-        fclose(f);
-    }
-    // 无 fml.toml：Forge 默认 earlyWindowControl=true（EarlyDisplay 开），必须创建并禁用。
-
-    // ⚠️ 2026-06-06 修复：Forge 1.17+ 的 fml.toml 是【扁平】的（earlyWindowControl 是
-    //   顶层 key，无 [fmlClient] 段）。历史代码把 key 写进 [fmlClient] 段 → Forge 顶层
-    //   找不到 → 用默认 true → 加载 EarlyDisplay → OHOS 上卡在 Forge 加载界面。
-    //
-    // ⚠️ 2026-06-15 修复（整合包 ATM9 启动崩溃根治）：整合包 overrides 自带的 fml.toml
-    //   已含 earlyWindow* 键（如 ATM9 的 `earlyWindowSquir = false`）。上层 ArkTS/Java 的
-    //   upsert 在某些边界（行尾无换行/多次写入/replaceFirst 只改第一处）会**追加重复键** →
-    //   FML 的 nightconfig TOML 解析器对重复键直接抛 `entry defined twice` → 启动即崩。
-    //   现把本函数升级为**全量净化**：去掉 [fmlClient] 段头 + **删除全部 4 个 earlyWindow*
-    //   键的所有出现（去重）**，再在末尾各写回一次（=false）。本函数在 Java ForgeHelper
-    //   之前执行，且产出每个键恰好一次 → Java 的 upsert 只会原地替换、不会再追加重复。
-    static const char* EARLY_KEYS[] = {
-        "earlyWindowControl",
-        "earlyWindowShowCPU",
-        "earlyWindowSquir",
-        "earlyWindowLogHelpMessage",
-    };
-    const size_t EARLY_KEYS_N = sizeof(EARLY_KEYS) / sizeof(EARLY_KEYS[0]);
-
-    // 判定一行是否是某个 earlyWindow* 键的赋值行（trimmed 以 "key" 开头且后随 空白/'='）。
-    auto isEarlyKeyLine = [&](const std::string& trimmed) -> bool {
-        for (size_t k = 0; k < EARLY_KEYS_N; k++) {
-            std::string key = EARLY_KEYS[k];
-            if (trimmed.rfind(key, 0) == 0) {
-                // key 之后必须是 空白 或 '='（避免 earlyWindowControlX 之类前缀误伤）
-                char after = (trimmed.size() > key.size()) ? trimmed[key.size()] : '\0';
-                if (after == '\0' || after == ' ' || after == '\t' || after == '=') {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-
-    std::string rebuilt;
-    size_t i = 0;
-    while (i < content.size()) {
-        size_t nl = content.find('\n', i);
-        bool hasNl = (nl != std::string::npos);
-        std::string line = content.substr(i, (hasNl ? nl : content.size()) - i);
-        i = hasNl ? nl + 1 : content.size();
-
-        // trim 前导空白用于判定
-        size_t s = line.find_first_not_of(" \t\r");
-        std::string trimmed = (s == std::string::npos) ? "" : line.substr(s);
-
-        if (trimmed.rfind("[fmlClient]", 0) == 0) {
-            // 丢弃我们历史误加的段头（不输出）
-            continue;
-        }
-        if (isEarlyKeyLine(trimmed)) {
-            // 删除所有 earlyWindow* 键的出现（含整合包自带的与历史重复），稍后统一写回一次
-            continue;
-        }
-        rebuilt += line;
-        rebuilt += "\n";
-    }
-    // 在末尾把 4 个键各写回一次（顶层、=false）
-    if (!rebuilt.empty() && rebuilt[rebuilt.size() - 1] != '\n') rebuilt += "\n";
-    for (size_t k = 0; k < EARLY_KEYS_N; k++) {
-        rebuilt += EARLY_KEYS[k];
-        rebuilt += " = false\n";
-    }
-
-    if (rebuilt == content) {
-        return; // 无变化，省一次写盘
-    }
-
-    f = fopen(fmlToml.c_str(), "w");
-    if (f) {
-        fwrite(rebuilt.c_str(), 1, rebuilt.size(), f);
-        fclose(f);
-        AMCL_LOG_I(LOG_TAG, "Forced fml.toml: sanitized all earlyWindow* keys (dedup + =false; flat schema, strip [fmlClient])");
-    } else {
-        AMCL_LOG_W(LOG_TAG, "Failed to write fml.toml to disable EarlyDisplay: %{public}s", fmlToml.c_str());
+    if (!amcl::updateForgeOptions(gameDir)) {
+        AMCL_LOG_W(LOG_TAG, "无法确认 Forge 提前建窗配置，保留已有文件");
     }
 }
 
@@ -2471,8 +2382,16 @@ static int launchWithProfileImpl(const char* appFilesDir, const char* gameDir,
         g_mcRunning = false;
         return -6;
     }
+    // 检测 Forge/Fabric（用于 AmclLauncher JSON 配置）
+    bool isForge = std::string(mainClass).find("forge") != std::string::npos ||
+                   std::string(mainClass).find("Forge") != std::string::npos ||
+                   std::string(mainClass).find("bootstrap") != std::string::npos ||
+                   std::string(mainClass).find("Bootstrap") != std::string::npos;
+    bool isFabric = std::string(mainClass).find("fabricmc") != std::string::npos ||
+                    std::string(mainClass).find("Knot") != std::string::npos;
+
     // 强制禁用 Forge EarlyDisplay（避免 setupMinecraftWindow 的 callback .free() NPE）
-    forceDisableForgeEarlyWindow(gameDirStr);
+    if (isForge) forceDisableForgeEarlyWindow(gameDirStr);
 
     // 构建完整的 native library 搜索路径，在 JVM 初始化前设置
     // 必须包含 hapNativeDir（LWJGL .so 文件所在目录），否则 Forge 的
@@ -2535,14 +2454,6 @@ static int launchWithProfileImpl(const char* appFilesDir, const char* gameDir,
     if (g_mcThread.joinable()) {
         g_mcThread.join();
     }
-
-    // 检测 Forge/Fabric（用于 AmclLauncher JSON 配置）
-    bool isForge = std::string(mainClass).find("forge") != std::string::npos ||
-                   std::string(mainClass).find("Forge") != std::string::npos ||
-                   std::string(mainClass).find("bootstrap") != std::string::npos ||
-                   std::string(mainClass).find("Bootstrap") != std::string::npos;
-    bool isFabric = std::string(mainClass).find("fabricmc") != std::string::npos ||
-                    std::string(mainClass).find("Knot") != std::string::npos;
 
     // 租约随实际游戏线程结束；不能随此异步派发函数返回而提前释放。
     g_mcThread = std::thread(mcLaunchThreadWithProfile, filesDir, gameDirStr, mcDirStr,

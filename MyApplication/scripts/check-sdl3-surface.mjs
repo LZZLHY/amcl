@@ -18,7 +18,7 @@
 //
 // ⚠️ 2026-07-31 修正：本注释此前断言「全 jar 里只用 apiGetFunctionAddress，
 //    没有 Optional 变体」，那是**只查了 SDLVideo$Functions 一个类就外推的错误结论**。
-//    全 jar 实测（`.tmp-sdl3/scan-lwjgl-optional.mjs`，48 个 $Functions 类全扫）：
+//    全 jar 实测（早期移植审计扫描全部 48 个 $Functions 类）：
 //      · apiGetFunctionAddress         **1037** 个  ← 真必需，缺失即 ExceptionInInitializerError
 //      · apiGetFunctionAddressOptional     **8** 个  ← 缺失只是填 0，不影响类初始化
 //    1037 + 8 = 1045，与本闸门统计的"绑定涉及符号总数"正好吻合。
@@ -58,11 +58,11 @@
 // 用法
 // ============================================================================
 //   node scripts/check-sdl3-surface.mjs --so entry/libs/arm64-v8a/libSDL3.so \
-//        --jar .tmp-sdl3/lwjgl-sdl-3.4.2.jar [--mc-jar .tmp-devlogs/mc-26.3-snapshot-6.jar] \
+//        --jar prebuilt/lwjgl3/jars/lwjgl-sdl.jar [--mc-jar <实际游戏客户端.jar>] \
 //        [--json out.json] [--verbose]
 //
 // --mc-jar 给了就**从 MC 的 class 常量池动态求出它引用了哪些绑定类**（最稳）；
-// 不给则退回文件内嵌的 32 个类清单（来自 .tmp-sdl3/scan-mc-sdl.mjs 的扫描结果）。
+// 不给则退回文件内嵌的 32 个类清单（来自 MC 26.3 客户端的常量池扫描）。
 //
 // 退出码：0 = 必需集 100% 覆盖且 ABI 纯净；1 = 有缺失或不纯净。
 // ============================================================================
@@ -70,10 +70,9 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { inflateRawSync } from 'node:zlib';
 import process from 'node:process';
-import {fileURLToPath} from 'node:url';
 
 // ---------------------------------------------------------------------------
-// MC 26.3 引用的 32 个绑定类（.tmp-sdl3/scan-mc-sdl.mjs 扫 client jar
+// MC 26.3 引用的 32 个绑定类（历史审计扫描 client jar
 // 11179 个 class 常量池的结果；见 SDL3_MIGRATION_PLAN.md §二·2.6）。
 // 只在没给 --mc-jar 时用作兜底。
 // ---------------------------------------------------------------------------
@@ -94,6 +93,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--so') o.so = argv[++i];
+    else if (a === '--main-so') o.mainSo = argv[++i];
     else if (a === '--controller') o.controller = true;
     else if (a === '--jar') o.jar = argv[++i];
     else if (a === '--mc-jar') o.mcJar = argv[++i];
@@ -101,8 +101,8 @@ function parseArgs(argv) {
     else if (a === '--verbose' || a === '-v') o.verbose = true;
     else { console.error(`unknown arg: ${a}`); process.exit(1); }
   }
-  if (!o.so || !o.jar) {
-    console.error('用法: --so <libSDL3.so> --jar <lwjgl-sdl-*.jar> [--mc-jar <client.jar>]');
+  if (!o.so || !o.jar || (o.controller && !o.mainSo)) {
+    console.error('用法: --so <libSDL3.so> --jar <lwjgl-sdl-*.jar> [--mc-jar <client.jar>] [--controller --main-so <同轮主库>]');
     process.exit(1);
   }
   return o;
@@ -450,24 +450,10 @@ if (undefGl.length && opt.verbose) for (const s of undefGl.slice(0, 20)) console
 
 // ---- OHOS 后端在位证据（strip 后本地符号已无，靠 .rodata 字符串） ----
 //
-// 有两种可接受的 OHOS video 后端形态，判据必须同时认，否则换基线就假红：
-//
-//   flavor                      driver 注册名    VideoBootStrap 描述串
-//   --------------------------  --------------  ---------------------------------------
-//   icculus/SDL sdl3-harmonyos  "openharmony"   "SDL OpenHarmony/HarmonyOS video driver"
-//   AMCL 自有 fork (LZZLHY/SDL) "ohos"          "OpenHarmony video driver"
-//
-// 出处：icculus 分支 src/video/openharmony/SDL_openharmonyvideo.c:53 与 :270；
-//       自有 fork  src/video/ohos/SDL_ohosvideo.c:134-135。
-//
-// 用**描述串**而不是 driver 注册名做判据：注册名 "ohos" 只有 4 个字符，
-// 很容易在路径、日志、无关标识符里偶然命中，作为"后端在位"的证据强度不够。
-// 两个描述串互不为子串（自有 fork 是 `OpenHarmony␠video`，icculus 是
-// `OpenHarmony/HarmonyOS␠video`），所以能无歧义区分 —— 这也正是旧判据
-// 只认前者时会对 icculus 产物报假阴性的原因。
-// 带 \0 结尾匹配，确保命中的是完整字符串字面量而非某个更长串的前缀。
+// 当前官方驱动注册为 openharmony；显式 --so 也支持辨认历史移植的 ohos 驱动。
+// 完整 NUL 结尾的描述串用于诊断；实际交付还须由 check-sdl3-artifact 核对角色、提交及摘要。
 const OHOS_BACKENDS = [
-  { flavor: 'icculus/SDL sdl3-harmonyos', driver: 'openharmony', desc: 'SDL OpenHarmony/HarmonyOS video driver' },
+  { flavor: 'SDL OpenHarmony (upstream)', driver: 'openharmony', desc: 'SDL OpenHarmony/HarmonyOS video driver' },
   { flavor: 'AMCL fork (LZZLHY/SDL ohos)', driver: 'ohos', desc: 'OpenHarmony video driver' },
 ];
 const soBuf = readFileSync(opt.so);
@@ -495,11 +481,14 @@ if (opt.json) {
 const fatals = [];
 if (opt.controller) {
   // 独立 Java FFM 绑定会提前解析未选用子系统的函数，因此校准整个主 SDK 的公开 ABI。
-  const main = parseElf(fileURLToPath(new URL('../entry/libs/arm64-v8a/libSDL3.so', import.meta.url)));
-  const missing = [...main.defined].filter(name => name.startsWith('SDL_') && !elf.defined.has(name));
+  const main = parseElf(opt.mainSo);
+  if (main.machine !== EM_AARCH64 || main.soname !== 'libSDL3.so') fatals.push('候选主库的架构或 SONAME 不符');
+  const missing = [...main.defined].filter(name => name.startsWith('SDL_') && name !== 'SDL_AMCL_VulkanResourceEpoch' && !elf.defined.has(name));
   if (missing.length) fatals.push('独立手柄 SDK 缺少主 SDK 的公开符号: ' + missing.join(', '));
 }
 if (elf.machine !== EM_AARCH64) fatals.push('machine 不是 AArch64');
+if (!opt.controller && !validCodeExport('SDL_AMCL_VulkanResourceEpoch')) fatals.push('主 SDL 缺少 Vulkan 恢复模块的资源身份入口');
+if (!opt.controller && validCodeExport('SDL_AMCL_ControllerHostProtocolV1')) fatals.push('主库混入独立手柄角色');
 if (opt.controller && !validCodeExport('SDL_AMCL_ControllerHostProtocolV1')) fatals.push('缺少独立手柄实例角色标识');
 if (elf.soname !== expectedSoname) fatals.push(`SONAME 不是 ${expectedSoname}（是 ${elf.soname}）—— 构建时加 -DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON`);
 if (missingRequired.length) fatals.push(`必需符号缺 ${missingRequired.length} 个`);

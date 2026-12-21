@@ -349,3 +349,31 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 ```json
 {"type":"object","required":["state"],"properties":{"state":{"enum":["ready","accepted","failed","unknown","initializing","unavailable","busy"]},"reason":{"type":"string"},"operationRef":{"type":"string"},"selectedTaskId":{"type":"string"},"originalActivityId":{"type":"integer"},"taskId":{"type":"string"},"activityId":{"type":"integer"},"action":{"type":"string"},"started":{"type":"boolean"},"choiceState":{"type":"string"},"outcome":{"type":"string"},"phase":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["operationRef","taskId","activityId","outcome","originalActivityId","selectedTaskId","action","started","choiceState","phase"]}},{"if":{"properties":{"state":{"const":"accepted"}}},"then":{"required":["operationRef","taskId","activityId","outcome","originalActivityId","selectedTaskId","action","started","choiceState","phase"]}},{"if":{"required":["state"],"properties":{"state":{"const":"accepted"}}},"then":{"required":["outcome"],"properties":{"outcome":{"const":"pending"}}}},{"if":{"required":["state"],"properties":{"state":{"const":"ready"}}},"then":{"required":["outcome"],"properties":{"outcome":{"const":"returned"}}}}]}
 ```
+
+### configureHomeScene
+
+从首页或设置的背景画廊查询和更改首页背景、光照。默认花岸垂钓，自动时深色用月夜、浅色用晴日。无背景仅用主题底色，保留已选时段。返回背景、有效时段和是否跟随明暗。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'configureHomeScene' --args '{"arg1":"boat"}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"string","description":"read 查询，meadow 花岸垂钓，boat 湖上小舟，none 无背景，auto 跟随明暗，day 晴日，sunset 夕照，mist 朝雾，night 月夜","maxLength":16384,"enum":["read","meadow","boat","none","auto","day","sunset","mist","night"]}},"required":["arg1"],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","theme":"boat","light":"night","automatic":false}`
+- `{"state":"failed","reason":"sceneNotSaved"}`
+- `{"state":"needsUser","reason":"LAUNCHER_NOT_INTERACTIVE"}`
+- `{"state":"initializing"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","needsUser","initializing","unavailable","busy","unknown"]},"reason":{"type":"string"},"theme":{"type":"string","enum":["meadow","boat","none"]},"automatic":{"type":"boolean"},"light":{"type":"string","enum":["day","sunset","mist","night"]}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["theme","light","automatic"]}}]}
+```

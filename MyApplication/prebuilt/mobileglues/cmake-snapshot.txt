@@ -21,6 +21,7 @@ gl/gl_native.cpp
 gl/gl_stub.cpp
 gl/glsl/cache.cpp
 gl/glsl/glsl_for_es.cpp
+gl/glsl/uniform_defaults.cpp
 gl/log.cpp
 gl/mg.cpp
 gl/multidraw.cpp

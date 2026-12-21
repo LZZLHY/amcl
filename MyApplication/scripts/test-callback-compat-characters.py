@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+from lib.sdl_recipe import materialize_headers
 from pathlib import Path
 import re
 import shutil
@@ -78,7 +79,7 @@ def sdl_source(options, output, logs):
     section = re.search(r'^\[sdl3-native\]\s*\n([\s\S]*?)(?=^\[|\Z)',
                         (ROOT / 'deps.lock').read_text(encoding='utf-8'), re.M).group(1)
     commit = re.search(r'^commit\s*=\s*([0-9a-f]{40})', section, re.M).group(1)
-    archive = subprocess.check_output(['git', '-C', str(options.sdl_source_repo), 'archive', commit])
+    archive = subprocess.check_output(['git', '-c', 'core.autocrlf=false', '-C', str(options.sdl_source_repo), 'archive', commit])
     source = output / 'sdl-source'; source.mkdir()
     with tarfile.open(fileobj=io.BytesIO(archive)) as contents:
         for item in contents:
@@ -86,7 +87,7 @@ def sdl_source(options, output, logs):
             if not target.is_relative_to(source.resolve()) or item.issym() or item.islnk():
                 raise ValueError('SDL archive member crosses source boundary')
             contents.extract(item, source, filter='data')
-    patches = ROOT / 'prebuilt/sdl3/patches'
+    patches = ROOT / 'prebuilt/sdl3/upstream'
     for name in (patches / 'series').read_text(encoding='utf-8').splitlines():
         if not name.strip() or name.startswith('#'):
             continue
@@ -94,6 +95,7 @@ def sdl_source(options, output, logs):
                 source, logs / (name + '.check.log'))
         execute(['git', '-c', 'core.autocrlf=false', 'apply', patches / name],
                 source, logs / (name + '.apply.log'))
+    materialize_headers(ROOT, source)
     return source
 
 

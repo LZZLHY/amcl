@@ -1,0 +1,28 @@
+{
+  "common": {
+    "src/core/openharmony/SDL_amclinputhostpolicy.h": "prebuilt/sdl3/upstream/shared/SDL_amclinputhostpolicy.h",
+    "src/joystick/SDL_amclgamepad_c.h": "prebuilt/sdl3/upstream/shared/SDL_amclgamepad_c.h",
+    "src/video/openharmony/SDL_amclgraphicsruntime.h": "prebuilt/sdl3/upstream/shared/SDL_amclgraphicsruntime.h",
+    "src/video/openharmony/desktop_host_api.h": "entry/src/main/cpp/platform/desktop_host_api.h",
+    "src/video/openharmony/gamepad_change_query.h": "entry/src/main/cpp/platform/gamepad_change_query.h",
+    "src/video/openharmony/gamepad_reader.h": "entry/src/main/cpp/platform/gamepad_reader.h",
+    "src/video/openharmony/graphics_runtime_abi.h": "entry/src/main/cpp/platform/graphics_runtime_abi.h",
+    "src/video/openharmony/input/delivery/control_delivery.h": "entry/src/main/cpp/input/delivery/control_delivery.h",
+    "src/video/openharmony/input/delivery/control_delivery_client.h": "entry/src/main/cpp/input/delivery/control_delivery_client.h",
+    "src/video/openharmony/input/delivery/look_execution.h": "entry/src/main/cpp/input/delivery/look_execution.h",
+    "src/video/openharmony/input/delivery/look_execution_client.h": "entry/src/main/cpp/input/delivery/look_execution_client.h",
+    "src/video/openharmony/sdl_aux_runtime_abi.h": "entry/src/main/cpp/platform/sdl_aux_runtime_abi.h"
+  },
+  "window": {
+    "src/video/openharmony/SDL_openharmonyamcl.c": "prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c",
+    "src/video/openharmony/control_delivery.h": "entry/src/main/cpp/input/delivery/control_delivery.h",
+    "src/video/openharmony/control_delivery_client.h": "entry/src/main/cpp/input/delivery/control_delivery_client.h",
+    "src/video/openharmony/desktop_drop_packet.h": "entry/src/main/cpp/platform/desktop_drop_packet.h",
+    "src/video/openharmony/env_slot_wire.h": "entry/src/main/cpp/platform/env_slot_wire.h",
+    "src/video/openharmony/input/input_latency_client.h": "entry/src/main/cpp/input/input_latency_client.h"
+  },
+  "controller": {
+    "src/video/openharmony/graphics_context_abi.h": "entry/src/main/cpp/platform/graphics_context_abi.h",
+    "src/video/openharmony/input/amcl_input_event.h": "entry/src/main/cpp/input/amcl_input_event.h"
+  }
+}

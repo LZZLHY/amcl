@@ -7,6 +7,7 @@ import { workspaceTempRoot } from './lib/workspace-paths.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  readFileSync,
   mkdirSync,
   mkdtempSync,
   renameSync,
@@ -23,88 +24,15 @@ const LOCK_SOURCE = 'https://github.com/MobileGL-Dev/MobileGlues.git';
 const LOCK_PLUGIN = 'https://github.com/MobileGL-Dev/MobileGlues-plugin.git';
 const LOCK_RELEASE = 'https://github.com/MobileGL-Dev/MobileGlues-release.git';
 const LOCK_FORK = 'https://github.com/LZZLHY/MobileGlues.git';
-const BRANCH = 'amcl/2.0-ohos';
-const FORK_TAG = 'amcl/mobileglues-2.0.0-ohos-r1';
+const BRANCH = 'amcl/2.0.1-ohos';
+const FORK_TAG = 'amcl/mobileglues-2.0.1-ohos-r2';
 const NO_PUSH = 'https://invalid.invalid/AMCL-DO-NOT-PUSH-OFFICIAL-MobileGlues.git';
-// Mirrors REQUIRED_DIFF in check-mg-pin.mjs. Kept as [added, removed] pairs;
-// the fixture materialises `removed` baseline lines and rewrites them with
-// `added` new lines so `git diff --numstat` reproduces exactly these counts.
-const PATCH_DIFF = new Map([
-  ['MobileGlues-cpp/CMakeLists.txt', [165, 124]],
-  ['MobileGlues-cpp/config/settings.cpp', [48, 4]],
-  ['MobileGlues-cpp/config/settings.h', [25, 0]],
-  ['MobileGlues-cpp/egl/context.cpp', [23, 0]],
-  ['MobileGlues-cpp/egl/context.h', [29, 2]],
-  ['MobileGlues-cpp/egl/egl.cpp', [376, 7]],
-  ['MobileGlues-cpp/egl/loader.cpp', [11, 2]],
-  ['MobileGlues-cpp/egl/loader.h', [1, 1]],
-  ['MobileGlues-cpp/gl/ExtWrappers/DSAWrapper.cpp', [33, 8]],
-  ['MobileGlues-cpp/gl/ExtWrappers/DSAWrapper.h', [2, 1]],
-  ['MobileGlues-cpp/gl/FSR1/FSR1.cpp', [353, 353]],
-  ['MobileGlues-cpp/gl/FSR1/FSR1.h', [26, 26]],
-  ['MobileGlues-cpp/gl/buffer.cpp', [827, 32]],
-  ['MobileGlues-cpp/gl/buffer.h', [17, 0]],
-  ['MobileGlues-cpp/gl/buffer_contract_core.h', [124, 0]],
-  ['MobileGlues-cpp/gl/buffer_readback_core.h', [42, 0]],
-  ['MobileGlues-cpp/gl/drawing.cpp', [140, 259]],
-  ['MobileGlues-cpp/gl/drawing.h', [1, 0]],
-  ['MobileGlues-cpp/gl/enable.cpp', [23, 8]],
-  ['MobileGlues-cpp/gl/enable_cap_validation.h', [151, 0]],
-  ['MobileGlues-cpp/gl/frame_stats.h', [176, 0]],
-  ['MobileGlues-cpp/gl/frame_stats_core.h', [617, 0]],
-  ['MobileGlues-cpp/gl/framebuffer.cpp', [158, 184]],
-  ['MobileGlues-cpp/gl/framebuffer.h', [3, 0]],
-  ['MobileGlues-cpp/gl/getter.cpp', [114, 81]],
-  ['MobileGlues-cpp/gl/getter.h', [4, 0]],
-  ['MobileGlues-cpp/gl/gl.cpp', [21, 5]],
-  ['MobileGlues-cpp/gl/gl_native.cpp', [28, 13]],
-  ['MobileGlues-cpp/gl/gl_stub.cpp', [5, 5]],
-  ['MobileGlues-cpp/gl/glsl/cache.cpp', [48, 31]],
-  ['MobileGlues-cpp/gl/glsl/cache.h', [5, 1]],
-  ['MobileGlues-cpp/gl/glsl/glsl_for_es.cpp', [649, 115]],
-  ['MobileGlues-cpp/gl/glsl/glsl_for_es.h', [5, 3]],
-  ['MobileGlues-cpp/gl/glsl/translation_state.h', [34, 0]],
-  ['MobileGlues-cpp/gl/glsl/uniform_initializer_core.h', [588, 0]],
-  ['MobileGlues-cpp/gl/index_rebase_core.h', [34, 0]],
-  ['MobileGlues-cpp/gl/indirect_ring_core.h', [45, 0]],
-  ['MobileGlues-cpp/gl/log.h', [22, 2]],
-  ['MobileGlues-cpp/gl/mg.h', [7, 3]],
-  ['MobileGlues-cpp/gl/multidraw.cpp', [168, 197]],
-  ['MobileGlues-cpp/gl/pixel.cpp', [16, 34]],
-  ['MobileGlues-cpp/gl/program.cpp', [442, 189]],
-  ['MobileGlues-cpp/gl/program.h', [3, 0]],
-  ['MobileGlues-cpp/gl/restart.cpp', [7, 29]],
-  ['MobileGlues-cpp/gl/restart.h', [0, 4]],
-  ['MobileGlues-cpp/gl/shader.cpp', [223, 102]],
-  ['MobileGlues-cpp/gl/shader.h', [43, 11]],
-  ['MobileGlues-cpp/gl/terrain_upload_core.h', [23, 0]],
-  ['MobileGlues-cpp/gl/texture.cpp', [11, 3]],
-  ['MobileGlues-cpp/gl/transfer.cpp', [131, 0]],
-  ['MobileGlues-cpp/gl/upload_scheduler_core.h', [218, 0]],
-  ['MobileGlues-cpp/gles/gles.h', [9, 0]],
-  ['MobileGlues-cpp/gles/loader.cpp', [112, 9]],
-  ['MobileGlues-cpp/gles/loader.h', [29, 4]],
-  ['MobileGlues-cpp/glx/lookup.cpp', [49, 2]],
-  ['MobileGlues-cpp/include/MG/init.h', [60, 0]],
-  ['MobileGlues-cpp/includes.h', [3, 2]],
-  ['MobileGlues-cpp/init.cpp', [4, 2]],
-  ['MobileGlues-cpp/main.cpp', [123, 8]],
-  ['MobileGlues-cpp/platform/driver_profile.cpp', [52, 0]],
-  ['MobileGlues-cpp/platform/driver_profile.h', [19, 0]],
-  ['MobileGlues-cpp/platform/driver_profile_core.h', [148, 0]],
-  ['MobileGlues-cpp/tests/CMakeLists.txt', [67, 0]],
-  ['MobileGlues-cpp/tests/buffer_readback_stub_before.inc', [12, 0]],
-  ['MobileGlues-cpp/tests/buffer_readback_test.cpp.in', [107, 0]],
-  ['MobileGlues-cpp/tests/depth_range_test.cpp', [196, 0]],
-  ['MobileGlues-cpp/tests/enable_invalid_enum_test.cpp', [73, 0]],
-  ['MobileGlues-cpp/tests/framebuffer_shuffle_test.cpp', [63, 6]],
-  ['MobileGlues-cpp/tests/pixel_size_test.cpp', [12, 0]],
-  ['MobileGlues-cpp/tests/render_context_resources_test.cpp', [192, 0]],
-  ['MobileGlues-cpp/tests/render_fsr_test.cpp', [415, 0]],
-  ['MobileGlues-cpp/tests/render_resource_test.cpp', [179, 0]],
-  ['MobileGlues-cpp/tests/render_shader_test.cpp', [589, 0]],
-  ['MobileGlues-cpp/tests/version_identity_test.cpp', [148, 0]],
-]);
+// 合成仓按经审阅的 TSV 构造可校验的提交与反例，避免手抄第二份逐文件行数。
+const reviewedDeltaPath = join(SCRIPT_DIR, '../prebuilt/mobileglues/reviewed-delta.tsv');
+const PATCH_DIFF = new Map(readFileSync(reviewedDeltaPath, 'utf8').trimEnd().split(/\r?\n/).map(row => {
+  const [added, removed, path] = row.split('\t');
+  return [path, [Number(added), Number(removed)]];
+}));
 
 function git(cwd, args) {
   return execFileSync('git', args, {
@@ -184,7 +112,7 @@ android_plugin_commit = ${v.pluginCommit}
 android_plugin_main_commit = ${v.pluginMain}
 android_plugin_renderer_path = MobileGlues
 release_repo = ${LOCK_RELEASE}
-release_tag = V2.0.0
+release_tag = V2.0.1
 release_commit = ${v.releaseCommit}
 nested_spirv_cross_commit = ${v.nested[0]}
 nested_glslang_commit = ${v.nested[1]}
@@ -248,6 +176,7 @@ try {
   mkdirSync(releaseWork, { recursive: true });
   mkdirSync(auditCache, { recursive: true });
   copyFileSync(SOURCE_GUARD, join(fixtureRoot, 'scripts', 'check-mg-pin.mjs'));
+  copyFileSync(reviewedDeltaPath, join(fixtureRoot, 'prebuilt/mobileglues/reviewed-delta.tsv'));
   // 门禁在临时仓里独立启动；复制其真实路径依赖，避免依赖主项目的隐式 import 搜索位置。
   mkdirSync(join(fixtureRoot, 'scripts', 'lib'), { recursive: true });
   copyFileSync(new URL('./lib/workspace-paths.mjs', import.meta.url), join(fixtureRoot, 'scripts', 'lib', 'workspace-paths.mjs'));
@@ -277,13 +206,13 @@ try {
     writeChangedLines(submodule, path, removed, 'old');
   }
   git(submodule, ['add', 'MobileGlues-cpp']);
-  git(submodule, ['commit', '--quiet', '-m', 'renderer 2.0.0']);
+  git(submodule, ['commit', '--quiet', '-m', 'renderer 2.0.1']);
   const renderer = git(submodule, ['rev-parse', 'HEAD']);
   git(submodule, ['commit', '--quiet', '--allow-empty', '-m', 'source main merge']);
   const sourceMain = git(submodule, ['rev-parse', 'HEAD']);
   const sourceTree = git(submodule, ['rev-parse', 'HEAD^{tree}']);
 
-  const patchGroups = Array.from({ length: 31 }, () => []);
+  const patchGroups = Array.from({ length: 32 }, () => []);
   [...PATCH_DIFF.entries()].forEach((entry, index) => patchGroups[index % patchGroups.length].push(entry));
   patchGroups.forEach((group, groupIndex) => {
     for (const [path, [added]] of group) writeChangedLines(submodule, path, added, 'new');
@@ -298,7 +227,7 @@ try {
   git(pluginWork, ['init', '--quiet']);
   configureIdentity(pluginWork);
   git(pluginWork, ['update-index', '--add', '--cacheinfo', `160000,${renderer},MobileGlues`]);
-  git(pluginWork, ['commit', '--quiet', '-m', 'plugin release 2.0.0']);
+  git(pluginWork, ['commit', '--quiet', '-m', 'plugin release 2.0.1']);
   const pluginCommit = git(pluginWork, ['rev-parse', 'HEAD']);
   git(pluginWork, ['commit', '--quiet', '--allow-empty', '-m', 'merge plugin dev']);
   const pluginMain = git(pluginWork, ['rev-parse', 'HEAD']);
@@ -311,12 +240,12 @@ try {
   configureIdentity(releaseWork);
   writeFileSync(join(releaseWork, 'README.md'), 'release index\n');
   git(releaseWork, ['add', 'README.md']);
-  git(releaseWork, ['commit', '--quiet', '-m', 'release index 2.0.0']);
+  git(releaseWork, ['commit', '--quiet', '-m', 'release index 2.0.1']);
   const releaseCommit = git(releaseWork, ['rev-parse', 'HEAD']);
-  git(releaseWork, ['tag', 'V2.0.0']);
+  git(releaseWork, ['tag', 'V2.0.1']);
   initBare(remotes.release, releaseWork, [
     `${releaseCommit}:refs/heads/main`,
-    'refs/tags/V2.0.0:refs/tags/V2.0.0',
+    'refs/tags/V2.0.1:refs/tags/V2.0.1',
   ]);
 
   state = { commit: forkCommit, sourceMain, sourceTree, renderer, pluginCommit, pluginMain, releaseCommit, nested };
@@ -369,7 +298,7 @@ try {
 
   const oneShortCommit = git(submodule, ['rev-parse', `${state.commit}~1`]);
   setPinnedFixture(oneShortCommit);
-  expectStatus(runGuard(), 1, 'one fewer downstream commit is rejected', /exactly 31 commits; got 30/);
+  expectStatus(runGuard(), 1, 'one fewer downstream commit is rejected', /exactly 32 commits; got 31/);
 
   const lastGroup = patchGroups[patchGroups.length - 1];
   for (const [path, [added]] of lastGroup) writeChangedLines(submodule, path, added, 'new');
@@ -384,7 +313,7 @@ try {
   git(submodule, ['commit', '--quiet', '--allow-empty', '-m', 'unexpected extra downstream commit']);
   const oneOverCommit = git(submodule, ['rev-parse', 'HEAD']);
   setPinnedFixture(oneOverCommit);
-  expectStatus(runGuard(), 1, 'one extra downstream commit is rejected', /exactly 31 commits; got 32/);
+  expectStatus(runGuard(), 1, 'one extra downstream commit is rejected', /exactly 32 commits; got 33/);
   setPinnedFixture(state.commit);
 
   const untracked = join(submodule, 'MobileGlues-cpp', 'untracked.h');
@@ -417,7 +346,8 @@ try {
 
   git(submodule, ['remote', 'add', 'upstream', LOCK_SOURCE]);
   git(submodule, ['remote', 'set-url', '--push', 'upstream', NO_PUSH]);
-  git(fixtureRoot, ['add', '.gitignore', '.gitmodules', 'deps.lock', 'scripts/check-mg-pin.mjs', 'scripts/lib/workspace-paths.mjs', 'prebuilt/mobileglues/patches/series']);
+  git(fixtureRoot, ['add', '.gitignore', '.gitmodules', 'deps.lock', 'scripts/check-mg-pin.mjs', 'scripts/lib/workspace-paths.mjs', 'prebuilt/mobileglues/patches/series',
+    'prebuilt/mobileglues/reviewed-delta.tsv']);
   git(fixtureRoot, ['commit', '--quiet', '-m', 'fixture superproject']);
   const superHead = git(fixtureRoot, ['rev-parse', 'HEAD']);
   const sourceSuper = join(fixtureRoot, 'source-super.git');

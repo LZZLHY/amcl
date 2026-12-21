@@ -168,7 +168,7 @@ console.log('[test-lwjgl-target-manifest] PASS baseline: frozen 26.3-pre-1 fixtu
 
 // 默认导出必须选择正式版，CLI 默认目标集同时保留 pre-1。两者的需求集合与
 // bootstrap 身份必须独立；正式版删除 spng 不意味着可删除旧消费者仍需的适配库。
-assert.deepEqual(LWJGL_COVERAGE_TARGETS, ['26.3', '26.3-pre-1', '26.4-snapshot-1']);
+assert.deepEqual(LWJGL_COVERAGE_TARGETS, ['26.3', '26.3-initial', '26.3-pre-1', '26.4-snapshot-1', '26.4-rc-1']);
 const releaseInputs = loadDefaultCoverageInputs();
 const release = analyzeLwjglTargetManifestCoverage(releaseInputs);
 assert.equal(release.ok, true, release.problems.join('\n'));
@@ -346,12 +346,17 @@ sdlSource.sha256 = '853a33d1eccd412d02483b6a6e9b21ce60ed3ef7949bad081c1ee8ef5098
 assert.match(analyze({ policy: staleSdlIdentity }).problems.join('\n'), /must use deps.lock \[sdl3-native\]/);
 
 const unlockedBundle = clone(base.policy);
-delete unlockedBundle.modules.find((entry) => entry.name === 'lwjgl-freetype').native.size;
+// shaderc 仍按内联大小和摘要核验，FreeType 改为读取自己的依赖锁。
+delete unlockedBundle.modules.find((entry) => entry.name === 'lwjgl-shaderc').native.size;
 expectFailure(
   'bundle-file provider requires a locked size and SHA-256',
   analyze({ policy: unlockedBundle }),
   /bundle native .* must lock a positive size and lowercase SHA-256/,
 );
+
+const wrongFontLock = clone(base.policy);
+wrongFontLock.modules.find(entry => entry.name === 'lwjgl-freetype').native.lockSection = 'sdl3-native';
+expectFailure('FreeType 必须使用自己的锁', analyze({ policy: wrongFontLock }), /must use deps.lock \[freetype-native\]/);
 
 const missingLibraryRoute = clone(base.policy);
 delete missingLibraryRoute.modules.find((entry) => entry.name === 'lwjgl-sdl').native.libraryName;

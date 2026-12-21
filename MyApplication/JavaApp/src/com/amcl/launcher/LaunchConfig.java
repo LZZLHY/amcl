@@ -69,9 +69,30 @@ public class LaunchConfig {
 
     // ========== 轻量 JSON 解析（不依赖 Gson/Jackson）==========
 
+    /** Native 只发固定的顶层 ASCII 键。完整跳过嵌套值及转义字符串，避免把用户名或路径当字段。 */
+    private static int topLevelField(String json, String pattern) {
+        int depth = 0;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '{' || c == '[') { depth++; continue; }
+            if (c == '}' || c == ']') { depth--; continue; }
+            if (c != '"') continue;
+            int start = i++;
+            while (i < json.length() && json.charAt(i) != '"') {
+                if (json.charAt(i) == '\\') i++;
+                i++;
+            }
+            if (depth != 1 || i - start + 1 != pattern.length() || !json.startsWith(pattern, start)) continue;
+            int end = i + 1;
+            while (end < json.length() && Character.isWhitespace(json.charAt(end))) end++;
+            if (end < json.length() && json.charAt(end) == ':') return start;
+        }
+        return -1;
+    }
+
     private static String extractString(String json, String key) {
         String pattern = "\"" + key + "\"";
-        int ki = json.indexOf(pattern);
+        int ki = topLevelField(json, pattern);
         if (ki < 0) return null;
         int colon = json.indexOf(':', ki + pattern.length());
         if (colon < 0) return null;
@@ -108,7 +129,7 @@ public class LaunchConfig {
 
     private static boolean extractBoolean(String json, String key) {
         String pattern = "\"" + key + "\"";
-        int ki = json.indexOf(pattern);
+        int ki = topLevelField(json, pattern);
         if (ki < 0) return false;
         int colon = json.indexOf(':', ki + pattern.length());
         if (colon < 0) return false;
@@ -118,7 +139,7 @@ public class LaunchConfig {
 
     private static String[] extractStringArray(String json, String key) {
         String pattern = "\"" + key + "\"";
-        int ki = json.indexOf(pattern);
+        int ki = topLevelField(json, pattern);
         if (ki < 0) return new String[0];
         int colon = json.indexOf(':', ki + pattern.length());
         if (colon < 0) return new String[0];

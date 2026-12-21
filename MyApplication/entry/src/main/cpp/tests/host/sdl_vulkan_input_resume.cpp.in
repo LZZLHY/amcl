@@ -3,10 +3,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include "amcl_native_window_lease_broker_abi.h"
+#include "SDL_amclpresentation.h"
 using Uint32=uint32_t; using Uint64=uint64_t; using SDL_WindowID=Uint32; using SDL_ThreadID=Uint64;
-using SDL_GLContext=void*; using AMCL_NativeWindowLeaseBrokerV2=AmclNativeWindowLeaseBrokerV2;
+using SDL_GLContext=void*;
 #define SDL_VIDEO_OPENGL_EGL 1
-#define AMCL_INPUT_FOREGROUND_BROKER_SIZE AMCL_NATIVE_WINDOW_LEASE_BROKER_V2_INPUT_FOREGROUND_SIZE
 #define EGL_NO_SURFACE nullptr
 #define SDL_WINDOW_OPENGL 2ull
 #define SDL_WINDOW_VULKAN 0x10000000ull
@@ -22,9 +22,9 @@ using SDL_GLContext=void*; using AMCL_NativeWindowLeaseBrokerV2=AmclNativeWindow
 
 struct SDL_WindowData {
     int role=0; bool shown=true; int surface_state=0; bool amcl_surface_suspended=false;
-    void* egl_surface=nullptr; void* native_xcomponent=nullptr; const void* native_window_lease_broker=nullptr;
+    void* egl_surface=nullptr; void* native_xcomponent=nullptr; const AMCL_NativeWindowLeaseBrokerV2* native_window_lease_broker=nullptr;
     void* native_window=reinterpret_cast<void*>(0x11); bool native_window_lease_owned=true;
-    Uint64 native_window_lease_generation=1,amcl_generation=1;
+    Uint64 native_window_lease_generation=1,amcl_generation=1,amcl_vulkan_surface_epoch=1;
     int surface_width=2800,surface_height=1840;
     SDL_GLContext amcl_resume_context=nullptr; SDL_ThreadID amcl_resume_thread=0;
 };
@@ -35,7 +35,8 @@ struct OPENHARMONY_HostBridge { void(*SetGrabState)(int)=nullptr; bool(*IsGrabbi
     void(*SetInputTarget)(Uint64,Uint64,Uint64)=nullptr; };
 static SDL_WindowData data; static SDL_Window window; static SDL_VideoDevice device; static OPENHARMONY_HostBridge bridge;
 static SDL_Window* OPENHARMONY_Window=&window;
-static AmclNativeWindowLeaseBrokerV2 broker{};
+static AMCL_NativeWindowLeaseBrokerV2 broker{};
+static Uint64 resourceEpoch=1; static int identityRefs=0;
 static Uint64 publication=1; static unsigned publicationState=AMCL_NATIVE_WINDOW_PUBLICATION_READY;
 static uint32_t foreground=1; static bool readOk=true,acquireOk=true,race=false,destroyNotify=false;
 static void* publishedPointer=reinterpret_cast<void*>(0x11);
@@ -77,8 +78,15 @@ static bool OPENHARMONY_AMCL_SyncBrokerWindow(SDL_VideoDevice*,SDL_Window*,SDL_W
 static void Frame(){OPENHARMONY_AMCL_SyncLiveWindow(&device);OPENHARMONY_AMCL_UpdatePresentedForeground();}
 static void Reset(){
     data=SDL_WindowData{};window=SDL_Window{};window.internal=&data;OPENHARMONY_Window=&window;
-    broker=AmclNativeWindowLeaseBrokerV2{};broker.abiVersion=2;broker.structSize=sizeof(broker);broker.peekInputForeground=PeekInputForeground;
-    data.native_window_lease_broker=&broker;publication=1;publicationState=AMCL_NATIVE_WINDOW_PUBLICATION_READY;
+    broker=AMCL_NativeWindowLeaseBrokerV2{};broker.abiVersion=2;broker.structSize=sizeof(broker);broker.peekInputForeground=PeekInputForeground;
+    CHECK(identityRefs==0);
+    broker.acquireIdentity=[](void*,Uint64,AMCL_NativeWindowIdentityV1* identity){
+        ++identityRefs;identity->nativeWindow=publishedPointer;identity->generation=publication;
+        identity->resourceEpoch=resourceEpoch;return 1;
+    };
+    broker.release=[](void*){CHECK(identityRefs==1);--identityRefs;};
+    broker.movePresentationGeometry=[](Uint64,void*,Uint64,Uint64,Uint64){return 1;};
+    resourceEpoch=1;data.native_window_lease_broker=&broker;publication=1;publicationState=AMCL_NATIVE_WINDOW_PUBLICATION_READY;
     foreground=1;readOk=acquireOk=true;race=destroyNotify=false;publishedPointer=reinterpret_cast<void*>(0x11);
     width=2800;height=1840;refs=1;acquires=releases=notifications=eglCalls=0;host_presented_active=false;
     keyboardFocus=mouseFocus=nullptr;
@@ -99,6 +107,7 @@ int main(){
     Reset();Frame();publication=2;publicationState=AMCL_NATIVE_WINDOW_PUBLICATION_SUSPENDED;Frame();CHECK(!host_presented_active&&acquires==0);
     publicationState=AMCL_NATIVE_WINDOW_PUBLICATION_READY;Frame();CHECK(host_presented_active&&data.amcl_generation==2&&refs==1);
     Reset();Frame();publication=2;publishedPointer=reinterpret_cast<void*>(0x22);Frame();CHECK(!host_presented_active&&data.amcl_generation==1&&refs==1&&releases==1);
+    Reset();Frame();publication=2;resourceEpoch=2;Frame();CHECK(!host_presented_active&&data.amcl_generation==1&&identityRefs==0);
     Reset();Frame();publication=2;race=true;Frame();CHECK(!host_presented_active&&data.amcl_generation==1&&refs==1&&releases==1);
     Reset();Frame();publication=2;acquireOk=false;Frame();CHECK(!host_presented_active&&data.amcl_generation==1&&refs==1&&releases==0);
     Reset();Frame();publication=2;readOk=false;Frame();CHECK(!host_presented_active&&acquires==0);

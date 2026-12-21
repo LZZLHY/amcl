@@ -100,6 +100,10 @@ if ($ValidationProfile -eq 'quick') {
     $OutputDirectory = Join-Path $ProjectRoot "entry\build\$Product\outputs\$Target"
     $Hap = Join-Path $OutputDirectory "entry-$Target-$HapKind.hap"
     $Provenance = Join-Path $OutputDirectory "quick-build-receipt-$HapKind.json"
+    Invoke-AmclPython "$ProjectRoot\scripts\check-curl-delivery.py" --hap $Hap
+    if ($LASTEXITCODE -ne 0) { throw "Selected HAP contains unexpected download engine inputs" }
+    Invoke-AmclNode "$ProjectRoot\scripts\check-sdl3-artifact.mjs" --hap $Hap --provenance-only
+    if ($LASTEXITCODE -ne 0) { throw 'Selected HAP does not contain the locked SDL runtime set' }
     Invoke-AmclNode "$ProjectRoot\scripts\check-quick-hap.mjs" --root $ProjectRoot --product $Product --mode $BuildMode `
         --hap-kind $HapKind --hap $Hap --receipt $Provenance
     if ($LASTEXITCODE -ne 0) { throw 'Quick HAP identity/signature check failed' }
@@ -177,7 +181,8 @@ $HvigorCandidates = @($ProductHvigorOverride, $env:AMCL_HVIGORW) + $ProductHvigo
 if (-not $HvigorCandidates) {
     throw 'No hvigorw found. Set AMCL_HVIGORW to the DevEco hvigorw.bat path.'
 }
-$Hvigorw = [System.IO.Path]::GetFullPath($HvigorCandidates[0])
+# PowerShell 会把管道中的单一有效路径折叠成字符串，先固定为数组再取首选。
+$Hvigorw = [System.IO.Path]::GetFullPath(@($HvigorCandidates)[0])
 
 # Do not inherit a stale machine/user value: Hvigor validates this variable
 # before it reads local.properties.
@@ -781,6 +786,8 @@ if ($LASTEXITCODE -ne 0) { throw 'External native provider final HAP delivery fa
 Invoke-AmclPython "$ProjectRoot\scripts\check-game-runtime-compat.py" --hap $Hap
 if ($LASTEXITCODE -ne 0) { throw "Game runtime compatibility final HAP check failed" }
 if ($LASTEXITCODE -ne 0) { throw "HAP-embedded LWJGL target coverage check failed (exit $LASTEXITCODE)" }
+Invoke-AmclPython "$ProjectRoot\scripts\check-curl-delivery.py" --hap $Hap
+if ($LASTEXITCODE -ne 0) { throw "HAP download engine identity check failed" }
 Invoke-AmclNode "$ProjectRoot\scripts\check-sdl3-artifact.mjs" --provenance-only --hap $Hap
 if ($LASTEXITCODE -ne 0) { throw "HAP-embedded SDL3 provenance check failed (exit $LASTEXITCODE)" }
 

@@ -1,4 +1,4 @@
-#include "uniform_initializer_core.h"
+#include "uniform_defaults.h"
 
 #include <cstddef>
 #include <cstdlib>
@@ -178,11 +178,8 @@ void NegativeControl_LegacyReallyCorruptsTheFixture() {
 }
 
 void Snapshot9BranchIsLeftAlone() {
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(kSnapshot9Branch);
-    RequireEqual(r.code, std::string(kSnapshot9Branch), "snapshot 9 branch must pass through byte for byte");
-    Require(r.stats.seen == 0, "there is no 'uniform' identifier token in the snapshot 9 branch, so none may be seen");
-    Require(r.stats.stripped == 0, "nothing may be stripped from the snapshot 9 branch");
-    Require(r.stats.unhandled() == 0, "the snapshot 9 branch contains no uniform declaration to decline");
+    const std::string r = process_uniform_declarations(kSnapshot9Branch);
+    RequireEqual(r, std::string(kSnapshot9Branch), "snapshot 9 branch must pass through byte for byte");
 }
 
 void IdentifiersContainingTheKeywordAreNotTheKeyword() {
@@ -195,9 +192,8 @@ void IdentifiersContainingTheKeywordAreNotTheKeyword() {
         "highp float q = uniform0 = 5.0;\n",
     };
     for (const char* const text : cases) {
-        const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-        RequireEqual(r.code, std::string(text), "an identifier merely containing 'uniform' must be untouched");
-        Require(r.stats.seen == 0, "an identifier merely containing 'uniform' is not a keyword token");
+        const std::string r = process_uniform_declarations(text);
+        RequireEqual(r, std::string(text), "an identifier merely containing 'uniform' must be untouched");
     }
 }
 
@@ -212,69 +208,57 @@ void KeywordInsideCommentsAndDirectivesIsText() {
         "// continued \\\nuniform highp float g = 7.0;\n",
     };
     for (const char* const text : cases) {
-        const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-        RequireEqual(r.code, std::string(text), "'uniform' inside a comment or a directive is not a declaration");
-        Require(r.stats.seen == 0, "'uniform' inside a comment or a directive must not be seen as a token");
+        const std::string r = process_uniform_declarations(text);
+        RequireEqual(r, std::string(text), "'uniform' inside a comment or a directive is not a declaration");
     }
 }
 
 void TheCompatibilityDutyStillHappens() {
-    const mg::glsl::UniformInitializerRewrite r =
-        mg::glsl::stripGlobalUniformInitializers("precision highp float;\n"
+    const std::string r = process_uniform_declarations("precision highp float;\n"
                                                 "uniform highp float uAlpha = 1.0;\n"
                                                 "void main() { fragColor = vec4(uAlpha); }\n");
-    RequireEqual(r.code,
+    RequireEqual(r,
                  std::string("precision highp float;\n"
                              "uniform highp float uAlpha;\n"
                              "void main() { fragColor = vec4(uAlpha); }\n"),
                  "a real uniform initializer must be removed and nothing else");
-    Require(r.stats.seen == 1, "one uniform keyword token expected");
-    Require(r.stats.stripped == 1, "one initializer expected to be stripped");
-    Require(r.stats.unhandled() == 0, "nothing should have been declined here");
 }
 
 void DeclarationsWithoutInitializersAreIdentity() {
     const char* const text = "uniform highp vec4 uColor;\n"
                              "uniform sampler2D Sampler0;\n"
                              "uniform highp mat4 uModelViewMat;\n";
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-    RequireEqual(r.code, std::string(text), "declarations already in ES form must not be rewritten");
-    Require(r.stats.no_initializer == 3, "three initializer-free declarations expected");
-    Require(r.stats.stripped == 0, "nothing to strip");
+    const std::string r = process_uniform_declarations(text);
+    RequireEqual(r, std::string(text), "declarations already in ES form must not be rewritten");
 }
 
 void ArraySuffixesAreSupported() {
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(
+    const std::string r = process_uniform_declarations(
         "uniform highp vec4 uArr[4] = vec4[4](vec4(0.0), vec4(1.0), vec4(2.0), vec4(3.0));\n"
         "uniform highp float uGrid[2][3] = float[2][3](float[3](0.0, 1.0, 2.0), float[3](3.0, 4.0, 5.0));\n");
-    RequireEqual(r.code,
+    RequireEqual(r,
                  std::string("uniform highp vec4 uArr[4];\n"
                              "uniform highp float uGrid[2][3];\n"),
                  "array declarators keep their suffixes and lose only the initializer");
-    Require(r.stats.stripped == 2, "two array initializers expected to be stripped");
 }
 
 // Commas belong to the initializer expression here, not to a second declarator.
 // The distinction is the difference between stripping an initializer and
 // deleting a variable.
 void CommasInsideAnInitializerExpressionAreNotDeclarators() {
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(
+    const std::string r = process_uniform_declarations(
         "uniform highp vec4 uTint = vec4(1.0, 0.5, 0.25, 1.0);\n"
         "uniform highp mat2 uRot = mat2(vec2(1.0, 0.0), vec2(0.0, 1.0));\n");
-    RequireEqual(r.code,
+    RequireEqual(r,
                  std::string("uniform highp vec4 uTint;\n"
                              "uniform highp mat2 uRot;\n"),
                  "commas nested inside the initializer must not end the declaration");
-    Require(r.stats.stripped == 2, "both initializers expected to be stripped");
-    Require(r.stats.unhandled() == 0, "neither declaration is a multi-declarator one");
 }
 
 void CommentBetweenDeclaratorAndEqualsIsPreserved() {
-    const mg::glsl::UniformInitializerRewrite r =
-        mg::glsl::stripGlobalUniformInitializers("uniform highp float a /* keep me */ = 1.0;\n");
-    RequireEqual(r.code, std::string("uniform highp float a /* keep me */ ;\n"),
+    const std::string r = process_uniform_declarations("uniform highp float a /* keep me */ = 1.0;\n");
+    RequireEqual(r, std::string("uniform highp float a /* keep me */ ;\n"),
                  "a comment inside the declaration must survive the rewrite");
-    Require(r.stats.stripped == 1, "the initializer should still have been removed");
 }
 
 void InterfaceBlocksAreDeclinedQuietly() {
@@ -283,21 +267,15 @@ void InterfaceBlocksAreDeclinedQuietly() {
                              "    int UseRgss;\n"
                              "    highp float Scale;\n"
                              "} _uniform_instance_00_01;\n";
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-    RequireEqual(r.code, std::string(text), "a uniform block must pass through unchanged");
-    Require(r.stats.seen == 1, "the block's 'uniform' keyword is a token and must be counted");
-    Require(r.stats.unhandled_interface_block == 1, "the block must be declined as an interface block");
-    Require(r.stats.unhandled_with_initializer == 0,
-            "uniform blocks are ubiquitous: reporting them as suspected initializers would make the warning useless");
+    const std::string r = process_uniform_declarations(text);
+    RequireEqual(r, std::string(text), "a uniform block must pass through unchanged");
 }
 
-void MultipleDeclaratorsAreDeclinedLoudly() {
-    const char* const text = "uniform highp float a = 1.0, b = 2.0;\n";
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-    RequireEqual(r.code, std::string(text), "a multi-declarator uniform must not be half-rewritten");
-    Require(r.stats.unhandled_multiple_declarators == 1, "expected the multiple-declarator outcome");
-    Require(r.stats.unhandled_with_initializer == 1,
-            "this one really does carry an initializer, so it must be reported");
+void MultipleDeclaratorsKeepEveryVariable() {
+    // 2.0.1 能逐项剥离，保留无初值项与后续变量，不再需要拒绝整个合法声明。
+    const std::string r = process_uniform_declarations("uniform highp float a = 1.0, b, c = 2.0;\n");
+    RequireEqual(r, std::string("uniform highp float a, b, c;\n"), "all declarators must remain");
+
 }
 
 void PreprocessorInsideADeclarationIsDeclined() {
@@ -308,27 +286,22 @@ void PreprocessorInsideADeclarationIsDeclined() {
                              "    2.0\n"
                              "#endif\n"
                              ";\n";
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-    RequireEqual(r.code, std::string(text), "a declaration spanning directives must not be rewritten");
-    Require(r.stats.unhandled_preprocessor == 1, "expected the preprocessor outcome, not a generic failure");
-    Require(r.stats.unhandled_with_initializer == 1, "the declaration does carry an initializer");
+    const std::string r = process_uniform_declarations(text);
+    RequireEqual(r, std::string(text), "a declaration spanning directives must not be rewritten");
 }
 
 void UnterminatedDeclarationIsDeclined() {
     const char* const text = "uniform highp float a = 1.0";
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-    RequireEqual(r.code, std::string(text), "a declaration with no terminating ';' must not be rewritten");
-    Require(r.stats.unhandled_unterminated == 1, "expected the unterminated outcome");
+    const std::string r = process_uniform_declarations(text);
+    RequireEqual(r, std::string(text), "a declaration with no terminating ';' must not be rewritten");
 }
 
 void UnterminatedBlockCommentIsDeclined() {
     const char* const text = "uniform highp float a = 1.0;\n/* never closed\nuniform highp float b = 2.0;\n";
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-    RequireEqual(r.code,
+    const std::string r = process_uniform_declarations(text);
+    RequireEqual(r,
                  std::string("uniform highp float a;\n/* never closed\nuniform highp float b = 2.0;\n"),
                  "text after an unterminated comment is comment, so only the first declaration is rewritten");
-    Require(r.stats.stripped == 1, "only the declaration before the unterminated comment may be rewritten");
-    Require(r.stats.seen == 1, "the 'uniform' inside the unterminated comment is not a token");
 }
 
 void KeywordInsideABlockOrParameterListIsNeverRewritten() {
@@ -337,17 +310,10 @@ void KeywordInsideABlockOrParameterListIsNeverRewritten() {
         "void f(uniform highp float x)\n{\n}\n",
         "highp float k[2] = float[2](uniform_a = 1.0, 2.0);\n",
     };
-    const std::size_t expected_seen[] = {1, 1, 0};
     for (std::size_t k = 0; k < 3; ++k) {
-        const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(cases[k]);
-        RequireEqual(r.code, std::string(cases[k]), "a 'uniform' that is not at global scope must not be rewritten");
-        Require(r.stats.seen == expected_seen[k], "unexpected keyword-token count outside global scope");
-        Require(r.stats.stripped == 0, "nothing outside global scope may be stripped");
+        const std::string r = process_uniform_declarations(cases[k]);
+        RequireEqual(r, std::string(cases[k]), "a 'uniform' that is not at global scope must not be rewritten");
     }
-    const mg::glsl::UniformInitializerRewrite in_block = mg::glsl::stripGlobalUniformInitializers(cases[0]);
-    Require(in_block.stats.not_at_global_scope == 1, "the in-block keyword must be counted as out of scope");
-    const mg::glsl::UniformInitializerRewrite in_params = mg::glsl::stripGlobalUniformInitializers(cases[1]);
-    Require(in_params.stats.not_at_global_scope == 1, "the in-parameter-list keyword must be counted as out of scope");
 }
 
 // The whole translation unit, in the order and shape the reported failure had:
@@ -383,38 +349,31 @@ void WholeShaderEndToEnd() {
                                              "\n") +
                                  kSnapshot9Branch;
 
-    const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(input);
-    RequireEqual(r.code, expected, "end-to-end rewrite of a snapshot 9 shaped translation unit");
-    Require(r.stats.seen == 3, "three uniform keyword tokens: the block, Sampler0 and uFade");
-    Require(r.stats.stripped == 1, "only uFade carries an initializer");
-    Require(r.stats.no_initializer == 1, "Sampler0 is already in ES form");
-    Require(r.stats.unhandled_interface_block == 1, "the block is declined");
-    Require(r.stats.unhandled_with_initializer == 0, "nothing here is left broken for the driver");
+    const std::string r = process_uniform_declarations(input);
+    RequireEqual(r, expected, "end-to-end rewrite of a snapshot 9 shaped translation unit");
 
     // The four identifiers the driver complained about must all still be there.
-    Require(r.code.find("_uniform_instance_00_01.UseRgss == 1") != std::string::npos,
+    Require(r.find("_uniform_instance_00_01.UseRgss == 1") != std::string::npos,
             "the branch condition must survive");
-    Require(r.code.find("highp vec2 param = gl_FragCoord.xy;") != std::string::npos,
+    Require(r.find("highp vec2 param = gl_FragCoord.xy;") != std::string::npos,
             "the first local declaration must survive");
-    Require(r.code.find("highp vec2 param_2 = param;") != std::string::npos,
+    Require(r.find("highp vec2 param_2 = param;") != std::string::npos,
             "the second local declaration must survive");
-    Require(r.code.find("    else\n") != std::string::npos, "the else branch must keep its syntactic context");
-    Require(r.code.find("if (_uniform _instance_") == std::string::npos,
+    Require(r.find("    else\n") != std::string::npos, "the else branch must keep its syntactic context");
+    Require(r.find("if (_uniform _instance_") == std::string::npos,
             "the corrupted shape must not appear anywhere in the output");
 
     // Running the pass over its own output must change nothing further.
-    const mg::glsl::UniformInitializerRewrite again = mg::glsl::stripGlobalUniformInitializers(r.code);
-    RequireEqual(again.code, r.code, "the pass must be idempotent");
-    Require(again.stats.stripped == 0, "a second run has nothing left to strip");
+    const std::string again = process_uniform_declarations(r);
+    RequireEqual(again, r, "the pass must be idempotent");
 }
 
 void DegenerateInputs() {
     const char* const cases[] = {"", "uniform", "uniform ", "uniform;", "uniform x;", "uniform =", "u", ";", "{}",
                                  "uniform highp float"};
     for (const char* const text : cases) {
-        const mg::glsl::UniformInitializerRewrite r = mg::glsl::stripGlobalUniformInitializers(text);
-        RequireEqual(r.code, std::string(text), "degenerate input must be returned unchanged");
-        Require(r.stats.stripped == 0, "degenerate input must not be rewritten");
+        const std::string r = process_uniform_declarations(text);
+        RequireEqual(r, std::string(text), "degenerate input must be returned unchanged");
     }
 }
 
@@ -431,7 +390,7 @@ int main() {
     CommasInsideAnInitializerExpressionAreNotDeclarators();
     CommentBetweenDeclaratorAndEqualsIsPreserved();
     InterfaceBlocksAreDeclinedQuietly();
-    MultipleDeclaratorsAreDeclinedLoudly();
+    MultipleDeclaratorsKeepEveryVariable();
     PreprocessorInsideADeclarationIsDeclined();
     UnterminatedDeclarationIsDeclined();
     UnterminatedBlockCommentIsDeclined();

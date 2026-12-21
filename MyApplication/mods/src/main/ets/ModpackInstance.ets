@@ -82,8 +82,9 @@ export function isInstanceContentPath(relative: string, versionId?: string): boo
   if (parts.length === 1 && (/^(?:hmcl|pcl(?:2|ce)?|launcher)(?:[-_. ][a-z0-9].*)?\.jar$/.test(base)
     || ['hmcl.json', 'hmcl_config.json', 'hmclconfig.json', 'pcl.json', 'launcher.json', 'launcher.cfg'].indexOf(base) >= 0)) return false;
   if (['launcher_accounts.json', 'launcher_profiles.json', 'accounts.json', 'authentication.json',
-    'launcher_settings.json', 'usercache.json', 'usernamecache.json', 'session.lock', 'amcl.json',
-    'amcl-export.json', 'modrinth.index.json', 'manifest.json', 'mcbbs.packmeta', 'mmc-pack.json',
+    'launcher_settings.json', 'usercache.json', 'usernamecache.json', 'session.lock', 'amcl.json'].indexOf(base) >= 0) return false;
+  // 包装描述只在实例根生效。资源模型、数据包里的同名 JSON 是实际游戏内容。
+  if (parts.length === 1 && ['amcl-export.json', 'modrinth.index.json', 'manifest.json', 'mcbbs.packmeta', 'mmc-pack.json',
     'modpack.json', 'instance.cfg', 'pack.json', 'user_jvm_args.txt', 'jvm_args.txt'].indexOf(base) >= 0) return false;
   if (versionId !== undefined && parts.length === 1
     && (base === versionId.toLowerCase() + '.json' || base === versionId.toLowerCase() + '.jar')) return false;

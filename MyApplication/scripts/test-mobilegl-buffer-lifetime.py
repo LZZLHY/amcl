@@ -4,13 +4,64 @@
 --expect-pointer-move仅用于确认旧缺陷，不作为修复通过条件。
 """
 # 宿主测试临时目录统一外置，继续使用上下文退出时仅清理自身目录的语义。
-from lib.workspace_paths import temporary_directory as workspace_temporary_directory
+from lib.workspace_paths import temporary_directory as workspace_temporary_directory, external_output_path
+from lib.host_cpp import find_host_cmake
 from pathlib import Path
-import argparse,os,subprocess,tempfile,shutil
+from contextlib import nullcontext
+import argparse,os,subprocess,shutil
 root=Path(__file__).resolve().parents[1]
-parser=argparse.ArgumentParser();parser.add_argument('--source-root',type=Path,default=root/'prebuilt/mobilegl/src');parser.add_argument('--expect-pointer-move',action='store_true');parser.add_argument('--expect-unbacked-read',action='store_true');args=parser.parse_args()
+parser=argparse.ArgumentParser();parser.add_argument('--source-root',type=Path,default=root/'prebuilt/mobilegl/src');parser.add_argument('--expect-pointer-move',action='store_true');parser.add_argument('--expect-unbacked-read',action='store_true')
+parser.add_argument('--build-dir',type=Path,help='显式保留仓外宿主构建缓存，供同一源码重试或增量复验')
+args=parser.parse_args()
 source=args.source_root.resolve()/'MobileGL/MG_State/GLState/BufferState/BufferObject.cpp'
-types=(root/'prebuilt/mobilegl/src/MobileGL/MG_Util/Types.h').read_text(encoding='utf-8')
+if (args.source_root/'MobileGL/MG_Pipe/PipeMutation.h').is_file():
+    # alpha.2 经真正的 Pipe emitter、applier 和资源 ops 发布映射。借用上游 BufferTest
+    # 的已注册资源后端和完整编译定义，在同一个测试程序中追加鸿蒙的两个发布边界。
+    if args.expect_pointer_move or args.expect_unbacked_read:
+        parser.error('历史负控需要 --source-root 指向旧补丁前源码；alpha.2 测试判据始终检查当前行为')
+    if args.build_dir:
+        external_output_path(args.build_dir)
+        args.build_dir.mkdir(exist_ok=True,parents=True)
+    with (nullcontext(args.build_dir) if args.build_dir else workspace_temporary_directory(prefix='amcl-mobilegl-buffer-pipe-')) as temporary:
+        out=Path(temporary).absolute()
+        checkout=args.source_root.resolve()
+        unit=out/'buffer-cases.cpp'
+        unit.write_text('#define AMCL_MOBILEGL_PIPE_TEST 1\n#include "'+
+            (checkout/'MobileGL/MG_Test/Buffer/BufferTest.cpp').as_posix()+'"\n#include "'+
+            (root/'scripts/mobilegl-buffer-lifetime-test.cpp').as_posix()+'"\n',encoding='utf-8')
+        injection=out/'additional-cases.cmake'
+        injection.write_text('if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)\n'
+            '  cmake_language(DEFER CALL set_property TARGET BufferTest PROPERTY SOURCES "'+unit.as_posix()+'")\n'
+            'endif()\n',encoding='utf-8')
+        build=out/'build'
+        cmake=Path(find_host_cmake())
+        env=dict(os.environ)
+        generator=[]
+        if os.name=='nt':
+            # MSBuild 的原生 GetOutOfDateItems 在长 checkout 上会拒绝生成的跟踪路径。
+            # 复用本机 VS 的 CMake/Ninja 和 x64 开发环境，设置仅作用于本次宿主子进程。
+            if not shutil.which('cl'):
+                vcvars=next((p for p in [Path(env.get('AMCL_VCVARS64','')), *[base/'VC/Auxiliary/Build/vcvars64.bat' for base in cmake.parents]] if p.is_file()),None)
+                if not vcvars: raise FileNotFoundError('缺少 x64 MSVC 环境；请设置 AMCL_VCVARS64')
+                script=str(vcvars).replace('%','%%')
+                setup=out/'buffer-msvc-env.cmd'
+                setup.write_text('@echo off\ncall "'+script+'" >nul\nif errorlevel 1 exit /b 1\nset\n',encoding='mbcs')
+                captured=subprocess.check_output(['cmd','/d','/u','/c',setup.name],cwd=out,encoding='utf-16-le')
+                for line in captured.splitlines():
+                    name,sep,value=line.partition('=')
+                    if sep and name: env[name.upper()]=value
+            env['PATH']=str(cmake.parents[2]/'Ninja')+os.pathsep+env.get('PATH','')
+            generator=['-G','Ninja']
+        subprocess.run([str(cmake),'-S',str(checkout),'-B',str(build),*generator,'-DMOBILEGL_BUILD_TEST=ON',
+            '-DMOBILEGL_BUILD_BENCHMARK=OFF','-DMOBILEGL_BUILD_DISAGGREGATED=OFF',
+            '-DMOBILEGL_BUILD_DISAGGREGATED_INPROC=OFF','-DCMAKE_BUILD_TYPE=Release',
+            '-DCMAKE_PROJECT_INCLUDE='+injection.as_posix()],env=env,check=True)
+        subprocess.run([str(cmake),'--build',str(build),'--config','Release','--target','BufferTest','--parallel','4'],env=env,check=True)
+        ctest=cmake.with_name('ctest'+cmake.suffix)
+        subprocess.run([str(ctest),'--test-dir',str(build),'-C','Release','--no-tests=error','--output-on-failure',
+            '-R',r'^(BufferTest|GeneralBufferTest)\.'],env=env,check=True)
+    raise SystemExit(0)
+types=(args.source_root/'MobileGL/MG_Util/Types.h').read_text(encoding='utf-8')
 # Flags运算直接采用同一真实基础类型定义，stub只隔离与buffer无关的GLSL/EGL加载依赖。
 flags=types[types.index('    template <typename Bit,'):types.rindex('} // namespace MobileGL')]
 with workspace_temporary_directory(prefix='amcl-mobilegl-map-') as temporary:

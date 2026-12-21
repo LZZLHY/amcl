@@ -13,6 +13,30 @@ export interface RetreatFrame {
 
 /** 无计时器或异步资源的方向迟滞；页面离开、查询变化与新手势时可以直接reset。 */
 export class LayerRetreatPolicy {
+  // 底栏只认正文实际滚动，不消耗顶部辅助层的预计位移。每次主动滚动只允许收起一次。
+  private browseDistance_: number = -1;
+  private browseAccepted_: boolean = false;
+
+  /** 新手势与原生滚动停止分别打开和关闭采样，避免展开后被上一段惯性再次收走。 */
+  beginBrowse(): void {
+    if (!this.browseAccepted_ && this.browseDistance_ < 0) this.browseDistance_ = 0;
+  }
+  endBrowse(): void {
+    this.browseDistance_ = -1;
+    this.browseAccepted_ = false;
+  }
+
+  /** 与顶部退让采用相同正向阈值。反向只清累计值，空列表、程序定位和回弹不能触发。 */
+  didBrowse(delta: number, eligible: boolean): boolean {
+    if (this.browseDistance_ < 0 || !Number.isFinite(delta)) return false;
+    if (!eligible || delta < 0) { this.browseDistance_ = 0; return false; }
+    this.browseDistance_ += delta;
+    if (this.browseDistance_ < 18) return false;
+    this.browseDistance_ = -1;
+    this.browseAccepted_ = true;
+    return true;
+  }
+
   private direction_: number = 0;
   private pending_: number = 0;
   private accepted_: boolean = false;

@@ -177,6 +177,8 @@ const UUID_HYPHEN = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 const UUID_LABELED = /(uuid["'\s]*[:=]["'\s]*)([0-9a-fA-F]{32})/gi;
 /** Xbox User ID。 */
 const XUID_LABELED = /(xuid["'\s]*[:=]["'\s]*)(\d{8,})/gi;
+/** 旧客户端的会话值同时含令牌与账号 ID，必须整体遮盖，不能只处理长字符串中段。 */
+const LEGACY_SESSION = /(--session(?:\s+|=)["']?)token:[^\s"',\]]+/gi;
 /** MC 启动参数里的玩家名。 */
 const ARG_USERNAME = /(--username\s+)(\S+)/g;
 /** MC 客户端启动时打印的登录用户名。 */
@@ -208,7 +210,7 @@ export function redactGameLog(s: string | null | undefined): string {
   if (s.length === 0) return s;
 
   // 第一层：既有的 token 脱敏（JWT / OAuth JSON / Bearer / 长 base64）
-  let out = redactToken(s);
+  let out = redactToken(s.replace(LEGACY_SESSION, '$1' + MASK));
 
   // 第二层：身份信息
   out = out.replace(PLAYER_UUID_LINE, (m: string, p1: string, p2: string, p3: string, p4: string) => {

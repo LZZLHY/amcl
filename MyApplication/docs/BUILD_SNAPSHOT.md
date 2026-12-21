@@ -4,6 +4,8 @@
 
 从公开仓库完整克隆后，在 `MyApplication/` 目录准备依赖并使用 DevEco/Hvigor 编译 HAP。要核对手上这份源码，请打开同一提交下的快照清单。`release.versionName` 和 `release.versionCode` 是应用版本和安装码，`sourceCommit` 是对应的主工程提交。[源码快照清单](../SOURCE_SNAPSHOT.json)
 
+本指南验证仅支持微软登录的公开版本。官方 1.0.9 安装包另行构建，账号功能和微软应用注册均有差异。清单中的 sourceCommit 标识本次公开导出使用的来源。
+
 要查某一版是否实际构建过，请按版本和公开提交查阅复建记录。报告分别记录了 1.0.7 和 1.0.4 的侧载构建、工具环境、产物摘要和验证范围。[公开复建记录](public-reproduction-audit.md)
 
 先明确验证范围：普通 HAP 构建会编译应用 ArkTS、Java 启动层、MobileGlues 和 OpenAL 等 Native 源码，同时使用快照保留的 MobileGL、SDL3、LWJGL Native、curl 等第三方二进制输入。MobileGL 的两份库和构建来源记录随快照提供，正常构建无需先重编它。把这些输入也全部从源码重新编译，是范围更大的第三方重建工作；逐字节重现官方签名 Release 还涉及工具链、路径、构建元数据和签名，不能由一次 HAP 编译成功推断。

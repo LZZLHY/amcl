@@ -4,12 +4,12 @@
 // ============================================================================
 // 为什么需要这个脚本
 // ============================================================================
-// AMCL 用 LWJGL 3.4.2 的 `lwjgl-sdl` 绑定跑 MC 26.3+。该绑定是**按 SDL 3.4.12 生成**的：
+// AMCL 用 LWJGL 3.4.3 的 `lwjgl-sdl` 绑定跑 MC 26.3+。该绑定是**按 SDL 3.4.14 生成**的：
 // 每个 `org.lwjgl.sdl.SDL_*` Struct 类在 <clinit> 里用一串 `__member(size)` 声明成员布局，
 // 再由 `layout.offsetof(i)` 算出字段偏移 —— 也就是说**成员顺序与类型是硬编进 jar 的**。
 //
-// 但我们的 OHOS 移植开发分支基于 `upstream/main`（3.6.x 开发线），而不是 3.4.12 tag。
-// 若 3.4.12 → 基线 之间任何**公开 struct 的成员被插入/删除/重排/改类型**，
+// 但我们的 OHOS 移植开发分支基于 `upstream/main`（3.6.x 开发线），而不是 3.4.14 tag。
+// 若 3.4.14 → 基线 之间任何**公开 struct 的成员被插入/删除/重排/改类型**，
 // LWJGL 读到的就是错位数据 —— **不崩溃，但行为诡异**，是最难查的一类问题
 // （对比：函数缺失会响亮地抛 UnsatisfiedLinkError）。
 //
@@ -50,8 +50,8 @@
 // ============================================================================
 // 用法
 // ============================================================================
-//   node scripts/check-sdl3-abi.mjs --repo <SDL 仓库路径> [--base release-3.4.12] [--head HEAD]
-//   node scripts/check-sdl3-abi.mjs --repo ../sdl3-ohos --json out.json --verbose
+//   node scripts/check-sdl3-abi.mjs --repo <SDL 仓库路径> [--base release-3.4.14] [--head HEAD]
+//   node scripts/check-sdl3-abi.mjs --repo prebuilt/sdl3/sdl3_src --json out.json --verbose
 //
 // 退出码：0 = 关键集内无 ABI 破坏；1 = 有破坏或执行失败。
 // ============================================================================
@@ -61,7 +61,7 @@ import { writeFileSync } from 'node:fs';
 import process from 'node:process';
 
 // ---------------------------------------------------------------------------
-// MC 26.3 实际接触的 SDL 绑定类（来自 .tmp-sdl3/scan-mc-sdl.mjs 对 client jar
+// MC 26.3 实际接触的 SDL 绑定类（来自迁移审计对 client jar
 // 11179 个 class 常量池的全量扫描；见 SDL3_MIGRATION_PLAN.md §二·2.6）。
 // 这些类型的布局错位会直接表现为游戏行为异常。
 // ---------------------------------------------------------------------------
@@ -136,7 +136,7 @@ const ANNOT_BARE = [
 // 参数
 // ---------------------------------------------------------------------------
 function parseArgs(argv) {
-  const o = { repo: null, base: 'release-3.4.12', head: 'HEAD', json: null, verbose: false };
+  const o = { repo: null, base: 'release-3.4.14', head: 'HEAD', json: null, verbose: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--repo') o.repo = argv[++i];
@@ -354,7 +354,7 @@ function collect(rev) {
 
 console.log('SDL3 ABI 闸门');
 console.log(`  repo : ${opt.repo}`);
-console.log(`  base : ${opt.base} (${baseSha})   ← LWJGL 3.4.2 绑定生成所依据的版本`);
+console.log(`  base : ${opt.base} (${baseSha})   ← LWJGL 3.4.3 绑定生成所依据的版本`);
 console.log(`  head : ${opt.head} (${headSha})   ← 我们的 OHOS 移植基线`);
 console.log(`  头文件: ${headers.length}`);
 console.log('');
@@ -479,7 +479,7 @@ show('BREAKING —— 必须处理', by('BREAKING'));
 show('REMOVED —— 必须确认是否在关键集', by('REMOVED'));
 show('APPENDED（struct 末尾追加，既有偏移不变）', by('APPENDED'));
 show('EXTENDED（union 新增成员，偏移全为 0）', by('EXTENDED'));
-if (opt.verbose) show('ADDED（3.4.12 尚不存在，LWJGL 不认识 → 无关）', by('ADDED'));
+if (opt.verbose) show('ADDED（3.4.14 尚不存在，LWJGL 不认识 → 无关）', by('ADDED'));
 
 console.log('\n=== 函数签名（已剥离不影响 ABI 的注解宏）===');
 const fCrit = funcResults.filter(r => r.critical);
@@ -510,7 +510,7 @@ const fatal = fatalTypes.length + fatalFuncs.length;
 console.log('');
 if (fatal === 0) {
   console.log('VERDICT: PASS —— MC 关键集内无 ABI 破坏（无布局移动、无签名变化、无类型消失）。');
-  console.log('         LWJGL 3.4.2 的绑定在该基线上可用 ⇒ 路线 β（跟 upstream/main）成立。');
+  console.log('         LWJGL 3.4.3 的绑定在该基线上可用 ⇒ 路线 β（跟 upstream/main）成立。');
   console.log('         边界声明：本闸门只比头文件文本，不算 C 布局；');
   console.log('         sizeof/offsetof 的权威核对由 Phase 1 的编译期探针完成。');
   process.exit(0);

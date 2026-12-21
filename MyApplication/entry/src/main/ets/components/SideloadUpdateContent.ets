@@ -2,6 +2,8 @@
  * 更新准备失败的普通状态图标使用错误前景色，配合现有中性容器保证深色可读；
  * 只调整此单个图标，不改变Coordinator状态、安装确认或原有实色按钮。
  */
+import { LauncherSheetLink, trackLauncherSheet } from './LauncherSheetMotion';
+import { launcherSheetBody } from './LauncherSheetSurface';
 import { applyNativeTheme } from './AppTheme';
 /**
  * R3 自更新弹窗内容：固定标题、版本对照、单一滚动中段和固定页脚，填满父容器给定的尺寸。
@@ -19,6 +21,10 @@ import { SideloadUpdateViewModel, SideloadUpdatePageParams } from '../sideload/S
 
 @Component
 export struct SideloadUpdateContent {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private loginVisibleMotion_: LauncherSheetLink = {};
+  /** 只虚化卡片背后的页面，系统弹层中的标题、正文和操作保持清晰。 */
+  @StorageProp('launcherLandscapeSheetBlur') private landscapeSheetBlur_: number = 0;
   /** 与账号登录共用全局高度、宽度和居中规则；宽度读取主窗口，不能使用弹窗内部宽度。 */
   @StorageProp('phoneSheetHeightPercent') private phoneSheetHeightPercent_: number = 80;
   params: SideloadUpdatePageParams = {};
@@ -510,12 +516,16 @@ export struct SideloadUpdateContent {
     }.width('100%').height('100%')
       .padding({ left: this.compact ? 16 : 24, right: this.compact ? 16 : 24, top: this.compact ? 16 : 24, bottom: this.compact ? 16 : 24 })
       .backgroundColor(this.theme.bgCard).borderRadius(20)
+      .blur(this.landscapeSheetBlur_)
       .onAppear((): void => {
         if (!this.initialized) { this.initialized = true; this.viewModel.onShown(); }
       })
       // 绑定稳定根节点，不额外插入零尺寸子项产生 Column gap；保证页脚与发现态基线一致。
       // 成功回调由 Coordinator 将 loginVisible 置 false；收起回调只采样窗口，不撤销成功授权。
-      .bindSheet(this.viewModel.loginVisible, this.loginSheet(), this.loginSheetOptions())
+      .bindSheet(this.viewModel.loginVisible,
+        launcherSheetBody({ motion: this.loginVisibleMotion_, surface: this.theme.bgCard,
+          content: (): void => { this.loginSheet() } }),
+        trackLauncherSheet(this.loginVisibleMotion_, this.loginSheetOptions()))
   }
 
   /** 设置与更新复用同一官方登录内容；上下文说明仍由当前更新状态提供。 */

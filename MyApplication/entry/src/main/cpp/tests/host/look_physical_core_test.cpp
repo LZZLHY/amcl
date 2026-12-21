@@ -31,6 +31,116 @@ AmclInputEvent event(uint32_t type,uint64_t epoch){AmclInputEvent value{};value.
     value.header.source=AMCL_INPUT_SOURCE_MOUSE;value.header.deviceId=8;value.header.deviceClass=AMCL_INPUT_DEVICE_CLASS_MOUSE;return value;}
 void drain(uint32_t backend){AmclBackendInputEvent out{};for(unsigned i=0;i<64;++i){const int result=amclBackendInputNextThrough(backend,&out,UINT64_MAX);
     CHECK(result>=0);if(!result)return;}CHECK(false);}
+// 模拟系统窗口和原始抓取意图。路由、窗口捕获判定、聚合句柄及视角回执均使用生产代码。
+#include "../../input/adapters/glfw_backend_lifecycle.h"
+#include "../../input/adapters/glfw_source_plane_aggregate.h"
+#include "../../input/adapters/glfw_typed_look_route.h"
+#include <atomic>
+#include <climits>
+#define AMCL_EXTERNAL_LOG_W(...) ((void)0)
+#define AMCL_EXTERNAL_LOG_E(...) ((void)0)
+namespace capture {
+struct GLFWwindow {
+    uint64_t windowId=42;
+    double cursorX=0,cursorY=0;
+    GlfwBackendCaptureState inputCapture{};
+    void (*cursorPosCb)(GLFWwindow*,double,double)=nullptr;
+};
+GLFWwindow* g_currentWindow=nullptr;
+GlfwSourcePlaneAggregate g_sourcePlaneAggregate;
+GlfwTypedLookRoute g_typedLookRoute;
+struct Absolute {void CancelAuthorization(){}} g_typedAbsoluteRoute;
+std::atomic<uint64_t> g_typedRelativeDroppedCount{0};
+bool inputBridge_isGrabbing(){return true;}
+void resolveTypedLookRoute(){CHECK(false);}
+#include "glfw_physical.inc"
+// 冷启动和已运行时分别跨过整个共享容量，捕获恢复后首笔必须交付，兄弟后端仍能读原位移。
+void exercise(const AmclInputHostApiV1* api,uint64_t epoch,const AmclLookExecutionPortV1* look){
+    GLFWwindow window{};
+    GlfwInputAdapter adapter;
+    GlfwInputSink sink{};sink.relative=typedRelativeSink;sink.capture=typedCaptureSink;
+    CHECK(look->setBackendActive(1,1)==0);
+    CHECK(adapter.Open(api,GlfwOhosInputMapper(),sink)==GlfwAdapterStatus::kOk);
+    auto motion=event(AMCL_INPUT_EVENT_POINTER_RELATIVE,epoch);
+    motion.payload.pointerRelative.rawDx=1;
+    auto capture=event(AMCL_INPUT_EVENT_CAPTURE_CHANGED,epoch);
+    capture.header.source=AMCL_INPUT_SOURCE_SYNTHETIC;capture.payload.capture.requested=1;
+    auto pump=[&](const AmclInputEvent& item){
+        CHECK(api->submitEvent(&item)==0);
+        CHECK(adapter.Pump().status==GlfwAdapterStatus::kOk);
+    };
+    pump(capture);
+    for(int i=0;i<2100;++i)pump(motion);
+    CHECK(g_typedRelativeDroppedCount==2100);
+    g_currentWindow=&window;
+    // 窗口存在但捕获暂挂，保留 SDL 的同一笔输入，不能全局丢弃或移除同键盘资源。
+    uint64_t sibling=0;
+    const auto* control=amclControlDeliveryGetPortV1();
+    CHECK(control->open(3,42,&sibling)==0&&look->setBackendActive(3,1)==0);
+    CHECK(look->bindConsumer(sibling,0,0)==0);
+    amclBackendInputSetActive(3,1);drain(3);pump(motion);
+    AmclBackendInputEvent received{};
+    CHECK(amclBackendInputNextThrough(3,&received,UINT64_MAX)==1&&received.eventType==AMCL_BACKEND_INPUT_EVENT_RELATIVE);
+    uint64_t token=0;AmclLookEmissionV1 other{};
+    CHECK(look->physicalPrefixByOrder(received.sequence,&token)==1&&look->prepare(sibling,token,&other)==1);
+    CHECK(look->claim(&other)==1&&other.dx==1);
+    CHECK(look->abandonPrefix(sibling,token)==AMCL_LOOK_NOT_READY);
+    CHECK(look->complete(&other,AMCL_CONTROL_STATE_FINAL)==0);
+    amclBackendInputSetActive(3,0);look->closeConsumer(sibling);
+    CHECK(look->setBackendActive(3,0)==0);control->close(sibling);
+    for(int i=0;i<2100;++i)pump(motion);
+    capture.payload.capture.active=1;capture.payload.capture.reason=AMCL_INPUT_CAPTURE_REASON_GRANTED;
+    pump(capture);pump(motion);CHECK(window.cursorX==1);
+    window.inputCapture.rawMouseMotion=true;
+    for(int i=0;i<2100;++i)pump(motion);
+    CHECK(g_typedRelativeDroppedCount==6301&&window.cursorX==1);
+    window.inputCapture.rawMouseMotion=false;
+    pump(motion);CHECK(window.cursorX==2);
+    // 模式退休已在 owner 侧撤旧前缀，再绑定同一窗口不应清空刚生成的新首帧。
+    CHECK(look->publishMode(1,2,0)==0&&look->publishMode(1,3,1)==0);
+    pump(motion);CHECK(window.cursorX==3);
+    // 旧窗已经有基准，控制代次先变化，新窗口暂时没有捕获。这里最容易遗漏旧
+    // consumer 的接收位，直到 2049 笔才会暴露。三个真实退休入口分别执行。
+    for(int transition=0;transition<3;++transition){
+        capture.payload.capture.active=0;capture.payload.capture.reason=AMCL_INPUT_CAPTURE_REASON_NONE;
+        pump(capture);
+        if(transition==0)g_sourcePlaneAggregate.BindTarget(++window.windowId);
+        if(transition==1){
+            CHECK(look->setBackendActive(1,0)==0);
+            g_sourcePlaneAggregate.Abandon();
+            CHECK(look->setBackendActive(1,1)==0);
+        }
+        if(transition==2)g_sourcePlaneAggregate.ClearAll({});
+        const double basis=window.cursorX=100*(transition+1);
+        for(int i=0;i<2100;++i)pump(motion);
+        CHECK(window.cursorX==basis);
+        capture.payload.capture.active=1;capture.payload.capture.reason=AMCL_INPUT_CAPTURE_REASON_GRANTED;
+        pump(capture);pump(motion);CHECK(window.cursorX==basis+1);
+    }
+    // 真实回调允许同步换窗。在旧票返回前先给同一个控制句柄绑定新窗，
+    // 迟到的确认只能结束旧调用，不能把新光标写回旧位置。
+    AmclControlSnapshotV1 original{};CHECK(g_sourcePlaneAggregate.Snapshot(original));
+    CHECK(api->submitEvent(&motion)==0);
+    CoreObservabilityV1 queued{};CHECK(HostInputStateCore().GetObservability(&queued)==0);
+    CHECK(look->physicalPrefix(queued.lastSequence,&token)==1);
+    AmclLookEmissionV1 pending{};
+    CHECK(look->prepare(original.consumer,token,&pending)==1&&look->claim(&pending)==1);
+    g_sourcePlaneAggregate.BindTarget(++window.windowId);
+    AmclLookSnapshotV1 after{};after.size=sizeof(after);
+    CHECK(look->snapshot(original.consumer,&after)==AMCL_LOOK_STALE);
+    CHECK(look->bindConsumer(original.consumer,777,88)==0);
+    CHECK(look->validate(&pending)==AMCL_LOOK_STALE);
+    CHECK(look->complete(&pending,AMCL_CONTROL_STATE_FINAL)==AMCL_LOOK_STALE);
+    CHECK(look->snapshot(original.consumer,&after)==0&&after.x==777&&after.y==88&&after.stale==1);
+    CHECK(adapter.Pump().status==GlfwAdapterStatus::kOk);
+    pump(motion);CHECK(window.cursorX==778);
+    CHECK(adapter.Close()==GlfwAdapterStatus::kOk);
+    AmclControlSnapshotV1 facts{};CHECK(g_sourcePlaneAggregate.Snapshot(facts));
+    look->closeConsumer(facts.consumer);CHECK(look->setBackendActive(1,0)==0);
+    g_currentWindow=nullptr;
+    std::puts("GLFW physical capture PASS: cold/denied/regrab/rebind/abandon/clear/late receipt");
+}
+}
 int main(){
     const auto* api=amclInputGetHostApiV1();CHECK(amclInputHostDescriptorPublishV1(api)==0);
     uint64_t epoch=0;CHECK(api->beginSession(&epoch)==0&&api->publishFocus(1)==0);
@@ -45,6 +155,7 @@ int main(){
     const auto* control=amclControlDeliveryGetPortV1();CHECK(control&&amclControlDeliveryBindSessionV1(1)==0);
     const auto* look=amclLookExecutionGetPortV1();CHECK(look->bindSession(1)==0&&look->publishMode(1,1,1)==0);
     amclLookExecutionPublishV1();CHECK(amclInputOwnerLookCommitReadyV1());
+    capture::exercise(api,epoch,look);
     uint64_t consumers[3]{};for(uint32_t backend=1;backend<=3;++backend){CHECK(control->open(backend,42,&consumers[backend-1])==0);
         CHECK(look->bindConsumer(consumers[backend-1],0,0)==0&&look->setBackendActive(backend,1)==0&&look->bindConsumer(consumers[backend-1],0,0)==0);}
     GlfwInputSink sink{};sink.relative=relative;const GlfwInputMapper mapper=GlfwOhosInputMapper();

@@ -1,318 +1,151 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "source": {
-    "repository": "https://github.com/icculus/SDL.git",
-    "commit": "e293db30d74cca888eafba4e27f0c894f128e67d",
+    "repository": "https://github.com/libsdl-org/SDL.git",
+    "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
     "abiBase": "f87239e71e42da91ca317a12eefb82cfbf3393eb",
-    "amclSourceBeforeLock": "04375a962bd72e0d9b6941c12969c613c65d88fd"
+    "headersSha256": "67291995df4fb3676b1fe80cd838b6e76276d7571636a1aa6b104cca6e0cbf30"
   },
   "recipe": {
-    "patchsetSha256": "d93acd64e6f581e31b5b04f1fb36f176eaba9f31b3bc2cfa9acd60f2e3895e15",
-    "revision": "SDL-3.5.0-release-3.4.0-983-ge293db30d-amclpsd93acd64e6f581e31b5b04f1fb36f176eaba9f31b3bc2cfa9acd60f2e3895e15",
+    "frozenCommit": "6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+    "patchsetSha256": "b3b7160ca24ae0fef0409899e2a53590110418598c97419927995ca1a1fbabad",
+    "revision": "SDL-d4593c2c-amcl-window-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
     "orderedInputs": [
       {
-        "ordinal": 1,
-        "name": "0001-openharmony-host-window-input-and-backend-fixes.patch",
-        "size": 81046,
-        "sha256": "10231434c86acab2b671ca030425886b86dd66b9727d227265796a8c0f264fe0"
+        "name": "0001-presented-window.patch",
+        "size": 393236,
+        "sha256": "17968640265f5e10b48617de708c24cbdf1a5443e7ceb23e826b47391a7e1cfb"
       },
       {
-        "ordinal": 2,
-        "name": "0002-openharmony-live-window-generation-recovery.patch",
-        "size": 40404,
-        "sha256": "55dd662c5dd26bec189aa5cc792355307b9b985b443dba85a4368e89151300f0"
+        "name": "0002-vulkan-recovery.patch",
+        "size": 8292,
+        "sha256": "f9692ca67ae51a117e44a9f380e1f714a19f4584cde6cdf3c6a278bda225c83b"
+      }
+    ],
+    "sourceCopies": [
+      {
+        "file": "prebuilt/sdl3/upstream/shared/SDL_amclinputhostpolicy.h",
+        "destination": "src/core/openharmony/SDL_amclinputhostpolicy.h",
+        "sha256": "9c4b43a137e15b4caab92b113ad6e2529a131a6368a55aad74d34e45fb17cf81"
       },
       {
-        "ordinal": 3,
-        "name": "0003-openharmony-hybrid-multi-window.patch",
-        "size": 296622,
-        "sha256": "4acfcb9eaca803fafd8e66871b45bd62105701330a068ea05b48e26698830cf3"
+        "file": "prebuilt/sdl3/upstream/shared/SDL_amclgamepad_c.h",
+        "destination": "src/joystick/SDL_amclgamepad_c.h",
+        "sha256": "d3c9bbb5ebf9a9a9a4256e198ce8ce311818310dc109c22b6104e4cef222f325"
       },
       {
-        "ordinal": 4,
-        "name": "0004-openharmony-typed-input-lifecycle-relative.patch",
-        "size": 14453,
-        "sha256": "aeda31ac59b32aa542c18b6ed2a336f0a5ae554adbb103a96935d1de7107690c"
+        "file": "prebuilt/sdl3/upstream/shared/SDL_amclgraphicsruntime.h",
+        "destination": "src/video/openharmony/SDL_amclgraphicsruntime.h",
+        "sha256": "b2acbcc81a19040d9f353a3469a079bda684fb8ed073cc3a9731bf04ba485a41"
       },
       {
-        "ordinal": 5,
-        "name": "0005-openharmony-pointer-device-identity.patch",
-        "size": 6724,
-        "sha256": "087b9f41663699e97a90a313397c037b73c889c183e2777905c718cca7d12c68"
+        "file": "prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c",
+        "destination": "src/video/openharmony/SDL_openharmonyamcl.c",
+        "sha256": "6abfde5e5377768ee768403f8a3b931adb553d14ec79e8ea7bba8a01191179e9"
       },
       {
-        "ordinal": 6,
-        "name": "0006-openharmony-typed-text-session.patch",
-        "size": 21540,
-        "sha256": "2a8bcd5440cb72310b2d9b5c3b470bcfa0de14f1f59430af797d09fc14ceba47"
+        "file": "entry/src/main/cpp/input/delivery/control_delivery.h",
+        "destination": "src/video/openharmony/control_delivery.h",
+        "sha256": "3e1bb30af27bdfc8ab13afa1e69ba6078854ea71afed4fd85525bc227ce6e2a0"
       },
       {
-        "ordinal": 7,
-        "name": "0007-openharmony-multi-device-reset.patch",
-        "size": 4770,
-        "sha256": "ad37e3235e419397750e41c1c3e2fb86d771eb58d434d60c5b5e577979640b36"
+        "file": "entry/src/main/cpp/input/delivery/control_delivery_client.h",
+        "destination": "src/video/openharmony/control_delivery_client.h",
+        "sha256": "cd26c0c5e96541ce17c547d867bcef37297b1d5095a1a0a7d696d1bb24afc25b"
       },
       {
-        "ordinal": 8,
-        "name": "0008-openharmony-relative-authority-surface-context.patch",
-        "size": 18167,
-        "sha256": "f24fee81b04341150272e10aabb1d5df61ac07a83c79d8abaf3ac5f6a64befef"
+        "file": "entry/src/main/cpp/platform/desktop_drop_packet.h",
+        "destination": "src/video/openharmony/desktop_drop_packet.h",
+        "sha256": "e37f532ceea20c7f7ff45dd1459c60621ba96fb328b21d4de384541df3a3b8ac"
       },
       {
-        "ordinal": 9,
-        "name": "0009-openharmony-grabbed-motion-owner-scope.patch",
-        "size": 8638,
-        "sha256": "facfc6ce60b9f7e900f182fc5762823a90327750d65c7080bc0945809cc2296b"
+        "file": "entry/src/main/cpp/platform/desktop_host_api.h",
+        "destination": "src/video/openharmony/desktop_host_api.h",
+        "sha256": "b098eb39179d9f84815a3c738e59be1aa7933103515afb51250eb43c9b0079d3"
       },
       {
-        "ordinal": 10,
-        "name": "0010-openharmony-desktop-services.patch",
-        "size": 27508,
-        "sha256": "48f27fc2be0531b916ac88e5c0000c8aa9e4419245e8ae801732458f74d876fe"
+        "file": "entry/src/main/cpp/platform/env_slot_wire.h",
+        "destination": "src/video/openharmony/env_slot_wire.h",
+        "sha256": "b774f6c2ebf241dc843e625bf00e7b301ac508646d67a329e36a66ce52dd1aa3"
       },
       {
-        "ordinal": 11,
-        "name": "0011-openharmony-desktop-review-fixes.patch",
-        "size": 15241,
-        "sha256": "0a380965940ba2826eef36c26a1f57a7a8bc9865bf07b8b42008182012b9b4ee"
+        "file": "entry/src/main/cpp/platform/gamepad_change_query.h",
+        "destination": "src/video/openharmony/gamepad_change_query.h",
+        "sha256": "e9361e47762aba49513a0765b16c381ded4876f091a929c452101ed5a53120f7"
       },
       {
-        "ordinal": 12,
-        "name": "0012-openharmony-presentation-session.patch",
-        "size": 34212,
-        "sha256": "fffa137c37f1b6f7dcf9e783f0dfcfd1a57f3d03b4f2e70e47d288c0462ad695"
+        "file": "entry/src/main/cpp/platform/gamepad_reader.h",
+        "destination": "src/video/openharmony/gamepad_reader.h",
+        "sha256": "c4686cc4b0ce4ec99f903e924a433cb097dda8db1abbbc07625dea247672fb4e"
       },
       {
-        "ordinal": 13,
-        "name": "0013-openharmony-host-runtime-ownership.patch",
-        "size": 13311,
-        "sha256": "96f9a9341adac7bab9abf002984372aceb983e55e693bc3b35133cfbc3bb1624"
+        "file": "entry/src/main/cpp/platform/graphics_runtime_abi.h",
+        "destination": "src/video/openharmony/graphics_runtime_abi.h",
+        "sha256": "9e59a1ce62c6274a6f33d57e5ac07e9146c5071d24fdb4292fd0a2c3246beb60"
       },
       {
-        "ordinal": 14,
-        "name": "0014-openharmony-resource-geometry-identity.patch",
-        "size": 7756,
-        "sha256": "2bcb73a0be896c84cee51fd74ca7e1533908564a35b3d0bcb7276db4d79fa5e2"
+        "file": "entry/src/main/cpp/input/delivery/control_delivery.h",
+        "destination": "src/video/openharmony/input/delivery/control_delivery.h",
+        "sha256": "3e1bb30af27bdfc8ab13afa1e69ba6078854ea71afed4fd85525bc227ce6e2a0"
       },
       {
-        "ordinal": 15,
-        "name": "0015-openharmony-graphics-observation.patch",
-        "size": 5457,
-        "sha256": "c309b454716c399830344f03852deddf92d3fb37b8cb596748357a61a0041cbf"
+        "file": "entry/src/main/cpp/input/delivery/control_delivery_client.h",
+        "destination": "src/video/openharmony/input/delivery/control_delivery_client.h",
+        "sha256": "cd26c0c5e96541ce17c547d867bcef37297b1d5095a1a0a7d696d1bb24afc25b"
       },
       {
-        "ordinal": 16,
-        "name": "0016-openharmony-frozen-graphics-runtime.patch",
-        "size": 10108,
-        "sha256": "9844298749631f843fe85e22e1c68c85f168b770e481f5eef7a82e8b2177e683"
+        "file": "entry/src/main/cpp/input/delivery/look_execution.h",
+        "destination": "src/video/openharmony/input/delivery/look_execution.h",
+        "sha256": "d3c968d7e9d6f274d55d12de0a853cdb7dd866e9e806f132e9c06520f1c76edf"
       },
       {
-        "ordinal": 17,
-        "name": "0017-openharmony-graphics-functional-observation.patch",
-        "size": 3503,
-        "sha256": "461907087d23ac1a3e88165ce8b9ad9d3f911b02bbaa2bccb164b10eed3e03a0"
+        "file": "entry/src/main/cpp/input/delivery/look_execution_client.h",
+        "destination": "src/video/openharmony/input/delivery/look_execution_client.h",
+        "sha256": "1c5106e48af9f66ecd247b2c16ae2cc08acab7f050b98ede393224f05e407b33"
       },
       {
-        "ordinal": 18,
-        "name": "0018-openharmony-context-admission-and-present-evidence.patch",
-        "size": 31580,
-        "sha256": "af7f2c6440e412b7fda853f876d38733afe201aa8243647719e7d2592685c815"
+        "file": "entry/src/main/cpp/input/input_latency_client.h",
+        "destination": "src/video/openharmony/input/input_latency_client.h",
+        "sha256": "95ebe47f992f619b82351883ec2909551d4960ec0b2e44eb86798a384c1933d4"
       },
       {
-        "ordinal": 19,
-        "name": "0019-openharmony-nativegl-pbuffer-limit-validation.patch",
-        "size": 2571,
-        "sha256": "4dbf8ad6795c0c524a716456d22fdd339f3e6672f3059fc3721f3e8c1ef23d6a"
-      },
-      {
-        "ordinal": 20,
-        "name": "0020-openharmony-context-loss-and-auxiliary-transactions.patch",
-        "size": 95308,
-        "sha256": "e1d33ba49cafc7e72afc66c6308165ee1fdc360b26cab721f377a6332e6c433b"
-      },
-      {
-        "ordinal": 21,
-        "name": "0021-openharmony-input-source-semantics.patch",
-        "size": 20792,
-        "sha256": "e8625b2a6d1bf48c47dcb71af54a16a9470f28892d9fe83ec3fd432a954724bc"
-      },
-      {
-        "ordinal": 22,
-        "name": "0022-openharmony-ordered-input-and-foreground.patch",
-        "size": 13948,
-        "sha256": "7f577e19939965c989e78c64fbcb8aba2f748ce4335f5b7abeef6b55ac6a4eff"
-      },
-      {
-        "ordinal": 23,
-        "name": "0023-openharmony-vulkan-input-generation.patch",
-        "size": 4408,
-        "sha256": "c27ea865b50b6a5cb7db010f22eeb11994e224a719757999f6c4d8ce7aa67c47"
-      },
-      {
-        "ordinal": 24,
-        "name": "0024-openharmony-touch-causal-target.patch",
-        "size": 9000,
-        "sha256": "c9a0f9841304bec928c6e6cbd65bbd59cdfb346365e5b8b6fa3eb3618c847c9a"
-      },
-      {
-        "ordinal": 25,
-        "name": "0025-openharmony-shared-control-delivery.patch",
-        "size": 286163,
-        "sha256": "b2ab47c404625ae7ddfdba56c071b8571d9a0ea5213fa739747f04018559579a"
-      },
-      {
-        "ordinal": 26,
-        "name": "0026-openharmony-ordered-look-prefix.patch",
-        "size": 93151,
-        "sha256": "735d41c77dc1f87489fbd76e961070cd8ef8adb4cbcdeb79f2724536c634d329"
-      },
-      {
-        "ordinal": 27,
-        "name": "0027-openharmony-input-latency-receipts.patch",
-        "size": 16629,
-        "sha256": "7689d580e14b6be24acb76590fd499eb582bbde0b0e69945e3920eaed2a17278"
-      },
-      {
-        "ordinal": 28,
-        "name": "0028-openharmony-desktop-device-gate.patch",
-        "size": 1359,
-        "sha256": "7755a3469f454004598aa324db50d53e271345f2cda62befdbff7f99857b92ff"
-      },
-      {
-        "ordinal": 29,
-        "name": "0029-openharmony-render-resolution-checkpoint.patch",
-        "size": 5814,
-        "sha256": "635f7dab3b0fa09f65a9a98c4f3ce0b457762213958151fd86e373469e2d3b2f"
-      },
-      {
-        "ordinal": 30,
-        "name": "0030-openharmony-auxiliary-sdl-role.patch",
-        "size": 31148,
-        "sha256": "464894148deddb717bfe628a106e6c05ef816801f892368130d3ad7c1c83819d"
-      },
-      {
-        "ordinal": 31,
-        "name": "0031-openharmony-phone-clipboard-write.patch",
-        "size": 6462,
-        "sha256": "22f00522615f7956f65281a610abe2a3703c57ed3f61103e6f8443b80a880641"
-      },
-      {
-        "ordinal": 32,
-        "name": "0034-mobile-gamepad-joystick-subsystem.patch",
-        "size": 17876,
-        "sha256": "2ff6f0a91f11b5440f868d8f79a94208af344954ce6ff496dcd5f095c2d651d3"
-      },
-      {
-        "ordinal": 33,
-        "name": "0032-openharmony-desktop-fullscreen-sync.patch",
-        "size": 32785,
-        "sha256": "5729e6c37dab7f8b01c9d9efe72a92d4a21aa20a3255170d81de1bc9eba78bfe"
-      },
-      {
-        "ordinal": 34,
-        "name": "0033-openharmony-presented-text-input-demand.patch",
-        "size": 21523,
-        "sha256": "4eac8db5ff11e31a83eb9a763aef2096d822d306c71b2d37c37376b340deb2f7"
-      },
-      {
-        "ordinal": 35,
-        "name": "0035-openharmony-carried-menu-cursor-position.patch",
-        "size": 20813,
-        "sha256": "bcee2db73a84ab68530cf23d9772f3c87f7930d43928d67505ce886c3da76273"
-      },
-      {
-        "ordinal": 36,
-        "name": "0036-openharmony-gamepad-change-query.patch",
-        "size": 9392,
-        "sha256": "8da4f822f5e6aadf4520630f36d82ad827f40e0fdc9b42e89e7ce9d07dd83892"
+        "file": "entry/src/main/cpp/platform/sdl_aux_runtime_abi.h",
+        "destination": "src/video/openharmony/sdl_aux_runtime_abi.h",
+        "sha256": "dad92e1f46af0a53c1ec737ab4c5ffa34ac7c8fec723032bc4da73304a7668f2"
       }
     ]
   },
-  "tools": {
-    "llvm\\bin\\clang.exe": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\llvm\\bin\\clang.exe",
-      "size": 106704824,
-      "sha256": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba"
-    },
-    "llvm\\bin\\clang++.exe": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\llvm\\bin\\clang++.exe",
-      "size": 106704824,
-      "sha256": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba"
-    },
-    "llvm\\bin\\ld.lld.exe": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\llvm\\bin\\ld.lld.exe",
-      "size": 65278904,
-      "sha256": "27628fed00f2bca9d1528391bdb6c08a933e254a62d4493a5072c12fe352f11a"
-    },
-    "llvm\\bin\\llvm-ar.exe": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\llvm\\bin\\llvm-ar.exe",
-      "size": 16797112,
-      "sha256": "e30f494ff4bb165e65f85241f6a1abe0ce9ad73e5ea3bd4956c1958d5add84db"
-    },
-    "llvm\\bin\\llvm-strip.exe": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\llvm\\bin\\llvm-strip.exe",
-      "size": 7083448,
-      "sha256": "7092b2a07041635687d30d54f1e60b9cc440bc914d50cf0e2f3a21c348c97967"
-    },
-    "build-tools\\cmake\\bin\\cmake.exe": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\build-tools\\cmake\\bin\\cmake.exe",
-      "size": 11936736,
-      "sha256": "60513fa0fa68f7a339c0eecf59d903f4207634d624830bf243149dfd3148406e"
-    },
-    "build-tools\\cmake\\bin\\ninja.exe": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\build-tools\\cmake\\bin\\ninja.exe",
-      "size": 638904,
-      "sha256": "10c6cb1c87c9c523e9f620c18a2437247eae72531e86a58d2b3676f5c5786500"
-    },
-    "build\\cmake\\ohos.toolchain.cmake": {
-      "path": "D:\\Huawei\\command-line-tools\\sdk\\default\\openharmony\\native\\build\\cmake\\ohos.toolchain.cmake",
-      "size": 17384,
-      "sha256": "0584729091676af239535182d9133761217cfff0f8599acf2ea2c9e394025731"
-    }
-  },
   "configuration": {
     "target": "aarch64-linux-ohos",
-    "buildType": "Release",
-    "desktopHost": true
+    "options": [
+      "-DCMAKE_BUILD_TYPE:STRING=Release",
+      "-DOHOS_ARCH=arm64-v8a",
+      "-DSDL_TEST_LIBRARY=OFF",
+      "-DSDL_TESTS=OFF",
+      "-DSDL_EXAMPLES=OFF",
+      "-DSDL_STATIC=OFF",
+      "-DSDL_SHARED=ON",
+      "-DCMAKE_PLATFORM_NO_VERSIONED_SONAME:BOOL=ON",
+      "-DSDL_REVISION:STRING=SDL-d4593c2c-amcl-window-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+      "-DSDL_GPU:BOOL=ON",
+      "-DSDL_AMCL_DESKTOP_HOST:BOOL=ON"
+    ]
   },
   "artifacts": {
     "raw": {
-      "size": 2276192,
-      "sha256": "fb11b0f89187d18212f7003a5c0c82ac292e4547d4bf1081fd39f2590c619678"
+      "size": 2394464,
+      "sha256": "afd25814862415830e56a401557a70662e52f2c02beed2696c48648ff4d98a3b"
     },
     "sdkStripAll": {
-      "size": 1876096,
-      "sha256": "d48d772c9cb9f1b2d34a415c2646b2b9ead601ffd4043a5bd5459eb53b3a7bf8",
-      "stripToolSha256": "7092b2a07041635687d30d54f1e60b9cc440bc914d50cf0e2f3a21c348c97967"
+      "size": 1971968,
+      "sha256": "07a199cccb5beef135f5d8c73385f03e1781ff76f70ef918c419971af9e1d8d6"
     }
   },
-  "independentBuilds": [
-    {
-      "receipt": ".workspace/tasks/inpfast/build/if-pad/sdl3-dc4b35d4/run-20261125-210834-41c2daec/candidate-receipt.json",
-      "sha256": "63bc4b18b4423efd74f5536013a2b61e139d6e05f22d124a6ea7ede938734a6c",
-      "state": "VerifiedCandidate"
-    },
-    {
-      "receipt": ".workspace/tasks/inpfast/leases/native-sdl-aux/9016c3e73abd477fbd650c4f227a2fc6/execution.json",
-      "sha256": "4012775bc37916e7915fc94e91ae8a91fed9107509877713cbc5dee6036d5bc1",
-      "state": "独立锁定编译通过并比对原件"
-    }
-  ],
-  "verification": {
-    "sourceGates": true,
-    "standardAbi": true,
-    "layout": true,
-    "surface": true,
-    "launchContract": true,
-    "independentRawByteEquality": true
-  },
-  "evidenceTask": "inpfast",
-  "recordedAt": "2026-11-25T21:09:52+08:00",
-  "rawAndStripComparisonReceipt": ".workspace/tasks/inpfast/runs/inpfast/sdl-main36/identity.json",
-  "previousProvenance": {
-    "commit": "85196fd29b85e921b3066a162853558af142879a",
-    "path": "prebuilt/sdl3/build-provenance.json",
-    "sha256": "f0320d10eefba7a484125aae27ab68ba06504c8f92710504071adb8769fd9a75"
-  },
-  "qualification": "移动手柄 SDL 差量更新已通过两次独立 OHOS Release 编译、ABI、符号及锁定字节核验。"
+  "toolSha256": {
+    "cmake.exe": "60513fa0fa68f7a339c0eecf59d903f4207634d624830bf243149dfd3148406e",
+    "ninja.exe": "10c6cb1c87c9c523e9f620c18a2437247eae72531e86a58d2b3676f5c5786500",
+    "ohos.toolchain.cmake": "0584729091676af239535182d9133761217cfff0f8599acf2ea2c9e394025731",
+    "clang.exe": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba",
+    "llvm-strip.exe": "7092b2a07041635687d30d54f1e60b9cc440bc914d50cf0e2f3a21c348c97967"
+  }
 }

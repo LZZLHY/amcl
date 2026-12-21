@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "finishedAt": "2026-10-18T22:41:11.328854+08:00",
-  "sourceCommit": "32593afe25e2f1394c3425673f1b71a0122f5cd4",
+  "finishedAt": "2026-12-07T19:40:33.807164+08:00",
+  "sourceCommit": "30fac9b95f99cda97312232be25ba55297bf9951",
   "compilerSha256": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba",
-  "recipeSha256": "4ea237eb7e3b750a8b4474c9f2095a331011de77bb88f59e5b0c74243995bf7d",
+  "recipeSha256": "190a72dd7d04d6ece581f62ac49669b5a2575b8b4fff61e4d9af1ef5eaade872",
   "artifacts": [
     {
       "module": "nanovg",

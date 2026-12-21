@@ -5,9 +5,7 @@
  *   - size：期望文件大小（字节）。PCL2 对每个文件都有 size 期望（来自 version.json）
  *   - sha1：期望的 SHA-1 hex 小写（40 字符）。MC 的 hash 用 sha1（不是 sha256）
  *
- * SHA-1 实现用 OpenSSL 的 EVP API（libcurl.so 里已经静态内联了 OpenSSL 3.3.2）。
- * 为了稳健，即使 libcurl 未来升级我们会重新评估是否要独立一个 sha1 实现。
- * 目前 EVP_sha1() 符号在 libcurl.so 的导出符号里（POC 阶段已确认 2100+ OpenSSL 符号）。
+ * 文件校验由项目的 SHA-1 实现处理，与下载器 TLS 后端的导出符号独立。
  *
  * 约定：FileChecker 的 expected_size == -1 表示"不检查 size"，expected_sha1 空串
  *       表示"不检查 sha1"。全 disabled 时 check() 永远返回 ok。
@@ -27,9 +25,10 @@ inline constexpr int64_t kMaxDownloadFileBytes = 1LL * 1024 * 1024 * 1024 * 1024
 struct FileChecker {
     int64_t     expected_size = -1;   // -1 表示不校验
     std::string expected_sha1;        // 空串表示不校验，否则 40 字符 hex 小写
+    bool require_jar = false;          // 旧库没有摘要时也须在发布前验证 ZIP 边界
 
     bool needsAnyCheck() const {
-        return expected_size >= 0 || !expected_sha1.empty();
+        return require_jar || expected_size >= 0 || !expected_sha1.empty();
     }
 
     /**

@@ -28,7 +28,7 @@ const js=ts.transpileModule('class Page {\n'+['buildDeclaredDepRows','buildDepRo
   'detailInteractionActive_','confirmInstallFromSheet','closeDetail','invalidateDetailWork_',
   'invalidateLocalScanCache','executeInstall','usesCustomResourceSave_','currentBrowseKind_'].map(method).join('\n')+'\n}\nexports.Page=Page;',
   {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText;
-vm.runInNewContext(js,{exports:exported,...T,...R,ModInstallTask:Task,ResourceInstallTask:Task,
+vm.runInNewContext(js,{exports:exported,installedTargetIdentity:(root,name)=>root&&name?root+'::'+name:'',...T,...R,ModInstallTask:Task,ResourceInstallTask:Task,
   supportsCustomResourceSave:kind=>['mod','resourcepack','shader'].includes(kind),
   getDownloadTaskRegistry:()=>registry,resolveInstalledLoader:()=> 'fabric',resolveInstalledMcVersion:()=> '1.21.11',
   ActivityCategory:{MOD_INSTALL:'mod_install'},LedgerState:{SUCCESS:1,FAILED:2},DiagnosticPolicy:{isDeveloperBuild:()=>false},

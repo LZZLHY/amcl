@@ -25,6 +25,21 @@ export class StartupAssemblyClock {
   elapsedMs: number = 0;
   private rate_: number = 1;
   private fastSelected_: boolean = false;
+  private waitingSince_: number = -1;
+
+  /**
+   * 只有聚合、业务与布局均已完成，才为壁纸追加一小段悬浮。使用开屏已有的前台时钟，
+   * 换肤或转屏不重置预算，退后台不消耗预算，重试则从实际业务再次就绪起算。
+   */
+  canReveal(eligible: boolean, sceneReady: boolean, foregroundMs: number): boolean {
+    if (!eligible) {
+      this.waitingSince_ = -1;
+      return false;
+    }
+    if (sceneReady) return true;
+    if (this.waitingSince_ < 0) this.waitingSince_ = foregroundMs;
+    return foregroundMs - this.waitingSince_ >= 280;
+  }
 
   /**
    * 输入一个前台帧间隔及真实准备状态，返回连续视觉时间。单帧限幅48ms避免

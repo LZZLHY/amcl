@@ -1,41 +1,8 @@
 import { DiagnosticPolicy } from 'commons';
 /**
- * SkinCanvas3D.ets — 真 3D 皮肤渲染（M2.5 · 2026-05-23 v6 software rasterizer）
- *
- * 角色：账户详情 Sheet 里展示玩家皮肤的**主路径**。不依赖 WebView、不依赖
- * 第三方服务（Crafatar 等），全部本地软件渲染。
- *
- * 渲染管线（真 3D，软件光栅化，参考 mineatar-io/skin-render 的 CPU 渲染思路）：
- *   1. 12 个 cuboid（6 基础 + 6 overlay：head/body/双臂/双腿，含 hat/jacket/sleeves/pants）
- *      —— 详见 buildModel()
- *   2. 每个 cuboid 拆 6 面，每个面 4 顶点 + 一个 UV 矩形
- *   3. 顶点做 yaw + pitch 旋转 → 正交投影到 2D 屏幕（详见 projectCube()）
- *   4. 背面剔除（rotated outward normal 的 Z 分量 <= 0 即背向相机，跳过）
- *   5. Painter's algorithm 按 avgZ 从远到近排序
- *   6. **软件光栅化**：把 skin 解码成 RGBA 字节缓冲，逐面用「逆仿射」对每个目标
- *      像素求 UV，最近邻采样源像素，alpha 合成到 W*H*4 字节的目标缓冲
- *      —— 详见 rasterizeFaceToBuffer()
- *   7. 把目标缓冲转成 PixelMap，单次 drawImage(destPM, 0, 0) 一次贴出
- *
- * 为什么 v6 改成软件光栅化：v5 用 ctx.setTransform(a,b,c,d,e,f) + 9-arg
- * drawImage(pm, sx,sy,sw,sh, 0,0,sw,sh) 走 Canvas 仿射。各面 affine math 验证正确，
- * 可视化却是「零碎拼图」，怀疑 OpenHarmony 5 / API 14 的 Canvas 在 setTransform 非
- * 单位变换下 drawImage(PixelMap, sx,sy,sw,sh,…) 不能正确把源裁剪映射到目标平行四
- * 边形（诊断条带 raw blit 在单位变换下是好的 → quirk 锁定在 setTransform 路径）。
- * 软件光栅化绕过这条路径：所有像素自己算、自己写缓冲，最后 drawImage 只用一次而且
- * 是单位变换 + 整图 blit，彻底消除歧义。性能上 280×320 = 90K 像素 × 36 面里只有
- * ~30K 像素被实际填充，纯 JS 也是个位数毫秒。
- *
- * 视角：yaw=-25°（玩家向相机右侧轻微转身）+ pitch=12°（相机略微俯视），
- *       近似 Crafatar /renders/body 的视觉。
- *
- * 不做的事：
- *   - 没有可拖拽旋转（只有静态视图。要旋转需要把 yaw 改成 @State 并加手势识别）
- *   - 没有走路动画
- *   - 没有 cape / elytra 渲染（披风走单独的 CapePreview 组件）
- *   - 没有光照 / 阴影（每个面统一亮度。要加方向光可以基于 normal 算 cos α 做亮度衰减）
- *
- * 创建日期：2026-05-23
+ * 账户卡片和外观编辑共用的本地 3D 皮肤预览。模型使用原始 UV 和最近邻纹理，
+ * 静止时对几何边缘做四点覆盖采样，拖动期间用较小缓冲跟手，松开后补绘清晰帧。
+ * 布局和手势始终使用 vp，光栅化使用有上限的设备像素。只释放本次创建的临时输出。
  */
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -80,9 +47,8 @@ const TAG = 'SkinCanvas3D';
 //    → 旋转（yaw + pitch）变换到相机空间
 //    → 背面剔除（rotated outward normal Z <= 0 的不画）
 //    → painter's algorithm 按 avgZ 从远到近排序
-//    → 软件光栅化（rasterizeFaceToBuffer）：每个 dest 像素逆仿射求 UV，
-//      最近邻采样源 RGBA，alpha-over 合成到 dest 缓冲
-//    → 一次性 image.createPixelMap(destBuf) → ctx.drawImage(destPM, 0, 0)
+//    → rasterizeFaceToBuffer 按面计算覆盖范围，半透明层逐样本合成
+//    → resolveSkinSamples 对样本按透明度加权，整幅 PixelMap 贴回原布局矩形
 // ============================================================
 
 /** UV 源矩形（skin PNG 上的像素位置） */
@@ -582,6 +548,58 @@ function makeFace(uv: UV, name: string, outwardNormalZ: number,
   };
 }
 
+/** 面内保留中心点的最近邻纹理。只在轮廓附近检测四个子样本的几何归属。 */
+function skinEdgeMask(u: number, v: number, sw: number, sh: number,
+  ux: number, uy: number, vx: number, vy: number): number {
+  let mask = 0;
+  for (let i = 0; i < 4; ++i) {
+    const su = u + ((i & 1) === 0 ? -ux : ux) + (i < 2 ? -uy : uy);
+    const sv = v + ((i & 1) === 0 ? -vx : vx) + (i < 2 ? -vy : vy);
+    if (su >= 0 && su < sw && sv >= 0 && sv < sh) mask |= 1 << i;
+  }
+  return mask;
+}
+
+/** 非预乘 RGBA 的 source-over。输入样本 alpha 非零，透明背景上的帽层不能再乘一次自身透明度。 */
+function blendSkinSample(dst: Uint8Array, to: number, src: Uint8Array, from: number): void {
+  const alpha = src[from + 3];
+  const back = dst[to + 3] * (255 - alpha);
+  const front = alpha * 255;
+  const total = front + back;
+  for (let c = 0; c < 3; ++c) {
+    dst[to + c] = Math.round((src[from + c] * front + dst[to + c] * back) / total);
+  }
+  dst[to + 3] = Math.round(total / 255);
+}
+
+/** 所有面绘制完毕再合并各样本。相邻面共用同一采样格，斜边接缝不会叠出透明缝。 */
+function resolveSkinSamples(buffer: ArrayBuffer, count: number): ArrayBuffer {
+  const result = new ArrayBuffer(count * 4);
+  const src = new Uint8Array(buffer);
+  const dst = new Uint8Array(result);
+  const colors = new Uint32Array(buffer);
+  const output = new Uint32Array(result);
+  for (let i = 0; i < count; ++i) {
+    const j = i * 4;
+    // 内部与空白区域的四个样本相同，整字复制原色，不对皮肤图案做双线性滤波。
+    const color = colors[j];
+    if (color === colors[j + 1] && color === colors[j + 2] && color === colors[j + 3]) {
+      output[i] = color;
+      continue;
+    }
+    const p = j * 4;
+    const a0 = src[p + 3], a1 = src[p + 7], a2 = src[p + 11], a3 = src[p + 15];
+    const total = a0 + a1 + a2 + a3;
+    if (total === 0) continue;
+    for (let channel = 0; channel < 3; ++channel) {
+      const k = p + channel;
+      dst[j + channel] = Math.round((src[k] * a0 + src[k + 4] * a1 + src[k + 8] * a2 + src[k + 12] * a3) / total);
+    }
+    dst[j + 3] = Math.round(total / 4);
+  }
+  return result;
+}
+
 @Component
 export struct SkinCanvas3D {
   @Prop @Watch('onInputsChange') skinUrl: string = '';
@@ -589,12 +607,7 @@ export struct SkinCanvas3D {
   @Prop @Watch('onInputsChange') slim: boolean = false;
   @Prop theme: ThemeColors = {} as ThemeColors;
 
-  /**
-   * v6 之前 caller 用 containerWidth / containerHeight 给 SkinCanvas3D 强制尺寸；
-   * v6 把外层 Stack 改成 width('100%').height('100%')，由父容器约束尺寸，自己用
-   * onAreaChange 测量出实际像素，再按测量值生成 dest 缓冲。这两个 prop 保留是
-   * 因为「父容器没给约束时」要有兜底初始值（也用作首次 onAreaChange 之前的占位）。
-   */
+  /** 保留旧调用方的占位尺寸。模型绘制使用父容器实际测量的 vp。 */
   @Prop containerWidth: number = 280;
   @Prop containerHeight: number = 320;
 
@@ -648,10 +661,12 @@ export struct SkinCanvas3D {
    */
   private _drawInProgress: boolean = false;
   private _drawPending: boolean = false;
+  /** 手势只影响绘制预算，不改变相机单位和布局。 */
+  private _dragging: boolean = false;
 
   /**
    * 实际测量的 Canvas 尺寸（vp）。Canvas 用 width('100%').height('100%') 撑满父容器，
-   * 通过 .onAreaChange 拿到真实像素 → drawPlayer 用这个尺寸建 dest 缓冲，保证渲染
+   * 通过 .onAreaChange 获得逻辑尺寸，绘制时按所在窗口密度计算像素，保证渲染
    * 充满整个画布而不是固定 280×320 占左上角。
    *
    * 用 private 而非 @State 是因为我们手动调 tryDraw() 重绘 Canvas，不需要触发
@@ -689,7 +704,19 @@ export struct SkinCanvas3D {
   }
 
   /** 只退役本组件任务；共享资产原图由缓存持有，不能在一个预览关闭时提前释放。 */
-  aboutToDisappear(): void { this._alive = false; this._fetchEpoch++; }
+  aboutToDisappear(): void {
+    this._alive = false;
+    this._fetchEpoch++;
+    this._dragging = false;
+    this._drawPending = false;
+  }
+
+  /** 结束和取消手势都需要为最后一个角度补一张完整质量的预览。 */
+  private finishDrag(): void {
+    if (!this._dragging) return;
+    this._dragging = false;
+    this.tryDraw();
+  }
 
   /** @Watch 回调：skinUrl / slim 变化都重新拉皮肤 + 重绘 */
   onInputsChange(_propName: string): void {
@@ -704,8 +731,7 @@ export struct SkinCanvas3D {
       // 这样调用方更灵活；旧版在这里画 60A5FA→1E40AF 蓝渐变会强制所有用法都有"蓝盒子"
       // 视觉，不符合"账户管理页不要蓝底"的需求。
 
-      // Canvas 渲染层 —— 撑满父容器，自己用 onAreaChange 测量出实际像素，
-      // 然后按测量值生成 dest 缓冲。PanGesture 处理拖拽旋转。
+      // Canvas 填满父容器。布局和手势以 vp 为单位，像素密度只影响绘制缓冲。
       Canvas(this.ctx)
         .width('100%')
         .height('100%')
@@ -719,10 +745,11 @@ export struct SkinCanvas3D {
         })
         .onAreaChange((_old: Area, neu: Area) => {
           // Area.width / .height 是 Length，runtime 上是 number 或 string('xx vp')；
-          // 这里是 Canvas 而且明确给了 100% 像素值，runtime 是 number
+          // 这里使用铺满父容器的数值测量结果，过滤无效或尚未布局的尺寸。
           let w = Math.round(Number(neu.width));
           let h = Math.round(Number(neu.height));
-          if (w > 0 && h > 0 && (w !== this._measuredW || h !== this._measuredH)) {
+          if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 &&
+            (w !== this._measuredW || h !== this._measuredH)) {
             hilog.info(0x0000, TAG, 'onAreaChange %{public}dx%{public}d → %{public}dx%{public}d',
               this._measuredW, this._measuredH, w, h);
             this._measuredW = w;
@@ -735,6 +762,7 @@ export struct SkinCanvas3D {
           // distance: 5 vp 起步，避免误触；fingers: 1 单指拖拽。
           PanGesture({ fingers: 1, distance: 5 })
             .onActionStart(() => {
+              this._dragging = true;
               this._gestureBaseYaw = this._yaw;
               this._gestureBasePitch = this._pitch;
             })
@@ -747,6 +775,8 @@ export struct SkinCanvas3D {
               this._pitch = dp > pitchMax ? pitchMax : (dp < -pitchMax ? -pitchMax : dp);
               this.tryDraw();
             })
+            .onActionEnd(() => { this.finishDrag(); })
+            .onActionCancel(() => { this.finishDrag(); })
         )
 
       // 错误兜底文字（letter fallback 也会画在 Canvas 上，这里仅留作 stage=error 时显示）
@@ -772,13 +802,13 @@ export struct SkinCanvas3D {
    * 异步发起 skin PNG 拉取。完成后 `_pixelMap` 被赋值 + `_skinRGBA` 字节缓冲被填好，
    * 然后触发 `tryDraw()`。
    *
-   * 本地库和远程profile使用统一加载入口；不可因账号类型为离线而忽略已选择的纹理。
+   * 通过账户纹理入口读取官方皮肤，旧档案的本地引用不会被当成网络地址。
    * 暂存解码结果只有在任务世代仍有效时才一次性发布，避免异步像素读取串账号。
    */
   private kickOffFetch(): void {
     if (!this._alive) return;
     const epoch = ++this._fetchEpoch;
-    // 只有没有自定义纹理时才显示默认预览；已指定的官方纹理加载失败时保留错误状态。
+    // 没有皮肤地址时清空上一位玩家的像素并显示默认预览。
     if (this.skinUrl.length === 0) {
       this._pixelMap = null;
       this._lastFetchedUrl = '';
@@ -795,7 +825,12 @@ export struct SkinCanvas3D {
       this.tryDraw();
       return;
     }
+    // URL 变化时不让新请求借用上一位账号的像素，尤其是同一帧内多个 @Watch 连续触发时。
+    const previous = this._skinRGBA;
     this._lastFetchedUrl = url;
+    this._pixelMap = null;
+    this._skinRGBA = null;
+    if (previous !== null && this._canvasReady) this.ctx.clearRect(0, 0, this._measuredW, this._measuredH);
 
     loadAccountTexture(url).then(async (pm: image.PixelMap | null): Promise<void> => {
       if (!this._alive || this._fetchEpoch !== epoch || this.skinUrl !== url) return;
@@ -842,7 +877,18 @@ export struct SkinCanvas3D {
       await pm.readPixelsToBuffer(buf);
       hilog.info(0x0000, TAG, 'skin pixels cached %{public}dx%{public}d (%{public}d bytes)',
         sw, sh, buf.byteLength);
-      return normalizePreviewSkinPixels(new Uint8Array(buf), sw, sh);
+      // 仅转换解码器标记为预乘的本地副本，原始共享纹理和游戏使用的 PNG 保持不变。
+      const rgba = new Uint8Array(buf);
+      if (info.alphaType !== undefined && info.alphaType === image.AlphaType.PREMUL) {
+        for (let i = 0; i < rgba.length; i += 4) {
+          const alpha = rgba[i + 3];
+          if (alpha === 0 || alpha === 255) continue;
+          for (let channel = i; channel < i + 3; ++channel) {
+            rgba[channel] = Math.min(255, Math.round(rgba[channel] * 255 / alpha));
+          }
+        }
+      }
+      return normalizePreviewSkinPixels(rgba, sw, sh);
     } catch (e) {
       hilog.warn(0x0000, TAG, 'cacheSkinPixels failed: %{public}s', (e as Error).message);
       return null;
@@ -858,7 +904,7 @@ export struct SkinCanvas3D {
    * 合并到尾后再跑一次，避免快连触发（fetch 完 + onReady + slim 切换）撞到一起。
    */
   private tryDraw(): void {
-    if (!this._canvasReady) return;
+    if (!this._alive || !this._canvasReady) return;
     // onAreaChange 没跑过 → Canvas 真实尺寸还不知道，先不画，等 onAreaChange 触发再说。
     // （onReady 和 onAreaChange 两者顺序在 ArkUI 里没强保证，这里防御性处理。）
     if (this._measuredW <= 0 || this._measuredH <= 0) return;
@@ -884,12 +930,14 @@ export struct SkinCanvas3D {
     }
 
     this._drawInProgress = true;
+    const epoch = this._fetchEpoch;
     // 程序化默认皮肤只有RGBA缓冲，没有来源PixelMap；真正的渲染资格是像素快照。
     this.drawPlayer()
       .then(() => {
-        this._stage = 'ready';
+        if (this._alive && epoch === this._fetchEpoch && !this._drawPending) this._stage = 'ready';
       })
       .catch((e: Error) => {
+        if (!this._alive || epoch !== this._fetchEpoch || this._drawPending) return;
         this._stage = 'error';
         this._errorMsg = '渲染失败';
         hilog.warn(0x0000, TAG, 'draw failed: %{public}s', e.message);
@@ -938,26 +986,29 @@ export struct SkinCanvas3D {
    * 默认相机角度：yaw=-25°（玩家向相机右轻微转身，露出玩家的右侧 / 视角左侧），
    *               pitch=12°（相机略微俯视，露出头顶 + 肩膀 + 鞋面）。
    *
-   * 为什么是 async：image.createPixelMap 没有同步版本（API 12+ 才补的 Sync 系列在
-   * 部分设备 / 版本上不稳），稳妥起见走 Promise，调用方 `tryDraw` 用 _drawInProgress
-   * 串行化避免重入。
-   *
-   * 失败语义：rasterize 阶段不抛（per-pixel 失败默默跳过），createPixelMap 抛了直接
-   * 把错误冒泡给 tryDraw 的 .catch，那里会切到 'error' stage。
+   * tryDraw 串行化异步输出。绘制和创建失败只影响仍有效的帧。
    */
   private async drawPlayer(): Promise<void> {
-    let ctx = this.ctx;
-    // 用 onAreaChange 测出来的实际 Canvas 尺寸；首次 onAreaChange 之前用 containerWidth/Height 兜底
-    let w = this._measuredW > 0 ? this._measuredW : Math.floor(this.containerWidth);
-    let h = this._measuredH > 0 ? this._measuredH : Math.floor(this.containerHeight);
-    if (w <= 0 || h <= 0) {
-      hilog.warn(0x0000, TAG, 'invalid canvas size %{public}dx%{public}d, skip', w, h);
-      return;
-    }
-    if (this._skinRGBA === null) {
-      hilog.warn(0x0000, TAG, 'drawPlayer called without skin RGBA cached, abort');
-      return;
-    }
+    const ctx = this.ctx;
+    const layoutW = this._measuredW, layoutH = this._measuredH;
+    const epoch = this._fetchEpoch;
+    const dragging = this._dragging;
+    if (!this._alive || !Number.isFinite(layoutW) || !Number.isFinite(layoutH) ||
+        layoutW <= 0 || layoutH <= 0 || this._skinRGBA === null) return;
+
+    // 静止帧样本与输出合计不超过 5 MiB，手势帧只有一个样本，最多 384 KiB。
+    // 两个方向使用同一缩放，即使大窗口也不会按未限制的设备宽高分配内存。
+    let density = 1;
+    try {
+      const value = this.getUIContext().vp2px(1);
+      if (Number.isFinite(value) && value > 0) density = value;
+    } catch (_) { /* 窗口正在切换时保留逻辑分辨率，下次布局刷新再取当前密度。 */ }
+    const budget = dragging ? 98304 : 262144;
+    const ratio = Math.min(dragging ? Math.min(1.5, density) : density,
+      Math.sqrt(budget / (layoutW * layoutH)), 2048 / Math.max(layoutW, layoutH));
+    const w = Math.max(1, Math.floor(layoutW * ratio));
+    const h = Math.max(1, Math.floor(layoutH * ratio));
+    const samples = dragging ? 1 : 4;
 
     // 相机角度（来自手势状态；初值 yaw=-25° pitch=12°）
     let yawSin = Math.sin(this._yaw);
@@ -1010,16 +1061,14 @@ export struct SkinCanvas3D {
     hilog.info(0x0000, TAG, 'projected %{public}d cubes → %{public}d visible faces',
       cubes.length, allFaces.length);
 
-    // 4. 分配目标 RGBA 字节缓冲（已是全 0 = 全透明，符合 Uint8Array 默认）。
-    //    280×320×4 = 358 400 bytes ≈ 350 KiB，单次分配，画完一张就回收。
-    let destBuf = new ArrayBuffer(w * h * 4);
-    let dest = new Uint8Array(destBuf);
-
-    // 5. 软件光栅化每个 face（已按 painter's 排好序）。先画的远面会被后画的近面覆盖。
+    // 同一目标像素的四个样本连续存放。拖动时直接使用单样本缓冲，不做多余的拷贝。
+    const buffer = new ArrayBuffer(w * h * samples * 4);
+    const dest = new Uint8Array(buffer);
     let totalTouched = 0;
     for (let face of allFaces) {
-      totalTouched += this.rasterizeFaceToBuffer(face, ox, oy, dest, w, h);
+      totalTouched += this.rasterizeFaceToBuffer(face, ox, oy, dest, w, h, samples);
     }
+    const destBuf = samples === 1 ? buffer : resolveSkinSamples(buffer, w * h);
     let t1 = Date.now();
     hilog.info(0x0000, TAG, 'rasterized %{public}d faces, touched=%{public}d px in %{public}d ms',
       allFaces.length, totalTouched, t1 - t0);
@@ -1041,39 +1090,20 @@ export struct SkinCanvas3D {
       throw e as Error;
     }
 
-    let t2 = Date.now();
-    hilog.info(0x0000, TAG, 'createPixelMap took %{public}d ms', t2 - t1);
-
-    // 单次 drawImage —— 单位变换 + 整图 blit。
-    //
-    // ⚠️ 重要：必须用 5 参 drawImage(pm, dx, dy, dw, dh) 显式给目标矩形（vp 坐标）。
-    // 2 参版本 drawImage(pm, 0, 0) 在 HarmonyOS Canvas 上会把 PM 的「自然尺寸」按
-    // **device px** 解释贴出来 —— 在 3.x 密度屏上 342 px 只覆盖 ~97 vp，整张图缩
-    // 在左上角，外面留出大片渐变背景（这就是 v6 初版的「皮肤还是只能显示在左上角」）。
-    //
-    // 用 5 参显式给 dest = (w, h) vp 后，Canvas 会把 PM 从 native (w×h) 像素放大到
-    // (w×h) vp = (w·density)×(h·density) device px，配合 imageSmoothingEnabled=false
-    // 走 nearest-neighbor 放大 —— 对 Minecraft 像素风皮肤来说，这就是「想要的视觉」。
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, w, h);
     try {
-      ctx.drawImage(destPM, 0, 0, w, h);
-      let t3 = Date.now();
-      hilog.info(0x0000, TAG, 'final blit ok (drawImage %{public}d ms, total %{public}d ms)',
-        t3 - t2, t3 - t0);
-    } catch (e) {
-      hilog.warn(0x0000, TAG, 'final drawImage failed: %{public}s', (e as Error).message);
-      throw e as Error;
-    }
-
-    // 释放 dest PixelMap：Canvas drawImage 是同步把内容上屏的（拷到 surface），
-    // 之后这个临时 PixelMap 就可以回收，否则每帧泄一份 ~350 KiB。
-    try {
-      destPM.release();
-    } catch (e) {
-      // PixelMap.release 抛错就忽略，GC 兜底
-      if (DiagnosticPolicy.isDeveloperBuild()) hilog.debug(0x0000, TAG, 'destPM release ignored: %{public}s', (e as Error).message);
+      // 异步创建期间可能换账号、缩放或结束手势。旧帧只释放，已合并的重绘请求负责发布最新帧。
+      if (!this._alive || epoch !== this._fetchEpoch || layoutW !== this._measuredW ||
+          layoutH !== this._measuredH || dragging !== this._dragging || (!dragging && this._drawPending)) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, layoutW, layoutH);
+      ctx.drawImage(destPM, 0, 0, layoutW, layoutH);
+    } finally {
+      // 无论绘制成功、关闭、换肤还是抛错，只归还本次输出，绝不释放共享源图。
+      try { await destPM.release(); }
+      catch (e) {
+        if (DiagnosticPolicy.isDeveloperBuild()) hilog.debug(0x0000, TAG, 'destPM release ignored: %{public}s', (e as Error).message);
+      }
     }
   }
 
@@ -1088,18 +1118,11 @@ export struct SkinCanvas3D {
    *                 a = (P1-P0).x/sw, b = (P1-P0).y/sw, c = (P3-P0).x/sh, d = (P3-P0).y/sh
    *        inverse: src = M⁻¹·(dest - P0)，det = a·d − b·c，
    *                 u = (d·dx − c·dy)/det，v = (−b·dx + a·dy)/det
-   *   4. 如果 (u, v) 落在 [0, sw) × [0, sh) 之外 → 像素不在平行四边形里 → 跳过
-   *   5. 最近邻采样 skin (sx + ⌊u⌋, sy + ⌊v⌋) 的 RGBA
-   *   6. alpha-over 合成到 dest 缓冲（remember: 调用方按 painter's algorithm 由远到近调用，
-   *      所以 source-over 直接覆盖即可正确处理 overlay）
-   *
-   * 返回：实际填到 dest 的像素数（用于 hilog 打总览）。
-   *
-   * 性能：bbox × 1 inverse-affine + 1 sample / pixel ≈ 数 µs/face，36 face × ~30×30 ≈
-   * 30 K pixel，整体 ~5 ms 量级。够用。
+   *   4. 内部像素直接取原纹理，边缘按各子样本归属合成，防止共边二次衰减。
+   * 返回触及的目标像素数。该计数不随每像素样本数翻倍。
    */
   private rasterizeFaceToBuffer(face: ProjFace, ox: number, oy: number,
-                                 dest: Uint8Array, destW: number, destH: number): number {
+                                 dest: Uint8Array, destW: number, destH: number, samples: number): number {
     let pixels = this._skinRGBA;
     if (pixels === null) return 0;
 
@@ -1139,6 +1162,12 @@ export struct SkinCanvas3D {
     let sx = face.sx;
     let sy = face.sy;
     let touched = 0;
+    // 将四个 (±1/4, ±1/4) 子样本变换到 UV 空间。内外快速判定避免全图重复算四次逆仿射。
+    const delta = samples === 4 ? 0.25 * invDet : 0;
+    const ux = d * delta, uy = -c * delta, vx = -b * delta, vy = a * delta;
+    const ru = Math.abs(ux) + Math.abs(uy), rv = Math.abs(vx) + Math.abs(vy);
+    const sourceColors = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4);
+    const colors = new Uint32Array(dest.buffer);
 
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
@@ -1148,37 +1177,32 @@ export struct SkinCanvas3D {
         let u = (d * dx - c * dy) * invDet;
         let v = (-b * dx + a * dy) * invDet;
 
-        // src 空间矩形内才算这个像素属于这个面
-        if (u < 0 || u >= sw || v < 0 || v >= sh) continue;
-
-        // 最近邻采样（Minecraft 像素风必须 nearest，不能 bilinear）
-        let skinX = sx + Math.floor(u);
-        let skinY = sy + Math.floor(v);
+        if (u < -ru || u >= sw + ru || v < -rv || v >= sh + rv) continue;
+        let mask = 15;
+        if (samples === 4 && (u < ru || u >= sw - ru || v < rv || v >= sh - rv)) {
+          mask = skinEdgeMask(u, v, sw, sh, ux, uy, vx, vy);
+          if (mask === 0) continue;
+        }
+        // 边缘的像素中心可能在面外。限制在当前面的 UV，不能采到相邻肢体或帽层。
+        const skinX = sx + Math.min(sw - 1, Math.max(0, Math.floor(u)));
+        const skinY = sy + Math.min(sh - 1, Math.max(0, Math.floor(v)));
         if (skinX < 0 || skinX >= skinW || skinY < 0 || skinY >= skinH) continue;
-
-        let srcIdx = (skinY * skinW + skinX) * 4;
-        let srcA = pixels[srcIdx + 3];
-        if (srcA === 0) continue;  // 全透明源像素：跳过（hat/jacket 经常有大片透明）
-
-        let dstIdx = (y * destW + x) * 4;
-
-        if (srcA === 255) {
-          // 不透明：直接覆盖（最常见情况，单 RGB 拷贝快）
-          dest[dstIdx] = pixels[srcIdx];
-          dest[dstIdx + 1] = pixels[srcIdx + 1];
-          dest[dstIdx + 2] = pixels[srcIdx + 2];
-          dest[dstIdx + 3] = 255;
+        const texel = skinY * skinW + skinX;
+        const alpha = pixels[texel * 4 + 3];
+        if (alpha === 0) continue;
+        const start = (y * destW + x) * samples;
+        if (alpha === 255 && mask === 15) {
+          const color = sourceColors[texel];
+          colors[start] = color;
+          if (samples === 4) {
+            colors[start + 1] = color;
+            colors[start + 2] = color;
+            colors[start + 3] = color;
+          }
         } else {
-          // 半透明：UNPREMUL source-over alpha 合成
-          //   dst' = src·αs + dst·(1−αs)
-          //   αdst' = αs + αdst·(1−αs)
-          let aN = srcA / 255;
-          let invA = 1 - aN;
-          let dstA = dest[dstIdx + 3];
-          dest[dstIdx]     = Math.round(pixels[srcIdx]     * aN + dest[dstIdx]     * invA);
-          dest[dstIdx + 1] = Math.round(pixels[srcIdx + 1] * aN + dest[dstIdx + 1] * invA);
-          dest[dstIdx + 2] = Math.round(pixels[srcIdx + 2] * aN + dest[dstIdx + 2] * invA);
-          dest[dstIdx + 3] = Math.round(srcA + dstA * invA);
+          for (let i = 0; i < samples; ++i) {
+            if ((mask & (1 << i)) !== 0) blendSkinSample(dest, (start + i) * 4, pixels, texel * 4);
+          }
         }
         touched++;
       }

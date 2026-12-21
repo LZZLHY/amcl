@@ -34,9 +34,12 @@ export class AppUpdatePolicy {
   static compare(left: string, right: string): number {
     const a = AppUpdatePolicy.version(left), b = AppUpdatePolicy.version(right);
     if (a === undefined || b === undefined) return 0;
-    // dev/pre 之间没有发行先后关系；跨类型安装只接受下方明确的用户操作准入。
+    // 先比较三段版本。只有同一系列的 dev/pre 才没有发行先后关系，安装另做渠道准入。
+    for (let index = 0; index < 3; index++) {
+      if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1;
+    }
     if ((a[3] === 4 && b[3] < 4) || (b[3] === 4 && a[3] < 4)) return 0;
-    for (let index = 0; index < a.length; index++) {
+    for (let index = 3; index < a.length; index++) {
       if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1;
     }
     return 0;

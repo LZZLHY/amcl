@@ -137,3 +137,40 @@ test('迟到精确崩溃纠正JVM退出请求结论；manifest写失败保持原
     assert.equal(f.ledger.ledgerManifest(f.runtime.directory, f.ids[0]).state, f.ledger.LedgerState.CRASHED);
   } finally { f.close(); }
 });
+
+test('异步真实归档：62局、116条缺身份及70条局间事件，冷/热均不读进程记录', async () => {
+  const runtime = evidenceRuntime(), ledger = runtime.load(ledgerPath), base = Date.now() - 1000000;
+  ledger.configureLedgerMaintenanceOwner(true, () => true);
+  ledger.ledgerBeginMaintenanceBatch(runtime.directory);
+  try {
+    for (let i = 0; i < 62; i++) {
+      const id = base + i * 1000;
+      ledger.ledgerBegin(runtime.directory, id, { category: 'launch', title: '历史会话' });
+      ledger.ledgerEnd(runtime.directory, id, { state: ledger.LedgerState.SUCCESS, source: 'game.test', summary: '已结束', endedAt: id + 100 });
+    }
+    for (let i = 0; i < 186; i++) {
+      const event = i < 116 ? { name: 'LAST_EXIT_REASON', receivedAt: Date.now() }
+        : { name: 'APP_KILLED', eventAt: base + i % 60 * 1000 + 500, params: { pid: 999 } };
+      runtime.write('logs/platform-events/event-' + i + '.json', JSON.stringify(event));
+    }
+    const read = runtime.kitFs.readText;
+    let captures = 0, events = 0;
+    runtime.kitFs.readText = async path => {
+      if (/\/capture-(host|game)\.json$/.test(path)) captures++;
+      if (/\/platform-events\/event-/.test(path)) events++;
+      return read(path);
+    };
+    assert.deepEqual(await ledger.archivePlatformEventFilesAsync(runtime.directory), []);
+    assert.equal(captures, 0); assert.equal(events, 186);
+    events = 0;
+    assert.deepEqual(await ledger.archivePlatformEventFilesAsync(runtime.directory), []);
+    assert.equal(events, 0); assert.equal(captures, 0);
+    assert.equal(fs.readdirSync(runtime.directory + '/logs/platform-events').filter(n => n.startsWith('event-')).length, 186);
+    // 同一文件纠正后只对它重新解析；已记为无候选的旧身份不能遮住新证据。
+    runtime.write('logs/platform-events/event-0.json', JSON.stringify({ name: 'APP_CRASH', eventAt: base + 50, params: { pid: 101 } }));
+    assert.ok((await ledger.archivePlatformEventFilesAsync(runtime.directory)).includes(base));
+  } finally {
+    await ledger.ledgerEndMaintenanceBatchAsync(runtime.directory);
+    await ledger.ledgerFlushMaintenanceAsync(runtime.directory); runtime.close();
+  }
+});

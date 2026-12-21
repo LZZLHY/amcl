@@ -21,7 +21,7 @@
 
 import { AppRoundIconButton } from './AppRoundIconButton';
 import {
-  UnifiedTaskView, UnifiedTaskState, TaskCategory, stateLabel,
+  UnifiedTaskView, UnifiedTaskState, TaskCategory, stateLabel, isModpackPublishing,
 } from 'feature_core';
 import { ThemeColors } from 'commons';
 import { AppIconName } from 'commons';
@@ -151,15 +151,21 @@ export struct TaskCard {
 
   /** 进度条右侧大百分比 / 等待编号 */
   private percentLabel(): string {
+    if (this.view.restored) return this.view.canResume ? '待恢复' : '待补齐'
     if (this.isWaiting()) {
       return this.view.queuePosition > 0 ? '队列第 ' + this.view.queuePosition + ' 位' : '等待中'
     }
+    if (this.view.requiresConfirmation) return '待选择'
+    if (this.view.progressPending) return this.isPaused() ? '已暂停' : '准备中'
     return Math.round(this.view.progress) + '%'
   }
 
   /** meta 行左侧（"4.2 MB/s · ~20s · 阶段 3/6"） */
   private metaLeft(): string {
+    if (this.view.cancelling) return '正在取消，等待写入结束'
     if (this.isWaiting())  return '待启动'
+    if (this.view.requiresConfirmation) return '等待选择安装内容'
+    if (this.view.missingCount > 0 && this.isDone()) return '已安装 · ' + this.view.missingCount + ' 项待补齐'
     if (this.isDone())     return '完成 · 用时 ' + this.formatDuration_(this.view.durationMs)
     // 持久活动已按aborted封账时，列表必须表达同一结局；不改原有终态动作资格。
     if (this.view.state === UnifiedTaskState.ABORTED) return stateLabel(this.view.state)
@@ -186,6 +192,14 @@ export struct TaskCard {
   private metaRight(): string {
     if (this.isWaiting()) {
       return this.view.bytesTotal > 0 ? '~' + formatBytes(this.view.bytesTotal) : ''
+    }
+    if (this.view.restored) return ''
+    // 交付阶段左侧显示本阶段计数，右侧只报已经校验的成果，不显示不断变大的相等分子分母。
+    if (isModpackPublishing(this.view)) return '已校验 ' + formatBytes(this.view.verifiedBytes)
+    if (this.view.phaseWeighted && this.view.plannedBytes > 0) {
+      // 版本任务的累计处理量包含校验命中。活动分支完成时不清掉它的贡献。
+      const prefix = this.view.progressEstimated ? '约 ' : ''
+      return prefix + formatBytes(this.view.processedBytes) + ' / ' + formatBytes(this.view.plannedBytes)
     }
     if (this.view.bytesTotal > 0) {
       return formatBytes(this.view.bytesDone) + ' / ' + formatBytes(this.view.bytesTotal)
@@ -339,7 +353,7 @@ export struct TaskCard {
   ActionGroup() {
     Row({ space: 6 }) {
       // 主操作（pause / resume / retry）
-      if (this.view.canPause && this.isActive()) {
+      if (this.view.canPause && !this.view.cancelling && this.isActive()) {
         this.IconButton(AppIconName.Pause, this.theme.bgInput, this.theme.textSecondary, () => this.onPause())
       } else if (this.view.canResume) {
         this.IconButton(AppIconName.Play, this.theme.primaryLight, this.theme.actionText, () => this.onResume())
@@ -350,9 +364,9 @@ export struct TaskCard {
       }
 
       // 副操作：取消（活跃 / 暂停）或 移除（终态）
-      if (this.view.canCancel) {
+      if (this.view.canCancel && !this.view.cancelling) {
         this.IconButton(AppIconName.Close, this.theme.errorBg, this.theme.errorText, () => this.onCancel())
-      } else if (this.isDone() || this.isError()) {
+      } else if (this.view.restored || this.isDone() || this.isError()) {
         this.IconButton(AppIconName.Trash, this.theme.bgInput, this.theme.textHint, () => this.onRemove())
       }
     }
@@ -371,7 +385,7 @@ export struct TaskCard {
   /** 与原ActionGroup分支共用实时能力，迟到激活不能执行已失效的操作。 */
   private taskActionEnabled_(icon: AppIconName): boolean {
     if (icon === AppIconName.Close) return this.view.canCancel;
-    if (icon === AppIconName.Trash) return this.isDone() || this.isError();
+    if (icon === AppIconName.Trash) return this.view.restored || this.isDone() || this.isError();
     if (icon === AppIconName.Pause) return this.view.canPause && this.isActive();
     if (icon === AppIconName.Play) return this.view.canResume;
     return this.view.canRecoverExternally || this.view.canRetry;

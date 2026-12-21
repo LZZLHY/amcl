@@ -241,6 +241,195 @@
   },
   {
     "domain": "messages",
+    "args": [],
+    "results": [
+      "ready",
+      "failed"
+    ],
+    "output": {
+      "official": {
+        "type": "boolean"
+      },
+      "feature": {
+        "type": "boolean"
+      },
+      "community": {
+        "type": "boolean"
+      },
+      "support": {
+        "type": "boolean"
+      },
+      "popups": {
+        "type": "boolean"
+      },
+      "inboxOnly": {
+        "type": "boolean"
+      },
+      "statistics": {
+        "type": "boolean"
+      },
+      "system": {
+        "type": "boolean"
+      },
+      "storeService": {
+        "type": "boolean"
+      }
+    },
+    "requiredOutput": {
+      "ready": [
+        "official",
+        "feature",
+        "community",
+        "support",
+        "popups",
+        "inboxOnly",
+        "statistics",
+        "system",
+        "storeService"
+      ]
+    },
+    "examples": {
+      "ready": {
+        "official": true,
+        "feature": true,
+        "community": true,
+        "support": true,
+        "popups": true,
+        "inboxOnly": false,
+        "statistics": false,
+        "system": false,
+        "storeService": false
+      }
+    },
+    "verification": {
+      "owner": "entry/src/main/ets/components/MessageCenterContent.ets",
+      "test": "scripts/test-launcher-skill-support.mjs"
+    },
+    "name": "readMessagePreferences",
+    "description": "读取消息与提醒设置，不返回消息正文、使用记录或令牌。"
+  },
+  {
+    "domain": "messages",
+    "args": [
+      {
+        "name": "key",
+        "type": "string",
+        "description": "普通提醒偏好",
+        "required": true,
+        "enum": [
+          "official",
+          "feature",
+          "community",
+          "support",
+          "popups",
+          "inboxOnly"
+        ]
+      },
+      {
+        "name": "enabled",
+        "type": "boolean",
+        "description": "是否开启",
+        "required": true
+      }
+    ],
+    "results": [
+      "ready",
+      "failed"
+    ],
+    "output": {
+      "official": {
+        "type": "boolean"
+      },
+      "feature": {
+        "type": "boolean"
+      },
+      "community": {
+        "type": "boolean"
+      },
+      "support": {
+        "type": "boolean"
+      },
+      "popups": {
+        "type": "boolean"
+      },
+      "inboxOnly": {
+        "type": "boolean"
+      },
+      "statistics": {
+        "type": "boolean"
+      },
+      "system": {
+        "type": "boolean"
+      },
+      "storeService": {
+        "type": "boolean"
+      }
+    },
+    "requiredOutput": {
+      "ready": [
+        "official",
+        "feature",
+        "community",
+        "support",
+        "popups",
+        "inboxOnly",
+        "statistics",
+        "system",
+        "storeService"
+      ]
+    },
+    "examples": {
+      "ready": {
+        "official": true,
+        "feature": true,
+        "community": true,
+        "support": true,
+        "popups": true,
+        "inboxOnly": false,
+        "statistics": false,
+        "system": false,
+        "storeService": false
+      }
+    },
+    "verification": {
+      "owner": "entry/src/main/ets/components/MessageCenterContent.ets",
+      "test": "scripts/test-launcher-skill-support.mjs"
+    },
+    "name": "setMessagePreference",
+    "description": "设置普通消息分类、首页提醒或仅入箱。统计、联网同意和系统订阅均由玩家本人在设置中决定。"
+  },
+  {
+    "domain": "messages",
+    "name": "refreshOfficialMessages",
+    "description": "刷新官网公告并返回实际未读数。商店产品未获同意时留在用户界面。",
+    "args": [],
+    "results": [
+      "ready",
+      "failed",
+      "needsUser"
+    ],
+    "output": {
+      "unread": {
+        "type": "integer"
+      }
+    },
+    "requiredOutput": {
+      "ready": [
+        "unread"
+      ]
+    },
+    "examples": {
+      "ready": {
+        "unread": 0
+      }
+    },
+    "verification": {
+      "owner": "entry/src/main/ets/components/MessageCenterContent.ets",
+      "test": "scripts/test-launcher-skill-support.mjs"
+    }
+  },
+  {
+    "domain": "messages",
     "name": "readMessages",
     "description": "读取通知列表、未读角标和上一次整批清空决定，不外传私人正文。",
     "args": [],

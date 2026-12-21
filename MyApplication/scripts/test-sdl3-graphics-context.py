@@ -85,8 +85,11 @@ int main()try{
     source.write_text(prefix+observed+main,encoding='utf-8')
     subprocess.run(['g++','-std=c++17',str(source),'-o',str(binary)],check=True,timeout=60)
     subprocess.run([str(binary)],check=True,timeout=30)
-    wrong=observed.replace('verify ? runtime->presentSequence() > before_present : result','result')
-    assert wrong!=observed
+    # 当前驱动序列只采样一次。保留真实呈现前后的读取，故意把判据改为 EGL 成功即出帧。
+    # 没有新图像时不得查询 drawable，更不能通知输入恢复。
+    predicate='verify ? after_present > before_present : result'
+    assert observed.count(predicate)==1, '未找到唯一的实际呈现判定，不能声称阴性对照已运行'
+    wrong=observed.replace(predicate,'result')
     source.write_text(prefix+wrong+main,encoding='utf-8')
     subprocess.run(['g++','-std=c++17',str(source),'-o',str(binary)],check=True,timeout=60)
     rejected=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)

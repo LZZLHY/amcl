@@ -18,9 +18,8 @@
 #include "http_range.h"
 
 #include <curl/curl.h>
-#include <fcntl.h>     // 2026-08-04：probeNextFreeFdForDiag 用 ::open 探 fd 水位
 #include <hilog/log.h>
-#include <unistd.h>    // 同上：::close
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -51,40 +50,116 @@ namespace {
  */
 std::string familyHostFromUrl(const std::string& url) { return transportHost(url); }
 
-bool canonicalizeTaskPaths(LoaderDownload::Config& cfg, std::string& error) {
-    namespace fs = std::filesystem;
-    for (auto& file : cfg.files) {
-        if (file.local_path.empty() || file.allowed_root.empty()) {
-            error = "local_path and allowed_root are required";
-            return false;
+// 只展开已登记的只读数据。格式为每行 40 位小写摘要、十进制长度（0 表示未知）。
+// 这里不授予路径写权限，完整批次仍必须经过下面的根检查、别名去重和原有唯一写入者检查。
+bool expandObjectBatch(LoaderDownload::Config& cfg, const LoaderDownload* pending) {
+    auto& batch = cfg.objects;
+    if (!cfg.object_entries.empty()) return false;
+    if (!batch.count) return true;
+    if (!cfg.files.empty() || batch.count > 16384 || batch.root.empty() ||
+        batch.root.size() > 4096 - 44 || batch.bases.empty() || batch.bases.size() > 2) return false;
+    // 由桥接异步登记的标准对象只准备路径和校验描述，整批取得唯一写入权后才可预检。
+    constexpr char suffix[] = "/assets/objects";
+    const bool compact = pending && batch.root.size() >= sizeof(suffix) - 1 &&
+        batch.root.compare(batch.root.size() - sizeof(suffix) + 1, sizeof(suffix) - 1, suffix) == 0;
+    if (compact) {
+        if (batch.root.front() != '/' || batch.root.find('\0') != std::string::npos) return false;
+        std::error_code ec;
+        batch.root = std::filesystem::weakly_canonical(batch.root, ec).string();
+        if (ec || batch.root.empty() || batch.root.size() > 4096 - 44) return false;
+        cfg.object_entries.reserve(batch.count);
+    } else cfg.files.reserve(batch.count);
+    size_t position = 0;
+    for (size_t i = 0; i < batch.count; ++i) {
+        if (pending && pending->isAbortRequested()) return false;
+        const size_t next = batch.rows.find('\n', position);
+        const size_t end = next == std::string::npos ? batch.rows.size() : next;
+        if (end < position + 41 || end > position + 53 ||
+            ((next == std::string::npos) != (i + 1 == batch.count))) return false;
+        NetFile::Config file;
+        auto& digest = file.check.expected_sha1;
+        digest = batch.rows.substr(position, 40);
+        if (digest.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+        int64_t size = 0;
+        for (size_t k = position + 40; k < end; ++k) {
+            const char c = batch.rows[k];
+            if (c < '0' || c > '9') return false;
+            size = size * 10 + c - '0';
         }
-        fs::path path(file.local_path);
-        fs::path root(file.allowed_root);
-        if (!path.is_absolute() || !root.is_absolute()) {
+        if (size > kMaxDownloadFileBytes) return false;
+        file.check.expected_size = size > 0 ? size : -1;
+        const auto relative = digest.substr(0, 2) + "/" + digest;
+        file.local_path = batch.root + "/" + relative;
+        if (compact) {
+            cfg.object_entries.push_back({std::move(file.local_path), file.check.expected_size, -1});
+            position = end + 1;
+            continue;
+        }
+        file.allowed_root = batch.root;
+        file.ordered_version_download = batch.ordered;
+        for (const auto& base : batch.bases) file.urls.push_back(base + relative);
+        cfg.files.push_back(std::move(file));
+        position = end + 1;
+    }
+    if (compact) std::string().swap(batch.rows);
+    else cfg.objects = {};
+    return true;
+}
+
+// 普通路径保留真实文件系统解析。标准 objects/<前缀>/<摘要> 只有两个固定的 ASCII 分量，
+// 在规范根下直接构造唯一目标；NetFile 仍逐级 openat(O_NOFOLLOW)，检查叶子、暂存及提交身份。
+// 任何非标准布局（包括命名资源、Maven）都走通用检查，不从未经验证的字段推导可信路径。
+bool objectPath(const NetFile::Config& file) {
+    const auto& digest = file.check.expected_sha1;
+    const auto& root = file.allowed_root;
+    const auto& path = file.local_path;
+    constexpr char suffix[] = "/assets/objects";
+    constexpr size_t length = sizeof(suffix) - 1;
+    return root.size() >= length && root.compare(root.size() - length, length, suffix) == 0 &&
+        digest.size() == 40 && digest.find_first_not_of("0123456789abcdef") == std::string::npos &&
+        path.size() == root.size() + 44 && path.compare(0, root.size(), root) == 0 &&
+        path[root.size()] == '/' && path.compare(root.size() + 1, 2, digest, 0, 2) == 0 &&
+        path[root.size() + 3] == '/' && path.compare(root.size() + 4, 40, digest) == 0;
+}
+
+bool canonicalizeTaskPaths(LoaderDownload::Config& cfg, std::string& error,
+                           const LoaderDownload* pending = nullptr) {
+    namespace fs = std::filesystem;
+    if (!expandObjectBatch(cfg, pending)) {
+        error = "invalid asset object batch";
+        return false;
+    }
+    // 缓存限本批次，不跨任务/进程保存。根被替换时，实际文件操作继续核实目录 FD 的身份。
+    std::unordered_map<std::string, std::string> roots;
+    for (auto& file : cfg.files) {
+        if (pending && pending->isAbortRequested()) return false;
+        const auto& target = file.local_path;
+        const auto& allowed = file.allowed_root;
+        if (target.empty() || allowed.empty() || target.front() != '/' || allowed.front() != '/' ||
+            target.find('\0') != std::string::npos || allowed.find('\0') != std::string::npos) {
             error = "local_path and allowed_root must be absolute";
             return false;
         }
         std::error_code ec;
-        root = fs::weakly_canonical(root, ec);
-        if (ec || root.empty()) {
-            error = "failed to canonicalize allowed_root";
-            return false;
-        }
-        path = fs::weakly_canonical(path, ec);
-        if (ec || path.empty() || path == root) {
-            error = "failed to canonicalize local_path or path equals root";
-            return false;
-        }
-        auto root_it = root.begin();
-        auto path_it = path.begin();
-        for (; root_it != root.end(); ++root_it, ++path_it) {
-            if (path_it == path.end() || *root_it != *path_it) {
-                error = "local_path escapes allowed_root";
+        auto root = roots.find(allowed);
+        if (root == roots.end()) {
+            auto resolved = fs::weakly_canonical(allowed, ec).string();
+            if (ec || resolved.empty() || resolved.size() > 4096) {
+                error = "failed to canonicalize allowed_root";
                 return false;
             }
+            root = roots.emplace(allowed, std::move(resolved)).first;
         }
-        file.local_path = path.string();
-        file.allowed_root = root.string();
+        auto path = objectPath(file) ? root->second + target.substr(allowed.size())
+                                     : fs::weakly_canonical(target, ec).string();
+        const auto& prefix = root->second;
+        if (ec || path.size() > 4096 || path.size() <= prefix.size() ||
+            path.compare(0, prefix.size(), prefix) != 0 || (prefix != "/" && path[prefix.size()] != '/')) {
+            error = "local_path escapes allowed_root or cannot be resolved";
+            return false;
+        }
+        file.local_path = std::move(path);
+        file.allowed_root = prefix;
     }
     return true;
 }
@@ -201,8 +276,8 @@ bool DownloadEngine::reclaimTaskLocked_(uint64_t task_id) {
     const LoadState state = it->second->state();
     if ((state != LoadState::Finished && state != LoadState::Failed &&
          state != LoadState::Aborted) || !taskExecutionSettledLocked_(it->second)) return false;
-    for (const auto& file : it->second->files()) {
-        auto owner = path_owners_.find(file->localPath());
+    for (size_t i = 0; it->second->admitted_ && i < it->second->files().size(); ++i) {
+        auto owner = path_owners_.find(it->second->pathAt_(i));
         if (owner != path_owners_.end() && owner->second == task_id) path_owners_.erase(owner);
     }
     // 自动回收与 purge 共享动作；从 tasks_ 摘走之前同时释放 SH，避免 ticker 永远
@@ -221,7 +296,8 @@ bool DownloadEngine::beginTaskOperation_(uint64_t task_id, LoaderDownloadPtr& ta
     if (it == tasks_.end() || active_task_operations_.count(task_id) != 0) return false;
     // 已持有的快照可能来自旧一轮 ticker；不能让它作用于已被回收/替换的 owner。
     if (task && task != it->second) return false;
-    if (require_settled && !taskExecutionSettledLocked_(it->second)) return false;
+    if (require_settled && (it->second->cancel_pending_.load() || it->second->purge_pending_.load() ||
+        !taskExecutionSettledLocked_(it->second))) return false;
     active_task_operations_.insert(task_id);
     task = it->second;
     guard.engine = this;
@@ -418,94 +494,72 @@ void DownloadEngine::shutdown() {
     AMCL_LOG_I(LOG_TAG, "DownloadEngine shutdown");
 }
 
+// 只有直接使用 Native 的同步调用者在这里完成准备；与异步入口共享路径准入。
 LoaderDownloadPtr DownloadEngine::createTask(LoaderDownload::Config cfg) {
-    if (!running_.load(std::memory_order_acquire) &&
-        !shutdown_requested_.load(std::memory_order_acquire)) {
-        start();
-    }
-
+    if (!running_.load(std::memory_order_acquire) && !shutdown_requested_.load()) start();
     cfg.task_id = next_task_id_.fetch_add(1, std::memory_order_acq_rel);
-    std::string config_error;
-    canonicalizeTaskPaths(cfg, config_error);
+    std::string error;
+    canonicalizeTaskPaths(cfg, error);
     auto task = std::make_shared<LoaderDownload>(std::move(cfg));
+    if (!claimPaths_(task, error, true)) {
+        task->reject(makeException(shutdown_requested_.load() ? ErrorKind::InternalError : ErrorKind::InvalidConfig, error));
+    }
+    return task;
+}
 
-    std::string conflict_path;
-    std::string conflict_reason = config_error;
-    // 与新任务目标路径冲突、但已终态且执行未完全收敛的旧任务：在释放锁后请求其 abort，
-    // 让其线程尽快退出并进入可回收状态。避免"上一次下载失败/停滞的任务永久占用文件路径，
-    // 导致重下必须冷启动"。abort 不能在持锁时调用（回调可能反入 Engine 造成死锁）。
-    std::vector<LoaderDownloadPtr> stale_owners_to_abort;
-    {
-        std::unique_lock<std::mutex> lifecycle_lk(lifecycle_mu_);
-        if (lifecycle_state_ != LifecycleState::Running) {
-            // reject 会同步转态并投递 callback；即使当前新任务通常尚无观察者，也不能
-            // 把“暂无 callback”当作锁内调用的授权，必须沿用所有拒绝路径的锁外合同。
-            lifecycle_lk.unlock();
-            task->reject(makeException(ErrorKind::InternalError,
-                "download engine is not accepting tasks after shutdown"));
-            return task;
-        }
+LoaderDownloadPtr DownloadEngine::reserveTask(LoaderDownload::Config cfg) {
+    if (!running_.load(std::memory_order_acquire) && !shutdown_requested_.load()) start();
+    cfg.task_id = next_task_id_.fetch_add(1, std::memory_order_acq_rel);
+    auto task = std::make_shared<LoaderDownload>(std::move(cfg), true);
+    task->admitted_ = false;
+    // 此时还没有磁盘访问或写入资格。ID 立即可查可取消，shutdown 也能看到待启动任务。
+    std::lock_guard<std::mutex> lifecycle_lk(lifecycle_mu_);
+    if (lifecycle_state_ != LifecycleState::Running) return nullptr;
+    std::lock_guard<std::mutex> task_lk(task_mu_);
+    tasks_.emplace(task->taskId(), task);
+    return task;
+}
 
-        std::lock_guard<std::mutex> task_lk(task_mu_);
-        std::unordered_set<std::string> unique_paths;
-        unique_paths.reserve(task->files().size());
-        if (conflict_reason.empty()) {
-            for (const auto& file : task->files()) {
-                const std::string& path = file->localPath();
-                if (!unique_paths.insert(path).second) {
-                    conflict_path = path;
-                    conflict_reason = "duplicate final path in task";
-                    break;
-                }
-                auto owner = path_owners_.find(path);
-                if (owner == path_owners_.end() || owner->second == task->taskId()) continue;
-
-                const uint64_t owner_id = owner->second;
-                auto owner_it = tasks_.find(owner_id);
-                if (owner_it == tasks_.end()) {
-                    // 陈旧所有权：旧任务已不在 tasks_（已被 purge），条目残留 → 直接清理视为无主。
-                    path_owners_.erase(owner);
-                    continue;
-                }
-
-                const LoadState os = owner_it->second->state();
-                const bool terminal = (os == LoadState::Finished || os == LoadState::Failed ||
-                                       os == LoadState::Aborted);
-                if (terminal && reclaimTaskLocked_(owner_id)) {
-                    // 与 purge 同一完整屏障；旧 startup、完成回调或维护仍活跃时拒绝。
-                    // path 现在无主，本轮循环末尾会统一登记给新任务。
-                    continue;
-                }
-
-                // 旧任务仍活跃或正在收敛：不能立即回收（可能仍在写同一 staging，
-                // 违反 C-01）。若已是终态则请求 abort 加速收敛；本次创建拒绝，调用方
-                // 稍后重试即可回收成功（不再需要冷启动）。
-                if (terminal) stale_owners_to_abort.push_back(owner_it->second);
-                conflict_path = path;
-                conflict_reason = "final path is already owned by task " +
-                                  std::to_string(owner_id);
+bool DownloadEngine::claimPaths_(const LoaderDownloadPtr& task, std::string& error, bool newly_registered) {
+    // 规格去重在锁外完成；全批检查通过前，任何文件都不会发出请求或打开写入句柄。
+    std::unordered_map<std::string, uint64_t> claims;
+    if (error.empty()) {
+        claims.reserve(task->files().size());
+        for (size_t i = 0; i < task->files().size(); ++i) {
+            if (task->isAbortRequested()) return false;
+            const auto& path = task->pathAt_(i);
+            if (!claims.emplace(path, task->taskId()).second) {
+                error = "duplicate final path in task: " + path;
                 break;
             }
         }
-
-        // Keep rejected tasks queryable so NAPI create/register/start can settle and roll
-        // the transaction back instead of returning an id that has no terminal snapshot.
-        tasks_[task->taskId()] = task;
-        if (conflict_reason.empty()) {
-            for (const auto& path : unique_paths) path_owners_[path] = task->taskId();
+    }
+    std::lock_guard<std::mutex> lifecycle_lk(lifecycle_mu_);
+    if (lifecycle_state_ != LifecycleState::Running) {
+        error = "download engine is not accepting tasks after shutdown";
+        return false;
+    }
+    std::lock_guard<std::mutex> task_lk(task_mu_);
+    task->admitted_ = false;
+    if (newly_registered) tasks_.emplace(task->taskId(), task);
+    if (!error.empty() || task->isAbortRequested()) return false;
+    for (const auto& claim : claims) {
+        auto owner = path_owners_.find(claim.first);
+        if (owner == path_owners_.end()) continue;
+        const auto old = owner->second;
+        if (tasks_.find(old) == tasks_.end()) {
+            path_owners_.erase(owner);
+            continue;
         }
+        // 复用同一个屏障，不回收仍在启动、传输、回调或维护的旧任务。
+        if (reclaimTaskLocked_(old)) continue;
+        error = "final path is already owned by task " + std::to_string(old) + ": " + claim.first;
+        return false;
     }
-
-    for (auto& stale : stale_owners_to_abort) {
-        if (stale) stale->abort();
-    }
-
-    if (!conflict_reason.empty()) {
-        const std::string detail = conflict_path.empty()
-            ? conflict_reason : conflict_reason + ": " + conflict_path;
-        task->reject(makeException(ErrorKind::InvalidConfig, detail));
-    }
-    return task;
+    path_owners_.reserve(path_owners_.size() + claims.size());
+    path_owners_.merge(claims);
+    task->admitted_ = true;
+    return true;
 }
 
 bool DownloadEngine::startTask(uint64_t task_id) {
@@ -533,7 +587,7 @@ bool DownloadEngine::startTask(uint64_t task_id) {
     const uint64_t epoch = task->selectionEpoch();
 
     AMCL_LOG_I(LOG_TAG, "startTask: scheduling managed startup (%{public}zu files, epoch=%{public}lu)",
-                task->files().size(), (unsigned long)epoch);
+                task->fileCount(), (unsigned long)epoch);
 
     std::string schedule_error;
     {
@@ -589,11 +643,28 @@ void DownloadEngine::startupBody_(LoaderDownloadPtr task, uint64_t epoch) {
     // 活动账本：startup 是每个任务独立的受管理线程，整段只服务这一个任务，
     // 所以在函数最开头设一次就够（不像共享 worker 池要按活儿设）。
     //
-    // 必须加：本函数里的 per-file preCheckExistingFile 会为每个文件写一行 DL_FILE
-    // （5000+ 资源就是 5000+ 行），2026-08-01 真机实测发现这些行全部丢了归属 ——
-    // 账本里只有 ArkTS 的阶段行，看不到「哪些文件跳过、哪些要重下」。
-    // 必须在第一条 AMCL_LOG_I 之前。
+    // 先绑定日志归属。准备耗时和本地命中统计按批次记录，保留单文件异常。
     AmclActivityScope actScope(amclLedgerActivityOfTask(task ? task->taskId() : 0));
+
+    // Native 的调用线程只登记 ID。准备期间的取消/关闭不授予路径所有权，也不会误传第一份正文。
+    if (!task->prepared()) {
+        const auto begin = std::chrono::steady_clock::now();
+        std::string error;
+        if (!canonicalizeTaskPaths(task->cfg_, error, task.get())) {
+            if (!task->isAbortRequested()) task->reject(makeException(ErrorKind::InvalidConfig, error));
+            return;
+        }
+        task->buildFiles_();
+        if (!task->prepared() || task->isAbortRequested()) return;
+        if (!claimPaths_(task, error, false)) {
+            if (!task->isAbortRequested()) task->reject(makeException(ErrorKind::InvalidConfig, error));
+            return;
+        }
+        AMCL_LOG_I(LOG_TAG, "batch admitted task=%{public}llu files=%{public}zu duration=%{public}lldms",
+            (unsigned long long)task->taskId(), task->fileCount(),
+            (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - begin).count());
+    }
 
     AMCL_LOG_I(LOG_TAG,
         "startupBody_: %{public}zu files, epoch=%{public}lu (warm=%{public}d interval=%{public}dms)",
@@ -601,16 +672,16 @@ void DownloadEngine::startupBody_(LoaderDownloadPtr task, uint64_t epoch) {
         cfg_.cold_start_warm_threshold, cfg_.cold_start_interval_ms);
 
     constexpr int64_t kSmallFileThreshold = 1024 * 1024;
-    int multi_count = 0, worker_count = 0;
+    struct Counts { int multi = 0; int worker = 0; int local = 0; };
 
     const auto cancelled = [&]() {
         return task->isAbortRequested() ||
                !running_.load(std::memory_order_acquire) ||
                task->state() != LoadState::Loading;
     };
-    const auto settle_unstarted_from = [&](size_t first) {
-        for (size_t j = first; j < task->files().size(); ++j) {
-            auto& remaining = task->files()[j];
+    const auto settleUnstarted = [&](size_t first, size_t end) {
+        for (size_t j = first; j < end; ++j) {
+            auto remaining = task->fileAt_(j);
             if (!task->shouldStartFile(remaining.get())) continue;
             NetState state = remaining->state();
             if (state == NetState::Finished || state == NetState::Failed ||
@@ -625,17 +696,26 @@ void DownloadEngine::startupBody_(LoaderDownloadPtr task, uint64_t epoch) {
         }
     };
 
-    for (size_t i = 0; i < task->files().size(); ++i) {
-        auto& f = task->files()[i];
+    const auto startOne = [&](size_t i, Counts& counts) {
+        auto f = task->fileAt_(i);
+        if (!f && !task->cfg_.object_entries.empty()) {
+            if (cancelled() || task->selectionEpoch() != epoch) return;
+            f = task->prepareObject_(i);
+            if (!f) {
+                if (task->cfg_.object_entries[i].local_size >= 0) ++counts.local;
+                return;
+            }
+        }
 
         // 旧 epoch 绝不参与新一轮 retry；当前 epoch 的未选文件已在任务层计为既有终态。
         if (task->selectionEpoch() != epoch) return;
-        if (!task->shouldStartFile(f.get())) continue;
+        if (!task->shouldStartFile(f.get())) return;
         if (cancelled()) {
-            settle_unstarted_from(i);
-            break;
+            settleUnstarted(i, i + 1);
+            return;
         }
 
+        if (!task->beginFile_(f)) return;
         auto ex = f->start();
 
         // NetFile::start 可能执行 HEAD/SHA1；返回后必须再次观察取消，避免把取消期间
@@ -651,19 +731,19 @@ void DownloadEngine::startupBody_(LoaderDownloadPtr task, uint64_t epoch) {
             } else {
                 task->reportFileAbortedBeforeStart(f.get());
             }
-            settle_unstarted_from(i + 1);
-            break;
+            return;
         }
 
         if (ex) {
             AMCL_LOG_W(LOG_TAG, "NetFile::start failed: %{public}s: %{public}s",
                         f->localPath().c_str(), ex->toString().c_str());
             task->reportFileFinished(f.get());
-            continue;
+            return;
         }
         if (f->state() == NetState::Finished) {
+            ++counts.local;
             task->reportFileFinished(f.get());
-            continue;
+            return;
         }
 
         auto threads = f->threadsToLaunch();
@@ -673,23 +753,129 @@ void DownloadEngine::startupBody_(LoaderDownloadPtr task, uint64_t epoch) {
                          (int)f->state(), f->localPath().c_str());
             task->reject(makeException(ErrorKind::InternalError,
                 "download startup produced no threads: " + f->localPath()));
-            break;
+            return;
         }
 
         int64_t fsize = f->fileSize();
         bool use_multi = (fsize > 0 && fsize < kSmallFileThreshold &&
                           threads.size() == 1 && !f->isHighParallel());
         if (use_multi) {
-            multi_count += static_cast<int>(threads.size());
+            counts.multi += static_cast<int>(threads.size());
             enqueueMulti(std::move(threads));
         } else {
-            worker_count += static_cast<int>(threads.size());
+            counts.worker += static_cast<int>(threads.size());
             enqueueThreadsForTask(task->taskId(), std::move(threads));
         }
-    }
+    };
 
-    AMCL_LOG_I(LOG_TAG, "startupBody_ routed: multi=%{public}d worker=%{public}d",
-                multi_count, worker_count);
+    // 每次只领取一个不可分割的文件。独立文件的 SHA 与目录 I/O 可重叠，缺件就绪即交给原网络队列，
+    // 不提高连接数、不跨过主机限流。普通任务保持一个启动线程，较大资源批次全进程最多借两个帮手。
+    constexpr unsigned kMaxHelpers = 2;
+    static std::atomic<unsigned> active_helpers{0};
+    std::array<Counts, kMaxHelpers + 1> counts{};
+    std::array<std::thread, kMaxHelpers> helpers;
+    std::atomic<size_t> next{0};
+    const auto& files = task->files();
+    const auto drain = [&](unsigned slot) noexcept {
+        try {
+            while (!cancelled() && task->selectionEpoch() == epoch) {
+                const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= files.size()) return;
+                startOne(i, counts[slot]);
+            }
+        } catch (...) {
+            // 分配/调度异常不能越过线程入口。先通知所有在途文件停止，最后由 startup 统一归还。
+            task->failSchedulingWithoutAllocation();
+        }
+    };
+    unsigned borrowed = 0;
+    if (task->object_batch_ && files.size() >= 256) {
+        const unsigned cpus = std::thread::hardware_concurrency();
+        const unsigned limit = cpus >= 6 ? kMaxHelpers : cpus >= 3 ? 1 : 0;
+        for (; borrowed < limit && !cancelled(); ++borrowed) {
+            unsigned active = active_helpers.load(std::memory_order_relaxed);
+            while (active < limit && !active_helpers.compare_exchange_weak(active, active + 1)) {}
+            if (active >= limit) break;
+            try {
+                helpers[borrowed] = std::thread([&, slot = borrowed + 1] {
+                    try {
+                        DownloadExecutionContext context;
+                        AmclActivityScope activity(amclLedgerActivityOfTask(task->taskId()));
+                        drain(slot);
+                    } catch (...) {
+                        // 初始化活动上下文失败时也须归还并发名额，不能让异常穿过线程入口。
+                        task->failSchedulingWithoutAllocation();
+                    }
+                    active_helpers.fetch_sub(1, std::memory_order_release);
+                });
+            } catch (...) {
+                // 资源紧张时照常由原启动线程消费，已借到的线程仍随本次启动一起等待。
+                active_helpers.fetch_sub(1, std::memory_order_release);
+                break;
+            }
+        }
+    }
+    drain(0);
+    for (unsigned i = 0; i < borrowed; ++i) helpers[i].join();
+    // 所有已领取文件都已交付或归还，剩余未领取区间只处理一次。父线程结束前原有屏障始终有效。
+    if (cancelled() && task->selectionEpoch() == epoch) settleUnstarted(next.load(), files.size());
+    Counts total;
+    for (const auto& n : counts) {
+        total.local += n.local;
+        total.multi += n.multi;
+        total.worker += n.worker;
+    }
+    AMCL_LOG_I(LOG_TAG, "startupBody_ routed: multi=%{public}d worker=%{public}d local=%{public}d lanes=%{public}u",
+                total.multi, total.worker, total.local, borrowed + 1);
+}
+
+bool DownloadEngine::requestCancel(uint64_t task_id) {
+    LoaderDownloadPtr task;
+    {
+        std::lock_guard<std::mutex> lk(task_mu_);
+        auto it = tasks_.find(task_id);
+        if (it == tasks_.end()) return false;
+        task = it->second;
+        // Waiting 的登记还没有任何写入者，首帧取消必须在 JS 再次查询前可见，禁止误启动。
+        if (task->state() == LoadState::Loading) {
+            if (task->cancel_pending_.exchange(true, std::memory_order_acq_rel)) return true;
+            task->abort_requested_.store(true, std::memory_order_release);
+        } else if (task->state() != LoadState::Waiting) return true;
+    }
+    if (!task->cancel_pending_.load(std::memory_order_acquire)) return cancelTask(task_id);
+    control_pending_.store(true, std::memory_order_release);
+    wakeTicker_();
+    return true;
+}
+
+bool DownloadEngine::requestPurge(uint64_t task_id) {
+    {
+        std::lock_guard<std::mutex> lk(task_mu_);
+        auto it = tasks_.find(task_id);
+        if (it == tasks_.end()) return false;
+        const auto& task = it->second;
+        if (task->fileCount() < 64) return reclaimTaskLocked_(task_id);
+        const auto state = task->state();
+        if (state != LoadState::Finished && state != LoadState::Failed && state != LoadState::Aborted) return false;
+        if (task->purge_pending_.exchange(true, std::memory_order_acq_rel)) return false;
+    }
+    control_pending_.store(true, std::memory_order_release);
+    wakeTicker_();
+    // 旧调用方稍后按 ID 消失复核；在途的文件和回调不会因请求入队就被当成已停止。
+    return false;
+}
+
+bool DownloadEngine::observedSettled(uint64_t id, uint64_t epoch) {
+    std::lock_guard<std::mutex> lk(task_mu_);
+    auto it = tasks_.find(id);
+    if (it == tasks_.end()) return true;
+    const auto& task = it->second;
+    if (task->selectionEpoch() != epoch || task->cancel_pending_.load() ||
+        active_task_operations_.count(id) || task->state() == LoadState::Loading ||
+        task->state() == LoadState::Waiting) return false;
+    // 大批次已退出的事实由维护线程发布。小任务和未曾启动的等待项沿用原屏障。
+    return task->settled_epoch_.load(std::memory_order_acquire) == epoch ||
+        ((task->fileCount() < 64 || epoch == 0) && taskExecutionSettledLocked_(task));
 }
 
 bool DownloadEngine::cancelTask(uint64_t task_id) {
@@ -721,7 +907,7 @@ bool DownloadEngine::resumeTask(uint64_t task_id) {
         if (!beginTaskOperation_(task_id, task, operation, true)) return false;
         if (!task->resetToWaiting()) return false;
         for (auto& f : task->files()) {
-            if (f->state() != NetState::Finished && !f->resetForRetry()) return false;
+            if (f && f->state() != NetState::Finished && !f->resetForRetry()) return false;
         }
     }
     // Waiting 不是可回收终态；归还复位预占后，startTask 原子取得自己的启动预占。
@@ -774,27 +960,6 @@ bool DownloadEngine::isTaskExecutionSettled(uint64_t task_id) {
     return it == tasks_.end() || taskExecutionSettledLocked_(it->second);
 }
 
-void DownloadEngine::trackThreadsForProgress_(const std::vector<NetThreadPtr>& threads) {
-    if (threads.empty()) return;
-    std::unordered_map<uint64_t, std::pair<LoaderDownloadPtr, std::vector<NetThreadPtr>>> owned;
-    {
-        std::lock_guard<std::mutex> lk(task_mu_);
-        for (const auto& thread : threads) {
-            if (!thread || !thread->task()) continue;
-            const auto* file = thread->task();
-            auto task = tasks_.find(file->taskId());
-            if (task == tasks_.end() || !file->ownedBy(task->second.get())) continue;
-            auto& group = owned[task->first];
-            group.first = task->second;
-            group.second.push_back(thread);
-        }
-    }
-    // 真实 file taskId 修复后可直接查 owner，构造时的指针身份再校验一次。原实现每个
-    // asset 入队都会重建“所有任务的全部文件”集合，数千文件会变成二次扫描/分配成本。
-    // 此处只处理实际入队段，锁外进入 Loader 的进度锁，不扩大 Engine 的临界区。
-    for (auto& entry : owned) entry.second.first->trackThreadsForProgress(entry.second.second);
-}
-
 void DownloadEngine::settleThreadsAborted(std::vector<NetThreadPtr> threads, bool scheduling_failure) noexcept {
     for (auto& t : threads) {
         if (!t) continue;
@@ -823,10 +988,6 @@ void DownloadEngine::settleThreadsAborted(std::vector<NetThreadPtr> threads, boo
 void DownloadEngine::enqueueThreadsForTask(uint64_t task_id,
                                            std::vector<NetThreadPtr> threads) noexcept {
     if (threads.empty()) return;
-    // 进度登记只是观察，不是执行所有权。弱引用/身份容器分配失败时仍允许传输调度；
-    // 已登记子集保持有效，不得因为观察失败把真实执行引用直接丢掉。
-    try { trackThreadsForProgress_(threads); }
-    catch (...) { AMCL_LOG_W(LOG_TAG, "progress registration skipped after allocation failure"); }
     bool rejected = false;
     bool scheduling_failure = false;
     try {
@@ -882,8 +1043,6 @@ void DownloadEngine::enqueueThreads(std::vector<NetThreadPtr> threads) noexcept 
 
 void DownloadEngine::enqueueMulti(std::vector<NetThreadPtr> threads) noexcept {
     if (threads.empty()) return;
-    try { trackThreadsForProgress_(threads); }
-    catch (...) { AMCL_LOG_W(LOG_TAG, "multi progress registration skipped after allocation failure"); }
     bool rejected = false;
     bool scheduling_failure = false;
     try {
@@ -1019,7 +1178,7 @@ void DownloadEngine::flushAllMeta() {
         bool attempted = false;
         bool all_success = true;
         std::string first_failed_meta;
-        for (auto& f : task->files()) {
+        for (const auto& f : task->activeFiles()) {
             NetState fs = f->state();
             if (fs != NetState::Downloading && fs != NetState::Connecting &&
                 fs != NetState::Reading) continue;
@@ -1041,20 +1200,7 @@ void DownloadEngine::flushAllMeta() {
 
             attempted = true;
             std::string meta_path = f->localPath() + ".download-meta";
-            DownloadMeta m;
-            m.url_primary = f->sources().empty() ? "" : f->sources().front()->url;
-            for (const auto& s : f->sources()) m.url_sources.push_back(s->url);
-            m.file_size = snap.file_size;
-            m.created_at = currentIso8601Utc();
-            m.segments.reserve(snap.segments.size());
-            for (const auto& seg : snap.segments) {
-                SegmentMeta s;
-                s.start = seg.start;
-                s.end   = seg.end;
-                s.done  = seg.done;
-                m.segments.push_back(s);
-            }
-            m.check = f->checker();
+            const auto m = f->resumeMeta(snap);
 
             errno = 0;
             // NetFile 将 data fsync、可信 parent 上的 metaAt 写入与 commit/discard 串行；
@@ -1093,16 +1239,50 @@ void DownloadEngine::tickAllProgress() {
         snapshot.reserve(tasks_.size());
         for (const auto& kv : tasks_) snapshot.push_back(kv.second);
     }
-    for (auto task : snapshot) {
-        {
+    for (const auto& task : snapshot) {
+        const auto id = task->taskId();
+        if (task->cancel_pending_.load(std::memory_order_acquire)) {
+            try { cancelTask(id); }
+            catch (...) { task->failSchedulingWithoutAllocation(); }
+            task->cancel_pending_.store(false, std::memory_order_release);
+        }
+        if (task->state() == LoadState::Loading) {
             TaskOperationGuard operation;
-            if (!beginTaskOperation_(task->taskId(), task, operation, false)) continue;
-            if (task->state() == LoadState::Loading) task->tickProgress();
+            auto current = task;
+            if (!beginTaskOperation_(id, current, operation, false)) continue;
+            try { if (current->state() == LoadState::Loading) current->tickProgress(); }
+            catch (...) { AMCL_LOG_W(LOG_TAG, "skipped progress snapshot after allocation failure"); }
         }
         const auto state = task->state();
-        if (state == LoadState::Finished || state == LoadState::Failed || state == LoadState::Aborted) {
-            std::lock_guard<std::mutex> task_lock(task_mu_);
-            if (taskExecutionSettledLocked_(task)) update_read_leases_.erase(task->taskId());
+        if (state != LoadState::Finished && state != LoadState::Failed && state != LoadState::Aborted) continue;
+        bool notify = false;
+        uint64_t epoch = 0;
+        {
+            std::lock_guard<std::mutex> lk(task_mu_);
+            auto it = tasks_.find(id);
+            if (it == tasks_.end() || it->second != task || task->cancel_pending_.load()) continue;
+            epoch = task->selectionEpoch();
+            if (task->settled_epoch_.load() != epoch) {
+                if (!taskExecutionSettledLocked_(task)) continue;
+                task->settled_epoch_.store(epoch, std::memory_order_release);
+                update_read_leases_.erase(id);
+                notify = true;
+            }
+            // 锁内只交回已停止任务的写入权。snapshot 维持对象生命周期，析构在锁外的维护线程。
+            if (task->purge_pending_.load() && reclaimTaskLocked_(id)) notify = true;
+        }
+        if (notify) {
+            // 这是唤醒提示，接收端会按原闭包、ID 和执行代次复核。任何回调均不得在引擎锁下触发。
+            try {
+                LoaderDownload::ProgressChangedCb cb;
+                { std::lock_guard<std::mutex> lk(task->mu_); cb = task->on_execution_settled_; }
+                if (cb) {
+                    TaskProgress signal;
+                    signal.execution_epoch = epoch;
+                    signal.execution_settled = true;
+                    cb(signal);
+                }
+            } catch (...) { AMCL_LOG_W(LOG_TAG, "settlement hint unavailable; query remains authoritative"); }
         }
     }
 }
@@ -1122,7 +1302,7 @@ void DownloadEngine::growAllThreads() {
         TaskOperationGuard operation;
         if (!beginTaskOperation_(task->taskId(), task, operation, false)) continue;
         if (task->state() != LoadState::Loading) continue;
-        for (const auto& f : task->files()) {
+        for (const auto& f : task->activeFiles()) {
             f->maybeGrowThreads();
         }
     }
@@ -1133,7 +1313,8 @@ bool DownloadEngine::hasTickerWork_() {
     // tickAllProgress还负责等待真实执行收敛后释放安装读租约；仅看Loading会漏掉收尾。
     if (!update_read_leases_.empty()) return true;
     for (const auto& task : tasks_) {
-        if (task.second->state() == LoadState::Loading) return true;
+        if (task.second->state() == LoadState::Loading || task.second->cancel_pending_.load() ||
+            task.second->purge_pending_.load()) return true;
     }
     return false;
 }
@@ -1157,7 +1338,8 @@ void DownloadEngine::tickerLoop() {
             });
             if (!running_.load(std::memory_order_acquire)) break;
             ticker_cv_.wait_for(lk, std::chrono::milliseconds(cfg_.progress_tick_interval_ms),
-                [this] { return !running_.load(std::memory_order_acquire); });
+                [this] { return !running_.load(std::memory_order_acquire) || control_pending_.load(); });
+            control_pending_.store(false, std::memory_order_release);
         }
         if (!running_.load(std::memory_order_acquire)) break;
 
@@ -1688,35 +1870,10 @@ const char* curlcodeToKind(CURLcode rc, long http_code) {
         case CURLE_WRITE_ERROR:          return "PerformFail";
         case CURLE_RECV_ERROR:           return "PerformFail";
         case CURLE_SEND_ERROR:           return "PerformFail";
-        // 2026-08-04：curl_easy_perform 返回 BAD_FUNCTION_ARGUMENT 时，选项其实都是对的。
-        // libcurl 的 easy_transfer() 把内部 multi 的任何非 OOM 错误统一映射成这个码，
-        // 实际含义几乎总是 CURLM_UNRECOVERABLE_POLL —— 随包 libcurl 未启用 poll，
-        // Curl_poll 走 select 分支，fd >= FD_SETSIZE(1024) 就直接 EINVAL。
-        // 单独分一个 kind，避免再被当成"未知网络错误"排查。
-        case CURLE_BAD_FUNCTION_ARGUMENT: return "FdLimitExceeded";
+        // 新下载栈实际使用 poll，参数错误按原始传输错误报告。
+        case CURLE_BAD_FUNCTION_ARGUMENT: return "PerformFail";
         default:                         return "Unknown";
     }
-}
-
-/** 探测"下一个可用 fd 号" = 进程 fd 水位；失败返回 -1。 */
-int probeNextFreeFdForDiag() {
-    int fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ::close(fd);
-    return fd;
-}
-
-/**
- * 把 CURLcode 翻成人类可读消息。对 CURLE_BAD_FUNCTION_ARGUMENT 附上 fd 水位，
- * 因为 libcurl 自带的 "A libcurl function was given a bad argument" 完全指错了方向
- * （2026-08-04 就是被这句话误导了很久）。
- */
-std::string curlErrorMessage(CURLcode rc) {
-    if (rc != CURLE_BAD_FUNCTION_ARGUMENT) return std::string(curl_easy_strerror(rc));
-    return "libcurl select/poll failed (fd >= FD_SETSIZE): next_free_fd=" +
-           std::to_string(probeNextFreeFdForDiag()) +
-           " — process fd watermark crossed 1024 and the bundled libcurl has no poll();"
-           " every transfer and metadata fetch stays broken until restart";
 }
 
 /** metadata承接Engine shutdown及候选正文无进展窗口；没有另造JS/env取消通道。 */
@@ -1844,7 +2001,7 @@ int fetchOnceEx(const std::string& url, int64_t deadline, int64_t idle_limit_ms,
         curl_easy_setopt(easy.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(remaining));
         // 保持Ex可观察304/4xx的能力；普通入口在wrapper中继续拒绝304。
         curl_easy_setopt(easy.get(), CURLOPT_FAILONERROR, 0L);
-        curl_easy_setopt(easy.get(), CURLOPT_USERAGENT, "amcl/0.1 (OHOS; libcurl/8.10.1)");
+        curl_easy_setopt(easy.get(), CURLOPT_USERAGENT, kDownloadUserAgent);
         curl_easy_setopt(easy.get(), CURLOPT_ACCEPT_ENCODING, "");
         const long family = engine.ipResolveFor(host);
         curl_easy_setopt(easy.get(), CURLOPT_IPRESOLVE, family);
@@ -1941,7 +2098,7 @@ int fetchOnceEx(const std::string& url, int64_t deadline, int64_t idle_limit_ms,
             relayNoteFailure(static_cast<int>(http)); begin_direct_fallback(); continue;
         }
         out.err_kind = curlcodeToKind(rc, http);
-        out.err_msg = rc == CURLE_OK ? "HTTP " + std::to_string(http) : curlErrorMessage(rc);
+        out.err_msg = rc == CURLE_OK ? "HTTP " + std::to_string(http) : curl_easy_strerror(rc);
         if (rc != CURLE_OK && http > 0) out.err_msg += " (http=" + std::to_string(http) + ")";
         return -1;
     }

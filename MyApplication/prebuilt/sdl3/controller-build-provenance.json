@@ -1,75 +1,126 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "source": {
-    "repository": "https://github.com/icculus/SDL.git",
-    "commit": "e293db30d74cca888eafba4e27f0c894f128e67d",
-    "abiBase": "f87239e71e42da91ca317a12eefb82cfbf3393eb"
+    "repository": "https://github.com/libsdl-org/SDL.git",
+    "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
+    "abiBase": "f87239e71e42da91ca317a12eefb82cfbf3393eb",
+    "headersSha256": "67291995df4fb3676b1fe80cd838b6e76276d7571636a1aa6b104cca6e0cbf30"
   },
   "recipe": {
-    "patchsetSha256": "e1ea248bf0d8784981e35fe601708d0cc2b741f888113812327401bb3d308c72",
-    "revision": "SDL-3.5.0-release-3.4.0-983-ge293db30d-amclpse1ea248bf0d8784981e35fe601708d0cc2b741f888113812327401bb3d308c72",
-    "primarySeries": "patches/series",
-    "controllerSeries": "patches/series-controller",
-    "script": "scripts/build-sdl3-ohos.ps1 -Controller"
+    "frozenCommit": "6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+    "patchsetSha256": "d66147a4df53a6c209f114e555659becb9f45e50d856edd46a3e9560247a7a17",
+    "revision": "SDL-d4593c2c-amcl-controller-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+    "orderedInputs": [
+      {
+        "name": "0001-controller.patch",
+        "size": 40371,
+        "sha256": "8818af9a4943205d9639312247bb2181748e0a09257b3d4fecb28349857498c6"
+      }
+    ],
+    "sourceCopies": [
+      {
+        "file": "prebuilt/sdl3/upstream/shared/SDL_amclinputhostpolicy.h",
+        "destination": "src/core/openharmony/SDL_amclinputhostpolicy.h",
+        "sha256": "9c4b43a137e15b4caab92b113ad6e2529a131a6368a55aad74d34e45fb17cf81"
+      },
+      {
+        "file": "prebuilt/sdl3/upstream/shared/SDL_amclgamepad_c.h",
+        "destination": "src/joystick/SDL_amclgamepad_c.h",
+        "sha256": "d3c9bbb5ebf9a9a9a4256e198ce8ce311818310dc109c22b6104e4cef222f325"
+      },
+      {
+        "file": "prebuilt/sdl3/upstream/shared/SDL_amclgraphicsruntime.h",
+        "destination": "src/video/openharmony/SDL_amclgraphicsruntime.h",
+        "sha256": "b2acbcc81a19040d9f353a3469a079bda684fb8ed073cc3a9731bf04ba485a41"
+      },
+      {
+        "file": "entry/src/main/cpp/platform/desktop_host_api.h",
+        "destination": "src/video/openharmony/desktop_host_api.h",
+        "sha256": "b098eb39179d9f84815a3c738e59be1aa7933103515afb51250eb43c9b0079d3"
+      },
+      {
+        "file": "entry/src/main/cpp/platform/gamepad_change_query.h",
+        "destination": "src/video/openharmony/gamepad_change_query.h",
+        "sha256": "e9361e47762aba49513a0765b16c381ded4876f091a929c452101ed5a53120f7"
+      },
+      {
+        "file": "entry/src/main/cpp/platform/gamepad_reader.h",
+        "destination": "src/video/openharmony/gamepad_reader.h",
+        "sha256": "c4686cc4b0ce4ec99f903e924a433cb097dda8db1abbbc07625dea247672fb4e"
+      },
+      {
+        "file": "entry/src/main/cpp/platform/graphics_context_abi.h",
+        "destination": "src/video/openharmony/graphics_context_abi.h",
+        "sha256": "6a121ca487c0c363fc1da4693aeeb5ec8d96700b6a7488ddb9a33a96beadf467"
+      },
+      {
+        "file": "entry/src/main/cpp/platform/graphics_runtime_abi.h",
+        "destination": "src/video/openharmony/graphics_runtime_abi.h",
+        "sha256": "9e59a1ce62c6274a6f33d57e5ac07e9146c5071d24fdb4292fd0a2c3246beb60"
+      },
+      {
+        "file": "entry/src/main/cpp/input/amcl_input_event.h",
+        "destination": "src/video/openharmony/input/amcl_input_event.h",
+        "sha256": "403c776939867cc067390a489fcdc5c0ce4ffc7043b8c4ae7563cc0d0f40b693"
+      },
+      {
+        "file": "entry/src/main/cpp/input/delivery/control_delivery.h",
+        "destination": "src/video/openharmony/input/delivery/control_delivery.h",
+        "sha256": "3e1bb30af27bdfc8ab13afa1e69ba6078854ea71afed4fd85525bc227ce6e2a0"
+      },
+      {
+        "file": "entry/src/main/cpp/input/delivery/control_delivery_client.h",
+        "destination": "src/video/openharmony/input/delivery/control_delivery_client.h",
+        "sha256": "cd26c0c5e96541ce17c547d867bcef37297b1d5095a1a0a7d696d1bb24afc25b"
+      },
+      {
+        "file": "entry/src/main/cpp/input/delivery/look_execution.h",
+        "destination": "src/video/openharmony/input/delivery/look_execution.h",
+        "sha256": "d3c968d7e9d6f274d55d12de0a853cdb7dd866e9e806f132e9c06520f1c76edf"
+      },
+      {
+        "file": "entry/src/main/cpp/input/delivery/look_execution_client.h",
+        "destination": "src/video/openharmony/input/delivery/look_execution_client.h",
+        "sha256": "1c5106e48af9f66ecd247b2c16ae2cc08acab7f050b98ede393224f05e407b33"
+      },
+      {
+        "file": "entry/src/main/cpp/platform/sdl_aux_runtime_abi.h",
+        "destination": "src/video/openharmony/sdl_aux_runtime_abi.h",
+        "sha256": "dad92e1f46af0a53c1ec737ab4c5ffa34ac7c8fec723032bc4da73304a7668f2"
+      }
+    ],
+    "windowPeerSha256": "afd25814862415830e56a401557a70662e52f2c02beed2696c48648ff4d98a3b"
   },
   "configuration": {
     "target": "aarch64-linux-ohos",
-    "buildType": "Release",
-    "gpu": false,
-    "soname": "libamcl_sdl_controller.so"
-  },
-  "compiler": {
-    "CMAKE_C_COMPILER": {
-      "size": 106704824,
-      "sha256": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba"
-    },
-    "CMAKE_CXX_COMPILER": {
-      "size": 106704824,
-      "sha256": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba"
-    },
-    "CMAKE_LINKER": {
-      "size": 65278904,
-      "sha256": "27628fed00f2bca9d1528391bdb6c08a933e254a62d4493a5072c12fe352f11a"
-    },
-    "CMAKE_AR": {
-      "size": 16797112,
-      "sha256": "e30f494ff4bb165e65f85241f6a1abe0ce9ad73e5ea3bd4956c1958d5add84db"
-    },
-    "CMAKE_RANLIB": {
-      "size": 16797112,
-      "sha256": "e30f494ff4bb165e65f85241f6a1abe0ce9ad73e5ea3bd4956c1958d5add84db"
-    }
+    "options": [
+      "-DCMAKE_BUILD_TYPE:STRING=Release",
+      "-DOHOS_ARCH=arm64-v8a",
+      "-DSDL_TEST_LIBRARY=OFF",
+      "-DSDL_TESTS=OFF",
+      "-DSDL_EXAMPLES=OFF",
+      "-DSDL_STATIC=OFF",
+      "-DSDL_SHARED=ON",
+      "-DCMAKE_PLATFORM_NO_VERSIONED_SONAME:BOOL=ON",
+      "-DSDL_REVISION:STRING=SDL-d4593c2c-amcl-controller-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+      "-DSDL_GPU:BOOL=OFF"
+    ]
   },
   "artifacts": {
     "raw": {
-      "size": 2027664,
-      "sha256": "3bf40a49213862ba321f9756b21d2413550508297d112135f5b29a21b0f939d3"
+      "size": 1992856,
+      "sha256": "0697eeab4722fafe0a3ecf8a256eef255abb4c4051adf0f7127755957664fe6d"
     },
     "sdkStripAll": {
-      "size": 1649120,
-      "sha256": "144ddd655fb3afa3d8df45f3f601dde827fc6bf8cb4bbd1212ce0f7d1ef0ba35",
-      "stripToolSha256": "7092b2a07041635687d30d54f1e60b9cc440bc914d50cf0e2f3a21c348c97967"
+      "size": 1619600,
+      "sha256": "cf6b040dde1e4bcfeb3a08766f554f1eb02224478c138b507f6875f1e0725fff"
     }
   },
-  "independentBuilds": [
-    {
-      "receipt": ".workspace/tasks/pad-native/build/pad-native/sdl3-a6ff2cac/run-20261126-230514-feeafef8/candidate-receipt.json",
-      "sha256": "9157f2f86f1f0f38ef55407fe52d695a9d6a96e9da84274c82325bb8f97a7b92",
-      "state": "VerifiedCandidate"
-    },
-    {
-      "receipt": ".workspace/tasks/pad-native/leases/native-sdl-aux/52ad65d34a3841a4b4cf7df0c4d70986/execution.json",
-      "sha256": "550f8b762f4728b7129c6552e2e04f4a13a3d65269ce338fcd33ac84e284cb3a",
-      "state": "独立锁定编译通过，原件和 SDK strip 均逐字节相同"
-    }
-  ],
-  "recordedAt": "2026-11-26T23:06:23.569217+08:00",
-  "verification": {
-    "sourceGates": true,
-    "standardAbi": true,
-    "layout": true,
-    "primaryPublicExports": true,
-    "independentRawByteEquality": true,
-    "independentStrippedByteEquality": true
+  "toolSha256": {
+    "cmake.exe": "60513fa0fa68f7a339c0eecf59d903f4207634d624830bf243149dfd3148406e",
+    "ninja.exe": "10c6cb1c87c9c523e9f620c18a2437247eae72531e86a58d2b3676f5c5786500",
+    "ohos.toolchain.cmake": "0584729091676af239535182d9133761217cfff0f8599acf2ea2c9e394025731",
+    "clang.exe": "3688d7912c1559c7fa7842e1a7ecb90aca32898eaed1f51ca449b9d49577d2ba",
+    "llvm-strip.exe": "7092b2a07041635687d30d54f1e60b9cc440bc914d50cf0e2f3a21c348c97967"
   }
 }

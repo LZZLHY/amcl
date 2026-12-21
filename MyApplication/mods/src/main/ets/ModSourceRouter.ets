@@ -288,7 +288,9 @@ export class ModSourceRouter implements IRemoteModRepository {
 
   /** Modrinth 按 slug 直取 → 包装成 SearchResult（totalHits=命中数，仅首页用）。 */
   private async directHits_(r: IRemoteModRepository, slugs: string[], opt: SearchOptions): Promise<SearchResult> {
-    let hits = await r.getProjectsByIds!(slugs);
+    // 批量直取没有服务端分类条件，必须补上和当前搜索一致的主类型约束。
+    const projects = await r.getProjectsByIds!(slugs);
+    const hits = projects.filter((project: RemoteProject): boolean => opt.kind === undefined || project.kind === opt.kind);
     return { hits: hits, totalHits: hits.length, offset: 0, pageSize: opt.pageSize };
   }
 

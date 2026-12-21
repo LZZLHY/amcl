@@ -1,20 +1,8 @@
 /**
  * SkinPreview.ets — 皮肤渲染组件（账户管理 / 皮肤详情用）
  *
- * 三种粒度：
- *   - 头像（48-64vp）：Crafatar `/avatars/{uuid}` —— 8x8 head crop（已在 AccountListSheet 用）
- *   - 全身（96-180vp）：Crafatar `/renders/body/{uuid}?scale=N&overlay=true`
- *     渲染 32x64 的 isometric body PNG，scale=4 → 128x256
- *   - 全身大图（详情 sheet，140-220vp）：scale=8 → 256x512，更清晰
- *
- * 失败 fallback：底部一个圆角矩形 + 用户名首字母（与 AccountListSheet 头像逻辑一致）
- *   失败原因可能是：
- *     - 网络问题 / Crafatar API 偶发 5xx / UUID 无 profile（小概率）
- *       → onError 翻 _failed=true，下次渲染走 fallback
- *
- * 不缓存失败状态：本组件实例的生命周期很短（sheet 关闭就销毁），加缓存反而复杂。
- * 头像位（44×44 圆形）已迁到独立的 MinecraftHeadAvatar 组件，那条路径走 PixelMap
- * 解码（避开 OpenHarmony Image(httpsUrl) 静默不发请求 quirk）。
+ * 兼容组件按 UUID 请求全身预览，缺少有效 UUID、明确禁用请求或加载失败时显示首字母。
+ * 当前账户头像由 MinecraftHeadAvatar 单独处理，官方皮肤的三维预览使用 SkinCanvas3D。
  *
  * 创建日期：2026-05-23（账户管理重设计）
  */
@@ -95,7 +83,7 @@ export struct SkinPreview {
             this._failed = true;
           })
       } else {
-        // 预览失败时显示：用户名首字母大块字
+        // 未请求或加载失败时使用用户名首字母占位。
         Text(this.fallbackLetter())
           .fontSize(Math.floor(this.containerWidth * 0.55))
           .fontWeight(FontWeight.Bold)

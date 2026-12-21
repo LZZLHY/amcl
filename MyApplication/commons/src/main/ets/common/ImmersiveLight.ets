@@ -1,6 +1,9 @@
 /** 应用已接入区域的光感偏好；不修改系统光感强弱，也不包含尚未实现的模块。 */
 import { DockLightMode, normalizeDockLightMode, resolveDockLightMode } from './DockLight';
 
+/** 设置分段和具名操作共用秒数白名单，传入窗口接口时不做毫秒换算。 */
+export const DOCK_HIDE_DELAYS: number[] = [5, 10, 15, 30, 60];
+
 /** 整组配置以一个版本化记录保存；新标题按钮默认关闭，保留原有底部栏范围。 */
 export class ImmersiveLightPreferences {
   version: number = 1;
@@ -8,6 +11,10 @@ export class ImmersiveLightPreferences {
   navigationMode: DockLightMode = DockLightMode.AUTO;
   bottomBar: boolean = true;
   titleButtons: boolean = false;
+  // 横屏滚动默认收起，空闲隐藏仍需主动开启。两项都独立于光感材质。
+  collapseOnScroll: boolean = true;
+  autoHide: boolean = false;
+  autoHideSeconds: number = 10;
 }
 
 /** 模块库存固定为当前已接入的两类，不依赖 SDK 枚举数字或动态扫描组件。 */
@@ -24,7 +31,29 @@ export function copyImmersiveLightPreferences(value: ImmersiveLightPreferences):
   result.navigationMode = value.navigationMode;
   result.bottomBar = value.bottomBar;
   result.titleButtons = value.titleButtons;
+  // 旧版未写这个字段时沿用新装缺省，已保存的关闭选择必须原样保留。
+  result.collapseOnScroll = value.collapseOnScroll ?? result.collapseOnScroll;
+  result.autoHide = value.autoHide ?? false;
+  result.autoHideSeconds = value.autoHideSeconds ?? 10;
   return result;
+}
+
+/** 页面和具名操作共同校验，再交回原来的整组保存事务。关闭定时隐藏仍记住时间。 */
+export function changeDockBehavior(value: ImmersiveLightPreferences, part: string, option: string,
+  supported: boolean): ImmersiveLightPreferences | undefined {
+  if (!supported) return undefined;
+  const next = copyImmersiveLightPreferences(value);
+  if (part === 'autoHideSeconds') {
+    const seconds = DOCK_HIDE_DELAYS.find((delay: number): boolean => String(delay) === option);
+    if (!next.autoHide || seconds === undefined) return undefined;
+    next.autoHideSeconds = seconds;
+  } else {
+    if (option !== 'on' && option !== 'off') return undefined;
+    if (part === 'autoHide') next.autoHide = option === 'on';
+    else if (part === 'collapseOnScroll') next.collapseOnScroll = option === 'on';
+    else return undefined;
+  }
+  return next;
 }
 
 /** 新记录缺失时才迁移旧五档；旧关闭转为总关闭，不默认开启新标题按钮模块。 */
@@ -41,6 +70,9 @@ export function validImmersiveLightPreferences(value: ImmersiveLightPreferences)
   return value !== null && typeof value === 'object' && value.version === 1 &&
     typeof value.enabled === 'boolean' && typeof value.bottomBar === 'boolean' &&
     typeof value.titleButtons === 'boolean' && typeof value.navigationMode === 'string' &&
+    (value.collapseOnScroll === undefined || typeof value.collapseOnScroll === 'boolean') &&
+    (value.autoHide === undefined || typeof value.autoHide === 'boolean') &&
+    (value.autoHideSeconds === undefined || DOCK_HIDE_DELAYS.includes(value.autoHideSeconds)) &&
     value.navigationMode !== DockLightMode.OFF && normalizeDockLightMode(value.navigationMode) === value.navigationMode;
 }
 
@@ -52,6 +84,7 @@ export function decodeImmersiveLightPreferences(serialized: string): ImmersiveLi
   } catch (_) { /* 无法解码的记录使用下方安全缺省，不影响页面进入。 */ }
   const fallback: ImmersiveLightPreferences = new ImmersiveLightPreferences();
   fallback.enabled = false;
+  fallback.collapseOnScroll = false;
   return fallback;
 }
 

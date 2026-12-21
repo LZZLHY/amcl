@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "amcl_vulkan_recovery",
+  "version": "1.0.0",
+  "name": "AMCL Vulkan surface recovery",
+  "environment": "client",
+  "mixins": [
+    "amcl-vulkan-recovery.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19",
+    "java": ">=25"
+  }
+}

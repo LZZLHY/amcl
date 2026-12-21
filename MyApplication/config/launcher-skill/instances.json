@@ -138,7 +138,7 @@
     "examples": {
       "ready": {
         "selected": "Fabric 1.21.1",
-        "accountType": "离线账户",
+        "accountType": "微软账户",
         "jdk": "21",
         "memoryMiB": 2048,
         "instanceCount": 1,
@@ -3858,8 +3858,12 @@
   },
   {
     "name": "getDownloadTaskDetail",
+    "verification": {
+      "owner": "entry/src/main/ets/launcherskill/TaskPanelSkill.ets",
+      "test": "qa/device/test-launcher-skill-surfaces.mjs"
+    },
     "domain": "taskPanel",
-    "description": "返回原任务详情，需要时展示分文件进度。",
+    "description": "读取任务详情和实际并行阶段。整合包准备中不返回整包百分比，末段提供剩余文件基本名及阶段计数，按需打开对应任务。",
     "args": [
       {
         "name": "ref",
@@ -3887,6 +3891,27 @@
       },
       "activityId": {
         "type": "integer"
+      },
+      "progress": {
+        "type": "number"
+      },
+      "progressPending": {
+        "type": "boolean"
+      },
+      "plannedBytes": {
+        "type": "number"
+      },
+      "processedBytes": {
+        "type": "number"
+      },
+      "verifiedBytes": {
+        "type": "number"
+      },
+      "verifiedFiles": {
+        "type": "number"
+      },
+      "missingCount": {
+        "type": "number"
       },
       "stages": {
         "type": "array",
@@ -4995,8 +5020,12 @@
   },
   {
     "name": "listModpackRecovery",
-    "domain": "browse",
-    "description": "读取继续安装或补齐记录。",
+    "verification": {
+      "owner": "entry/src/main/ets/launcherskill/TaskPanelSkill.ets",
+      "test": "qa/device/test-launcher-skill-surfaces.mjs"
+    },
+    "domain": "taskPanel",
+    "description": "在下载管理读取未完成的整合包及待补齐任务。",
     "args": [],
     "results": [
       "ready",
@@ -5046,8 +5075,12 @@
   },
   {
     "name": "continueModpackRecovery",
-    "domain": "browse",
-    "description": "从选定的原持久记录恢复。仅本次 adapter 实际入队才返回 accepted；旧卡需要用户检查。可用 getResourceInstall 按 operationRef 查询原结果。",
+    "verification": {
+      "owner": "entry/src/main/ets/launcherskill/TaskPanelSkill.ets",
+      "test": "qa/device/test-launcher-skill-surfaces.mjs"
+    },
+    "domain": "taskPanel",
+    "description": "在下载管理恢复原安装，只有任务获得调度才返回 accepted。已在运行的任务须核对原卡片。可用 getResourceInstall 按 operationRef 查询原结果。",
     "args": [
       {
         "name": "id",
@@ -5120,8 +5153,12 @@
   },
   {
     "name": "dismissModpackRecovery",
-    "domain": "browse",
-    "description": "前台确认放弃指定的原持久安装/补齐记录。",
+    "verification": {
+      "owner": "entry/src/main/ets/launcherskill/TaskPanelSkill.ets",
+      "test": "qa/device/test-launcher-skill-surfaces.mjs"
+    },
+    "domain": "taskPanel",
+    "description": "在下载管理单独确认放弃未完成安装或停止补齐，保留原归档和已交付实例。",
     "args": [
       {
         "name": "id",
@@ -7083,5 +7120,36 @@
         "operationRef": "7cc6a8e9-e662-477a-b58a-000000000003"
       }
     ]
+  },
+  {
+    "name": "configureHomeScene",
+    "domain": "library",
+    "description": "从首页或设置的背景画廊查询和更改首页背景、光照。默认花岸垂钓，自动时深色用月夜、浅色用晴日。无背景仅用主题底色，保留已选时段。返回背景、有效时段和是否跟随明暗。",
+    "args": [
+      {
+        "name": "choice",
+        "description": "read 查询，meadow 花岸垂钓，boat 湖上小舟，none 无背景，auto 跟随明暗，day 晴日，sunset 夕照，mist 朝雾，night 月夜",
+        "type": "string",
+        "required": true,
+        "enum": ["read", "meadow", "boat", "none", "auto", "day", "sunset", "mist", "night"],
+        "example": "boat"
+      }
+    ],
+    "results": ["ready", "failed", "needsUser", "initializing", "unavailable", "busy"],
+    "output": {
+      "theme": { "type": "string", "enum": ["meadow", "boat", "none"] },
+      "automatic": { "type": "boolean" },
+      "light": { "type": "string", "enum": ["day", "sunset", "mist", "night"] }
+    },
+    "requiredOutput": { "ready": ["theme", "light", "automatic"] },
+    "examples": {
+      "ready": { "theme": "boat", "light": "night", "automatic": false },
+      "failed": { "reason": "sceneNotSaved" },
+      "needsUser": { "reason": "LAUNCHER_NOT_INTERACTIVE" }
+    },
+    "verification": {
+      "owner": "entry/src/main/ets/launcherskill/LauncherLibrary.ets",
+      "test": "qa/device/test-launcher-library-skill.mjs"
+    }
   }
 ]

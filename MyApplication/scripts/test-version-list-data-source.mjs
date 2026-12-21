@@ -232,6 +232,207 @@ const assertStagger = (page, items) => {
   assert.ok(delays.slice(1).every((delay, i) => delay > delays[i]), '可见新行逐项错峰 ' + delays.join(','));
 };
 
+// 只替换 HTTP、磁盘和系统帧。清单解析、双源选择、服务缓存和页面行发布均走生产入口。
+const officialManifest = 'https://launchermeta.mojang.com/mc/game/version_manifest_v2.json';
+const mirrorBase = 'https://bmclapi2.bangbang93.com', mirrorManifest = mirrorBase + '/mc/game/version_manifest_v2.json';
+function manifestRow(id, type, day) {
+  return { id, type, url: 'https://example.invalid/' + id, releaseTime: day + 'T00:00:00Z' };
+}
+const historicRows = Array.from({ length: 200 }, (_, i) => manifestRow('1.18.' + i, 'release', '2025-01-01'));
+const oldRelease = manifestRow('26.2', 'release', '2026-05-01');
+const oldSnapshot = manifestRow('26.3-snapshot-1', 'snapshot', '2026-06-01');
+const newRelease = manifestRow('26.3', 'release', '2026-07-01');
+const newSnapshot = manifestRow('26.4-snapshot-1', 'snapshot', '2026-08-01');
+const oldCatalog = [oldSnapshot, oldRelease, ...historicRows];
+const currentCatalog = [newSnapshot, newRelease, ...oldCatalog];
+function catalogBody(rows, latest = { release: rows.find(row => row.type === 'release').id, snapshot: rows[0].id }) {
+  return JSON.stringify({ latest, versions: rows });
+}
+function catalogDisk() {
+  // 同一来源的 200 与 304 分别更新正文或仅更新检查时间，重建服务时保留磁盘。
+  let clock = Date.now();
+  const disk = new Map();
+  return { isReady: () => true, get: key => disk.get(key)?.body ?? null, getBody: key => disk.get(key)?.body ?? null,
+    getMeta: key => disk.get(key)?.meta ?? null,
+    put(key, body, headers = {}) { disk.set(key, { body, meta: { url: key, etag: headers.etag, fetchedAt: ++clock } }); },
+    touch(key) { disk.get(key).meta.fetchedAt = ++clock; } };
+}
+function catalogSession(cache, preference = 'auto', store = catalogDisk()) {
+  if (cache) store.put('mc-version-manifest:' + officialManifest, catalogBody(cache));
+  const pending = new Map();
+  const network = { DownloadManager: { instance: () => ({ fetchTextEx(url) {
+    assert.ok(!pending.has(url), '同一来源不重复开请求 ' + url);
+    return new Promise(resolve => pending.set(url, resolve));
+  } }) } };
+  const relay = { getRelayClient: () => ({ isEnabled: () => false }) };
+  const env = environment({ commons: { BMCLAPI_BASE: mirrorBase }, imports: {
+    './DownloadManager': network, '../download/DownloadManager': network, './RelayClient': relay,
+    '../download/RelayClient': relay, './MetadataCacheStore': { getMetadataCacheStore: () => store }
+  } });
+  env.load('feature_core/src/main/ets/download/SourceProber.ets').setMcSourcePreference(preference);
+  const { McVersionService } = env.load('feature_core/src/main/ets/version/McVersionService.ets');
+  const ui = motionPage(), { page } = ui;
+  page.mcVersionService = new McVersionService();
+  page.filterSnapshot = true;
+  page.versionMounted_ = false; page.versionVisible_ = false;
+  ui.range(0, 6);
+  page.aboutToAppear();
+  return { ui, page, startMirror: env.runTimers, async reply(url, rows, latest) {
+    const resolve = pending.get(url);
+    assert.ok(resolve, '实际 HTTP 候选已启动 ' + url);
+    pending.delete(url);
+    resolve(rows ? { statusCode: 200, body: catalogBody(rows, latest), headers: {} }
+      : { statusCode: 503, body: '', headers: {} });
+    await new Promise(done => setImmediate(done));
+  } };
+}
+
+/** 从筛选栏执行用户实际可用的刷新按钮，等待来源回执的时序由用例掌管。 */
+function tapCatalogRefresh(page) {
+  const controls = actionUiReceiver();
+  controls.globals.Blank = controls.globals.Column;
+  const Filters = loadActionComponent(downloadPagePath, 'DownloadTab', {
+    methods: ['VersionFilters_'], render: true, globals: controls.globals });
+  Filters.prototype.VersionFilters_.call(page);
+  const button = controls.records.find(record => record.type === 'Text' && record.args[0] === '刷新');
+  assert.equal(button?.modifiers.enabled[0], true);
+  button.modifiers.onClick[0]();
+}
+
+test('下载页后台校验不降级已经显示的正式版或快照，离线仍能读到它们', async () => {
+  const { page, ui, startMirror, reply } = catalogSession(currentCatalog);
+  const visibleIds = () => read(page.versionRows_).slice(0, 2).map(row => row.id);
+  const heads = [newSnapshot.id, newRelease.id];
+  assert.deepEqual(visibleIds(), heads, '在网络和第一帧完成前先展示官方缓存');
+  ui.flush(); assertStagger(page, [newSnapshot, newRelease]);
+  startMirror();
+  await reply(mirrorManifest, oldCatalog);
+  assert.deepEqual(visibleIds(), heads, '旧镜像先返回时不应撤掉屏幕上的版本');
+  await reply(officialManifest, currentCatalog);
+  assert.deepEqual(visibleIds(), heads);
+  assert.equal(page.mcVersionsLoading, false);
+  tapCatalogRefresh(page);
+  await reply(officialManifest, null);
+  await reply(mirrorManifest, null);
+  assert.deepEqual(visibleIds(), heads);
+  assert.ok(page.mcVersionsError, '两源均失败应显示失败并保留已显示清单');
+});
+
+test('下载页同次打开可收到迟到的官方新增，手动刷新在相同时序下也能更新行', async () => {
+  const { page, startMirror, reply } = catalogSession(oldCatalog);
+  assert.equal(page.versionRows_.getData(0).id, oldSnapshot.id);
+  startMirror();
+  await reply(mirrorManifest, [newRelease, ...oldCatalog]);
+  const provisional = page.versionRows_.getData(0);
+  assert.equal(provisional.id, newRelease.id, '镜像新增的版本不必等到官方应答才能出现');
+  assert.equal(page.mcVersionsLoading, true);
+  let selected;
+  page.onSelectGameVersion = (id, category) => { selected = [id, category]; };
+  renderVersion(page, provisional).modifiers.onClick[0]();
+  assert.deepEqual(selected, [newRelease.id, 'release'], '等待官方校验时新行已能进入版本选择');
+  await reply(officialManifest, currentCatalog);
+  assert.equal(page.versionRows_.getData(0).id, newSnapshot.id, '迟到的官方结果自动发布到当前页');
+  tapCatalogRefresh(page);
+  startMirror();
+  await reply(mirrorManifest, oldCatalog);
+  const newest = manifestRow('26.4-snapshot-2', 'snapshot', '2026-08-08');
+  await reply(officialManifest, [newest, ...currentCatalog]);
+  assert.equal(page.versionRows_.getData(0).id, newest.id, '手动刷新也接收同轮较晚的官方更新');
+  assert.equal(page.mcVersionService.peekVersionList().latest.snapshot, newest.id);
+  assert.equal(page.mcVersionsLoading, false);
+});
+
+test('无缓存时先用镜像浏览，在当前页收到官方核实的完整目录和修订', async () => {
+  const { page, startMirror, reply } = catalogSession(null);
+  assert.equal(page.versionRows_.totalCount(), 0);
+  startMirror();
+  await reply(mirrorManifest, oldCatalog);
+  assert.equal(page.versionRows_.getData(0).id, oldSnapshot.id, '不因等候官方而阻塞镜像首显');
+  const revisedRelease = { ...oldRelease, releaseTime: '2026-05-02T00:00:00Z' };
+  const officialRows = [newSnapshot, revisedRelease, ...historicRows];
+  await reply(officialManifest, officialRows);
+  assert.deepEqual(read(page.versionRows_).map(row => row.id), officialRows.map(row => row.id),
+    '官方撤回的条目应消失，避免两份目录简单拼接');
+  assert.equal(page.versionRows_.getData(1).releaseTime, revisedRelease.releaseTime);
+  assert.equal(page.mcVersionsLoading, false);
+});
+
+test('镜像在一个通道领先仍须保住另一通道的新版，官方失败后保留缓存并提示', async () => {
+  const nextSnapshot = manifestRow('26.4-snapshot-2', 'snapshot', '2026-08-08');
+  const nextRelease = manifestRow('26.3.1', 'release', '2026-07-15');
+  for (const mixed of [[nextSnapshot, newSnapshot, ...oldCatalog], [nextRelease, newRelease, ...oldCatalog]]) {
+    const { page, startMirror, reply } = catalogSession(currentCatalog);
+    startMirror();
+    await reply(mirrorManifest, mixed);
+    await reply(officialManifest, null);
+    assert.deepEqual(read(page.versionRows_).map(row => row.id), currentCatalog.map(row => row.id),
+      '任何已知通道倒退都不能覆盖已显示的完整目录');
+    assert.ok(page.mcVersionsError, '可用镜像落后且官方不可达应保留缓存并报告失败');
+  }
+});
+
+test('显式镜像优先在镜像滞后时向官方回退，同时保留已知缓存', async () => {
+  const { page, reply } = catalogSession(currentCatalog, 'mirror');
+  await reply(mirrorManifest, oldCatalog);
+  assert.equal(page.versionRows_.getData(0).id, newSnapshot.id);
+  const newest = manifestRow('26.4-snapshot-2', 'snapshot', '2026-08-08');
+  await reply(officialManifest, [newest, ...currentCatalog]);
+  assert.equal(page.versionRows_.getData(0).id, newest.id);
+  assert.equal(page.mcVersionsError, '');
+});
+
+test('镜像两类最新 ID 都相同但丢掉已显示的近期版本，不能以残缺目录覆盖缓存', async () => {
+  const { page, startMirror, reply } = catalogSession(currentCatalog);
+  startMirror();
+  await reply(mirrorManifest, currentCatalog.filter(row => row.id !== oldSnapshot.id));
+  await reply(officialManifest, null);
+  assert.ok(page.versionRows_.has(oldSnapshot.id), '两个头部没变也要保护目录中的条目');
+  assert.ok(page.mcVersionsError);
+});
+
+test('清单的 latest 指向缺失条目时保持此前可读的版本', async () => {
+  const { page, startMirror, reply } = catalogSession(currentCatalog);
+  startMirror();
+  const missingHead = { release: newRelease.id, snapshot: newSnapshot.id };
+  await reply(mirrorManifest, currentCatalog.filter(row => row.id !== newSnapshot.id), missingHead);
+  await reply(officialManifest, null);
+  assert.ok(page.versionRows_.has(newSnapshot.id));
+  assert.ok(page.mcVersionsError);
+});
+
+test('官方撤回镜像曾收录的快照后，重建页面与服务都不会让相同旧镜像恢复该版本', async () => {
+  const disk = catalogDisk(), open = () => catalogSession(null, 'auto', disk);
+  const first = open(), retained = currentCatalog.filter(row => row.id !== newSnapshot.id);
+  first.startMirror();
+  await first.reply(mirrorManifest, currentCatalog);
+  assert.ok(first.page.versionRows_.has(newSnapshot.id));
+  await first.reply(officialManifest, retained);
+  assert.equal(first.page.versionRows_.has(newSnapshot.id), false);
+  first.page.aboutToDisappear();
+  const second = open();
+  assert.equal(second.page.versionRows_.has(newSnapshot.id), false, '新服务首显沿用已接受的官方撤回');
+  second.startMirror();
+  await second.reply(mirrorManifest, currentCatalog);
+  await second.reply(officialManifest, null);
+  assert.equal(second.page.versionRows_.has(newSnapshot.id), false, '镜像仍是原目录、官方暂时不可达时不能复活');
+  assert.ok(second.page.mcVersionsError);
+});
+
+test('镜像首显后另一下载任务已保存较新的官方正文，本次官方失败时仍展示该新版', async () => {
+  const disk = catalogDisk();
+  const { page, startMirror, reply } = catalogSession(null, 'auto', disk);
+  startMirror();
+  await reply(mirrorManifest, oldCatalog);
+  assert.equal(page.versionRows_.getData(0).id, oldSnapshot.id);
+  // 另一个实例通过同一缓存服务写入已经核实的官方结果，发生在预览与本次最终失败之间。
+  disk.put('mc-version-manifest:' + officialManifest, catalogBody(currentCatalog));
+  await reply(officialManifest, null);
+  assert.equal(page.versionRows_.getData(0).id, newSnapshot.id);
+  assert.equal(page.mcVersionService.peekVersionList().latest.release, newRelease.id);
+  assert.equal(page.mcVersionsLoading, false);
+  assert.doesNotMatch(page.versionSyncText_, /镜像.*同步|同步.*镜像/);
+});
+
 test('初次提交没有布局，收到迟到的原生范围后整个可见区都依次出现', () => {
   const ui = motionPage(), { page } = ui;
   const releases = Array.from({ length: 1200 }, (_, i) => version('1.21.' + i));

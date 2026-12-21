@@ -74,6 +74,9 @@ export interface ModpackRecoveryItem {
   versionName: string;
   missingCount: number;
   confirmed: boolean;
+  /** 已交付的部分实例在下载管理中提供补齐，未提交或持有 pending 的实例提供恢复。 */
+  repair?: boolean;
+  requestedName?: string;
 }
 
 /** 由实例提交收据决定确认文案，不能用清单是否确认推断实例已交付。 */
@@ -522,8 +525,10 @@ export function listModpackRecoveryPreview(filesDir: string, shouldStop: () => b
 function collectModpackRecovery(filesDir: string, readSession: (filesDir: string, id: string) => ModpackInstallSession,
   shouldStop?: () => boolean): ModpackRecoveryItem[] {
   let result: ModpackRecoveryItem[] = [];
-  let entries: string[] = [];
-  try { entries = fs.listFileSync(filesDir + '/modpack-work'); } catch (e) { return result; }
+  const root = filesDir + '/modpack-work';
+  // 从未安装过整合包时目录可以不存在。已经存在却无法枚举时，由下载管理提供重新读取入口。
+  if (!fs.accessSync(root)) return result;
+  const entries = fs.listFileSync(root);
   for (let id of entries) {
     if (shouldStop?.()) return [];
     // 先读放弃状态，避免未装完的源记录通过回退分支重新进入恢复列表。
@@ -535,12 +540,15 @@ function collectModpackRecovery(filesDir: string, readSession: (filesDir: string
       if (session.complete && session.missing.length === 0
         && (session.versionName.length === 0 || !hasPendingModpackInstall(session.mcDir + '/versions/' + session.versionName))) continue;
       result.push({ id: id, title: session.plan.name, mcDir: session.mcDir,
-        versionName: session.versionName, missingCount: session.missing.length, confirmed: session.confirmed });
+        versionName: session.versionName, missingCount: session.missing.length, confirmed: session.confirmed,
+        requestedName: session.requestedVersionName, repair: session.complete && session.versionName.length > 0 &&
+          !hasPendingModpackInstall(session.mcDir + '/versions/' + session.versionName) });
     } catch (e) {
       // 下载/解压阶段还没有 session，只要来源记录完整，就可恢复归档准备过程。
       try {
         let source = loadModpackSource(filesDir, id);
-        result.push({ id: id, title: source.title, mcDir: source.mcDir, versionName: '', missingCount: 0, confirmed: false });
+        result.push({ id: id, title: source.title, mcDir: source.mcDir, versionName: '', missingCount: 0, confirmed: false,
+          requestedName: source.requestedVersionName, repair: false });
       } catch (sourceError) { /* 不自动删除无法识别的历史证据。 */ }
     }
   }

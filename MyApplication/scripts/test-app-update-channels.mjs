@@ -46,6 +46,48 @@ await preferences.selectAppUpdateChannel('preview');preferences.rememberAppUpdat
 assert.equal(preferences.appUpdateLatestSeen('sideload','stable'),11);assert.equal(preferences.appUpdateLatestSeen('sideload','preview'),20);
 console.log('PASS App channels: legacy stable, explicit preview, stable convergence, product/cache/deferred identity isolation');
 
+// 使用真实选择与丢弃入口。冷恢复只回收可证明归属的孤儿，原选择器文件始终只读。
+{
+  const f = await fixture();
+  const root = '/sandbox/sideload-update/imports';
+  const picked = '/sandbox/picked-original.hap';
+  fs.writeFileSync(f.mapped(picked),'unsigned candidate fixture');
+  const ready = await f.coordinator.preparePickedPackage(picked,'stable');
+  const live = root+'/'+ready.token;
+  const proof = JSON.parse(f.kitfs.readTextSync(live+'/import-owner.json'));
+  assert.equal(proof.pid,101); assert.equal(proof.token,ready.token); assert.equal(proof.sha256,target.sha256);
+  const dirs = new Map();
+  for (const [index, kind] of ['partial','complete','alive','unknown','extra','unowned','foreign','linked'].entries()) {
+    const token = String(index+1).repeat(32), dir = root+'/'+token;
+    dirs.set(kind,dir); f.kitfs.mkdirSync(dir);
+    const marker = { ...proof, token, pid:kind==='alive'?102:kind==='unknown'?103:95 };
+    if (kind==='partial') marker.sha256='';
+    if (kind==='foreign') marker.token='f'.repeat(32);
+    if (kind!=='unowned') fs.writeFileSync(f.mapped(dir+'/import-owner.json'),JSON.stringify(marker));
+    fs.writeFileSync(f.mapped(dir+'/candidate.hap'),'partial candidate');
+    if (kind==='extra') fs.writeFileSync(f.mapped(dir+'/unknown.bin'),'not ours');
+  }
+  const lstat = f.kitfs.lstatSync;
+  f.kitfs.lstatSync = file => file===dirs.get('linked') ? { isDirectory:()=>true,isSymbolicLink:()=>true } : lstat(file);
+  f.coordinator.cleanupOrphanImports_();
+  for (const [kind,dir] of dirs) assert.equal(f.kitfs.accessSync(dir+'/candidate.hap'),
+    !['partial','complete'].includes(kind),kind);
+  assert(f.kitfs.accessSync(live+'/candidate.hap'));
+  f.coordinator.discardPreparedPackage('f'.repeat(32)); assert(f.kitfs.accessSync(live));
+  f.coordinator.discardPreparedPackage(ready.token); assert(!f.kitfs.accessSync(live));
+  assert.equal(f.kitfs.readTextSync(picked),'unsigned candidate fixture');
+}
+{
+  const journal = record('failed');
+  const f = await fixture({journal});
+  const token = '8'.repeat(32), dir = '/sandbox/sideload-update/imports/'+token;
+  f.kitfs.mkdirSync(dir,true);
+  fs.writeFileSync(f.mapped(dir+'/import-owner.json'),JSON.stringify({schema:1,token,pid:95,sha256:journal.asset.sha256}));
+  fs.writeFileSync(f.mapped(dir+'/candidate.hap'),'pending');
+  f.coordinator.cleanupOrphanImports_();
+  assert(f.kitfs.accessSync(dir+'/candidate.hap'),'仍有可恢复同目标事务时保留导入副本');
+}
+console.log('PASS manual import ownership, interrupted copy, live and unknown PID, active transaction, rejection and discard');
 for(const tamper of [false,true]) {
   const f=await fixture();const picked='/sandbox/picked.hap';fs.writeFileSync(f.mapped(picked),'unsigned candidate fixture');
   const prepared=await f.coordinator.preparePickedPackage(picked,'stable');

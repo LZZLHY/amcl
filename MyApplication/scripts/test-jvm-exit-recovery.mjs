@@ -108,6 +108,34 @@ test('手机退出记录只认证同一共享PID的退出0，冷启结束时间�
   } finally { f.runtime.close(); }
 });
 
+// 真实游标跨页扫描，聊天和日志正文不得覆盖 JVM 请求。末行没有换行也必须参与裁决。
+test('恢复只承认完整客户端退出与崩溃事件，保留事件先后关系', async () => {
+  const padding = 'x'.repeat(65530) + '\n';
+  for (const [body, publish, expected] of [
+    ['[CHAT] Why is it stopping!', false, 'INTERRUPTED'],
+    ['[12:30:00] [Render thread/INFO]: [CHAT] Stopping!', false, 'INTERRUPTED'],
+    ['[INFO] Discussion of SIGSEGV', true, 'SUCCESS'],
+    ['[INFO] SIGSEGV (0xb) at pc=0', true, 'SUCCESS'],
+    ['[CHAT] ' + 'x'.repeat(200000) + 'Stopping!', false, 'INTERRUPTED'],
+    ['Stopping server\nStopping worker threads', false, 'INTERRUPTED'],
+    [padding + 'Stopping!', false, 'SUCCESS'],
+    ['[12:30:00] [Render thread/INFO]: Stopping!\r\n', false, 'SUCCESS'],
+    ['Stopping!\n# A fatal error has been detected by the Java Runtime Environment:', true, 'CRASHED'],
+    [padding + '#  SIGSEGV (0xb) at pc=0', true, 'CRASHED'],
+    ['---- Minecraft Crash Report ----\n[INFO] Stopping!', false, 'SUCCESS'],
+    ['---- Minecraft Crash Report ----\n[CHAT] Stopping!', false, 'CRASHED'],
+  ]) {
+    const f = fixture();
+    try {
+      if (publish) f.publish();
+      f.runtime.write('minecraft/logs/latest.log', body);
+      const result = await f.runtime.load(resolverPath).resolveRecoveredSessionOutcome(f.runtime.directory, f.id);
+      assert.equal(result.state, f.ledger.LedgerState[expected], body.slice(-100));
+      if (publish && expected === 'SUCCESS') assert.equal(result.source, 'session.jvm-exit');
+    } finally { f.runtime.close(); }
+  }
+});
+
 test('精确平台CRASHED不能被Stopping或JVM exit0覆盖', async () => {
   for (const phone of [false, true]) {
     const f = fixture();

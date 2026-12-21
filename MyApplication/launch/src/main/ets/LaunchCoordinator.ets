@@ -12,7 +12,7 @@
 
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { JdkManager } from './JdkManager';
-import { VersionFileVerifier } from 'feature_core';
+import { VersionFileVerifier, VersionParser, ExportVersionResolver, safeBaseName } from 'feature_core';
 import { isNewForgeVersion } from 'feature_core';
 import { isJdkSlotVersion, JDK_AUTO } from 'commons';
 import { AppLogger } from 'commons';
@@ -123,8 +123,37 @@ export class LaunchCoordinator {
     if (idx <= 0) return null;
     let game = ver.substring(0, idx);
     let loader = ver.substring(idx + marker.length);
-    if (game.length === 0 || loader.length === 0) return null;
+    // 目录名只在元数据不足时兜底。深修复会按这两段构造共享库路径，不能接受任意路径片段。
+    if (!LaunchCoordinator.validForgeParts_(game, loader)) return null;
     return { game: game, loader: loader };
+  }
+
+  private static validForgeParts_(game: string, loader: string): boolean {
+    return safeBaseName(game).length > 0 && safeBaseName(loader).length > 0
+      && /^\d+\.\d+(?:\.\d+)?(?:-(?:pre|rc)-?\d+)?$/.test(game)
+      && /^\d+(?:\.\d+)+(?:-[A-Za-z0-9_.-]+)?$/.test(loader);
+  }
+
+  /** 先读实例实际的产品版本和游戏版本。改名不改变加载器，目录名也不能将 Fabric/NeoForge 变成 Forge。 */
+  static installedForge(mcDir: string, ver: string): ForgeIdParts | null {
+    if (safeBaseName(ver).length === 0) return null;
+    const fallback = LaunchCoordinator.parseForgeVersionId(ver);
+    let metadata: Record<string, Object>;
+    try {
+      metadata = JSON.parse(fs.readTextSync(mcDir + '/versions/' + ver + '/' + ver + '.json')) as Record<string, Object>;
+    } catch (error) { return fallback; }
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return fallback;
+    let game = VersionParser.vanillaVersionFromMetadata(metadata, false) ?? '';
+    const product = ExportVersionResolver.loader(metadata, game);
+    if (product.kind !== 'forge') return product.kind === 'unknown' && !game ? fallback : null;
+    let loader = product.version;
+    // 老版 FML 可能只在 Maven 坐标中声明 <game>-<loader>，且实例 id 已更名。
+    if (!game) {
+      const pair = /^(\d+\.\d+(?:\.\d+)?)-(\d+\..+)$/.exec(loader);
+      if (pair !== null) { game = pair[1]; loader = pair[2]; }
+      else if (fallback !== null && fallback.loader === loader) game = fallback.game;
+    }
+    return LaunchCoordinator.validForgeParts_(game, loader) ? { game, loader } : null;
   }
 
   /**

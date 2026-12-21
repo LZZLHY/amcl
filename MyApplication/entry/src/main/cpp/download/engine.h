@@ -162,6 +162,9 @@ public:
 
     /** 创建任务。返回 task_id，之后可通过 task_id 查询或取消 */
     LoaderDownloadPtr createTask(LoaderDownload::Config cfg);
+    // ArkTS 使用轻量登记。先获得真实 ID 并注册回调，再在受管理的启动线程上完成整批准入。
+    // 传统 Native 调用者的 createTask 仍在返回前完成准入，两者共用同一套校验与所有权规则。
+    LoaderDownloadPtr reserveTask(LoaderDownload::Config cfg);
 
     /**
      * 启动一个已创建但 Waiting 的任务。
@@ -177,6 +180,10 @@ public:
 
     /** 取消一个任务（等价于 pause，不清理文件） */
     bool cancelTask(uint64_t task_id);
+    // 桥接调用只提交控制意图。后台线程执行逐文件取消与大批回收，返回值不提前承诺已释放。
+    bool requestCancel(uint64_t task_id);
+    bool requestPurge(uint64_t task_id);
+    bool observedSettled(uint64_t task_id, uint64_t epoch);
 
     /** v5: 暂停任务（等价 cancelTask，语义区分 — 调用方自行决定后续 resume/delete） */
     bool pauseTask(uint64_t task_id) { return cancelTask(task_id); }
@@ -481,6 +488,7 @@ private:
     // Ticker（meta flush / progress tick）
     std::thread ticker_;
     std::condition_variable ticker_cv_;
+    std::atomic<bool> control_pending_{false};
     std::mutex ticker_mu_;
 
     // v4.3: curl share handle（当前仅共享 DNS 缓存；SSL session 刻意不共享——
@@ -565,6 +573,7 @@ private:
     void wakeTicker_();
 
     /** startup 主体在受管理线程上运行；shutdown 会先请求停止并 join 全部线程。 */
+    bool claimPaths_(const LoaderDownloadPtr& task, std::string& error, bool newly_registered);
     void startupBody_(LoaderDownloadPtr task, uint64_t epoch);
     void reapCompletedStartupThreads_();
     void finishStartup_(uint64_t task_id, const std::shared_ptr<std::atomic<bool>>& completed);
@@ -576,7 +585,6 @@ private:
     bool beginTaskOperation_(uint64_t task_id, LoaderDownloadPtr& task,
                              TaskOperationGuard& guard, bool require_settled);
     void finishTaskOperation_(uint64_t task_id);
-    void trackThreadsForProgress_(const std::vector<NetThreadPtr>& threads);
     void enqueueThreadsForTask(uint64_t task_id, std::vector<NetThreadPtr> threads) noexcept;
     /** 输入段尚未发布到任何执行器；分配失败使用无分配失败通道，不能遗漏执行收尾。 */
     static void settleThreadsAborted(std::vector<NetThreadPtr> threads, bool scheduling_failure = false) noexcept;

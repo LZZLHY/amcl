@@ -169,6 +169,23 @@ int main() {
     check(claim(publishedWindow, publishedGeneration, 2, &contender), "Vulkan can claim only after GL teardown");
     check(release(contender), "clean up contender");
 
+    // 全屏恢复不是新窗口。相同指针和同一尺寸也要先销毁失配表面，再绑定新资源。
+    reset();
+    AMCL_PresentationOwner resized{};
+    auto* mismatched = make(resized);
+    const auto retained = resized.token;
+    publish(0, 2);
+    check(!AMCL_PresentationCanPreserve(&resized, publishedWindow, 2) &&
+          !AMCL_PresentationMove(&resized, publishedWindow, 2), "renewal rejects reuse of the stale drawable");
+    check(!make(resized) && createCalls == 1, "one native window cannot hold both EGL surfaces");
+    check(retire(resized, mismatched), "retire old surface before replacing it");
+    auto* repaired = make(resized);
+    check(repaired && repaired != mismatched && AMCL_PresentationMove(&resized, publishedWindow, 2) &&
+          resized.token == retained && resized.generation == 2 && identityReferences == 0,
+          "same owner commits the new surface without leaking the identity reference");
+    check(retire(resized, repaired) && AMCL_PresentationRelease(&resized) && destroyCalls == 2,
+          "repaired surface retires once");
+
     reset();
     AMCL_PresentationOwner missingTail{};
     auto legacy = broker;

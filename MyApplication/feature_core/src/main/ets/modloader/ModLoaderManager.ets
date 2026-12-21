@@ -98,14 +98,16 @@ export class ModLoaderManager {
     loaderVersion: string,
     mcDir: string,
     callback?: ModLoaderInstallCallback,
-    filesDirOverride?: string
+    filesDirOverride?: string,
+    // 只有版本安装路径能提供已发布库目录。未提供时各服务继续沿用原下载流程。
+    sharedLibraryDir?: string
   ): Promise<ModLoaderInstallResult> {
     hilog.info(0x0000, TAG, 'Installing %{public}s %{public}s for MC %{public}s',
       loaderType, loaderVersion, gameVersion);
 
     switch (loaderType) {
       case ModLoaderType.FABRIC:
-        return this.fabricService.install(gameVersion, loaderVersion, mcDir, callback, filesDirOverride);
+        return this.fabricService.install(gameVersion, loaderVersion, mcDir, callback, filesDirOverride, sharedLibraryDir);
       case ModLoaderType.QUILT:
         return this.quiltService.install(gameVersion, loaderVersion, mcDir, callback, filesDirOverride);
       case ModLoaderType.FORGE:

@@ -1,5 +1,7 @@
 # MobileGL × OHOS 适配与并入方案
 
+> 当前移植基线为官方 `v26.11-alpha.2` 的 `a54c7b49`。下文的 Phase 0 编译矩阵属于首次集成。当前 fork 和构建契约见 [MobileGL 依赖说明](../../prebuilt/mobilegl/README.md)。
+
 > **架构定位补正（2026-09-11）**：MobileGL 是向 Minecraft 提供 OpenGL API 的独立 renderer profile；其 DirectVulkan 是底层 transport，不等同于 MC 26.2+ 原生 Vulkan。统一 profile、窗口所有权和回退规则以 [图形后端运行时契约](../guides/graphics-backend-contract.md) 为准。
 
 > 入口补正（S20）：default 开发验证产品现提供“设置 → 游戏 → MobileGL”显式开关，
@@ -299,7 +301,7 @@ source_location / span / barrier / latch / atomic_ref / chrono 日历
 | branch | `amcl/ohos` |
 | 位置 | `prebuilt/mobilegl/src`（git submodule，**gitlink 从第一天登记**，规范 §9 第 1 条） |
 | pin | `deps.lock [mobilegl]`：`upstream` / `repo` / `branch` / `commit` / `base_commit` / `source_tree` |
-| **`patches/`** | ⛔ **从第一天就不建。** MobileGL 是我们 fork 得到的 ⇒ 按规范 §6 的判据走 commit（SDL3 用 patch 是因为基线是 `icculus/SDL`，我们不拥有它） |
+| **`patches/`** | ⛔ **从第一天就不建。** MobileGL 是我们 fork 得到的 ⇒ 按规范 §6 的判据走 commit（SDL3 的嵌入适配随[官方 SDL 配方](../../prebuilt/sdl3/README.md)单独维护） |
 | 提交栈 | 三个补丁 → 三个 commit，message 写成能直接当上游 PR 描述的形状。**0001 的两个 hunk 拆成两个 commit** —— `<sstream>` 是通用可移植性修复，OHOS 平台分支是平台新增，上游会分开审 |
 | 源码身份 | 内容寻址，复用 `scripts/compute-mg-source-identity.mjs` 的做法（**参数化而非复制** —— 规范 §3.2 的同源纪律） |
 

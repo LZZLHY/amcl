@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadActionComponent, actionUiReceiver } from './lib/unified-actions-fixture.mjs';
 import { assertExternalOutputPath } from './lib/workspace-paths.mjs';
+import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
+import compiler from './lib/ets-compiler.mjs';
 
 const at = process.argv.indexOf('--output');
 assert.ok(at >= 0, '需要外置--output目录');
@@ -11,13 +13,59 @@ const out = assertExternalOutputPath(process.argv[at + 1]);
 fs.mkdirSync(out, { recursive: true });
 const cancelled = [];
 const resourceKind = { MOD: 'mod', RESOURCE_PACK: 'resourcepack', SHADER: 'shader', MODPACK: 'modpack' };
+// 用生产搜索控制器和页面同步方法，覆盖续页、刷新同一项目、空态及迟到响应。
+const pure = makePureEtsLoader({ commons: {} });
+const rowsModule = pure('entry/src/main/ets/components/ResourceBrowserRows.ets');
+const { ModSearchController } = pure('mods/src/main/ets/ModSearchController.ets');
 const Page = loadActionComponent('entry/src/main/ets/pages/ModBrowsePage.ets', 'ModBrowsePage', {
-  methods: ['externalKindChanged_', 'syncDefaultResourceTarget_', 'currentBrowseKind_', 'closeModpackRecovery_',
-    'retireModpackRecoveryScan_'], globals: { clearTimeout: id => cancelled.push(id) },
+  methods: ['externalKindChanged_', 'syncDefaultResourceTarget_', 'currentBrowseKind_',
+    'resultRows_', 'syncViewFromController', 'triggerSearch'],
+  globals: { clearTimeout: id => cancelled.push(id) },
   dependencies: { feature_system: { GameStorage: { externalMcDir: () => '/external' } },
+    commons: { AppLogger: { warn: (_tag, message) => assert.fail(message) }, LOG_DOMAIN_DOWNLOAD: 0 },
+    '../components/ResourceBrowserRows': rowsModule,
     mods: { ResourceKind: resourceKind, resolveInstalledMcVersion: () => '1.20.1', resolveInstalledLoader: () => 'forge' },
     '../services/ModFileSave': { supportsCustomResourceSave: kind => ['mod', 'resourcepack', 'shader'].includes(kind) } },
 });
+
+{
+  const oldEnum = globalThis.DataOperationType;
+  globalThis.DataOperationType = { RELOAD: 'reload', ADD: 'add' };
+  try {
+    const component = new Page(), rows = component.resultRows_, notices = [], requests = [];
+    const listener = { onDatasetChange(ops) { notices.push([rows.totalCount(), ops]); } };
+    rows.registerDataChangeListener(listener); rows.registerDataChangeListener(listener);
+    const controller = new ModSearchController({ search: async options => new Promise(resolve => {
+      requests.push({ offset: options.offset, answer: hits => resolve({ hits, totalHits: 200 }) });
+    }) }, 2);
+    Object.assign(component, { ctrl_: controller, resetRetreat_() {} });
+    const a = { kind: 'mod', source: 'modrinth', id: '42', title: '旧标题' };
+    const b = { ...a, source: 'curseforge' }, c = { ...a, id: '43' };
+    const first = component.triggerSearch(true); requests[0].answer([a, b]); await first;
+    assert.equal(rows.getData(0), a); assert.notEqual(rows.key(a), rows.key(b));
+    const key = rows.key(a);
+    const more = component.triggerSearch(false);
+    assert.equal(requests[1].offset, 2); assert.equal(rows.totalCount(), 2);
+    requests[1].answer([b, c]); await more;
+    assert.equal(rows.key(a), key); assert.equal(rows.getData(2), c);
+    assert.deepEqual(notices.splice(0), [[2, [{ type: 'reload' }]], [3, [{ type: 'add', index: 2, count: 1 }]]]);
+    const stale = component.triggerSearch(false);
+    controller.setQuery('fresh');
+    const refresh = component.triggerSearch(true);
+    assert.equal(rows.totalCount(), 0);
+    const updated = { ...a, title: '更新后的标题', iconUrl: 'https://example.invalid/new' };
+    requests[3].answer([updated]); await refresh;
+    requests[2].answer([c]); await stale;
+    assert.equal(component.view_.hits[0], updated); assert.equal(rows.getData(0), updated);
+    assert.equal(rows.totalCount(), 1); assert.notEqual(rows.key(updated), key);
+    assert.deepEqual(notices.splice(0), [[0, [{ type: 'reload' }]], [1, [{ type: 'reload' }]]]);
+    rows.unregisterDataChangeListener(listener); rows.replace([]);
+    assert.deepEqual(notices, [], '卸载后的监听者不再收到数据');
+  } finally {
+    if (oldEnum === undefined) delete globalThis.DataOperationType;
+    else globalThis.DataOperationType = oldEnum;
+  }
+}
 const page = new Page();
 let applied = 0, searched = 0, closed = 0, geometryResets = 0;
 page.applyFiltersToController = () => applied++;
@@ -70,16 +118,19 @@ assert.equal(defaultTargetPage.targetVersionId_, 'another');
 const ui = actionUiReceiver(), received = [];
 const Tab = loadActionComponent('entry/src/main/ets/pages/tabs/DownloadTab.ets', 'DownloadTab', {
   methods: ['build', 'DlTabContent', 'DlModBrowseTab', 'aboutToAppear', 'onNavCommand', 'syncVersionVisibility_',
-    'onVersionVisibilityInput_'], render: true, globals: ui.globals,
+    'onVersionVisibilityInput_','notifyDockCover_'], render: true, globals: ui.globals,
   dependencies: { '../../launcherskill/LauncherSkillBus': { LauncherSkillBus: { bind() {} } }, '../ModBrowsePage': { ModBrowsePage: options => { received.push(options); return ui.globals.Column(); } } },
 });
 const tab = new Tab();
+let browses=0; tab.hostVisible=true; tab.onBrowse=()=>browses++;
 tab.PortraitHeader_ = () => {}; tab.DownloadSidebar_ = () => {};
 tab.DlVersionTab = () => {}; tab.DlJdkTab = () => {};
 for (const landscape of [false, true, false]) {
   tab.isLandscape = landscape; tab.topSafeHeight = 32;
   for (const [capsule, kind] of [[1, 0], [2, 2], [3, 1], [4, 3]]) {
     tab.dlSubTab = capsule; tab.build(); assert.equal(received.at(-1).defaultKindIdx, kind);
+    const before=browses; received.at(-1).onBrowse(); assert.equal(browses,before+Number(landscape));
+    tab.hostVisible=false; received.at(-1).onBrowse(); assert.equal(browses,before+Number(landscape)); tab.hostVisible=true;
   }
 }
 assert.equal(received.length, 12);
@@ -129,8 +180,38 @@ for (const sub of [5, 1, 0]) {
       '同批挂载属性只依据最终选中分类校验；目标 ' + sub + '，可见性先到 ' + hostFirst);
   }
 }
+// 直接渲染两个方向使用的生产分类和动作。取生产常量，防止夹具另造序号或把管理误作第七页。
+{
+  const file='entry/src/main/ets/pages/tabs/DownloadTab.ets';
+  const ast=compiler.createSourceFile(file,fs.readFileSync(file,'utf8'),compiler.ScriptTarget.Latest,true);
+  const declarations=ast.statements.filter(node=>compiler.isVariableStatement(node)&&node.declarationList.declarations
+    .some(v=>['DL_TABS','QUEUE_ENTRY'].includes(v.name.getText(ast))));
+  assert.equal(declarations.length,2);
+  const js=compiler.transpileModule(declarations.map(node=>node.getText(ast)).join('\n'),
+    {compilerOptions:{target:compiler.ScriptTarget.ES2020}}).outputText;
+  const icons=new Proxy({},{get:(_,name)=>String(name)});
+  const entries=new Function('AppIconName',js+'\nreturn {DL_TABS,QUEUE_ENTRY};')(icons);
+  const ui=actionUiReceiver(),calls=[];
+  const globals={...ui.globals,...entries,Scroll:ui.globals.Column,scrollable:ui.globals.width,
+    Color:{Transparent:'transparent'},ScrollDirection:{Horizontal:'horizontal'},BarState:{Off:'off'}};
+  const Header=loadActionComponent(file,'DownloadTab',{render:true,globals,
+    methods:['PortraitHeader_','DownloadSidebar_','DlTopTabChip','DlSideTabChip','openDownloadEntry_'],
+    dependencies:{commons:{AppIconName:icons},'../../components/AppIcon':{AppIcon:globals.AppIcon}}});
+  const subject=Object.assign(new Header(),{dlSubTab:4,theme:{},topSafeHeight:0,versionSearch:'preserved',
+    onOpenDownloadTask:id=>calls.push(id)});
+  for(const method of ['PortraitHeader_','DownloadSidebar_']){
+    ui.clear();subject.dlSubTab=4;subject[method]();
+    const targets=ui.records.filter(v=>v.modifiers.onClick&&v.modifiers.id);
+    assert.deepEqual(targets.map(v=>v.modifiers.id[0]),[...Array.from({length:6},(_,i)=>'download-category-'+i),'download-open-queue']);
+    assert.equal(targets.at(-1).modifiers.accessibilityText[0],'下载管理');
+    targets.at(-1).modifiers.onClick[0]();
+    assert.equal(subject.dlSubTab,4);assert.equal(subject.versionSearch,'preserved');
+    targets[1].modifiers.onClick[0]();assert.equal(subject.dlSubTab,1);
+  }
+  assert.deepEqual(calls,['','']);
+}
 fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify({ status: 'passed',
-  groups: ['controlled-kind-and-retained-query', 'default-resource-target-sync-without-overriding-user-choice', 'one-body-path-and-category-mapping',
-    'cold-prop-and-hot-navigation', 'retained-tab-batched-visibility-and-navigation-both-orders'],
+  groups: ['lazy-resource-snapshot-paging-and-stale-results', 'controlled-kind-and-retained-query', 'default-resource-target-sync-without-overriding-user-choice', 'one-body-path-and-category-mapping',
+    'cold-prop-and-hot-navigation', 'retained-tab-batched-visibility-and-navigation-both-orders','queue-sheet-keeps-category-in-both-layouts'],
   scope: 'production host behavior; device pixel/focus acceptance separate' }, null, 2));
 console.log('PASS controlled resource switching and stable portrait/landscape body wiring');

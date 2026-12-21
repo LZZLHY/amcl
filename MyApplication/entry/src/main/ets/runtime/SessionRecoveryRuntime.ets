@@ -50,15 +50,14 @@ export class SessionRecoveryRuntime {
   static coordinator(context: common.Context): SessionRecoveryCoordinator {
     if (SessionRecoveryRuntime.coordinator_ !== undefined) return SessionRecoveryRuntime.coordinator_;
     SessionRecoveryRuntime.context_ = context;
-    configureLedgerMaintenanceOwner(true, (): boolean => SessionRecoveryRuntime.isIdle_());
+    configureLedgerMaintenanceOwner(true, (): boolean => SessionRecoveryRuntime.isIdle_(),
+      (): boolean => !SessionRecoveryRuntime.initializationHold_);
     // 创建owner时同步建立保护，早于任何读取await/脏条目timer；首次完整成功才移交普通维护。
     ledgerBeginMaintenanceBatch(context.filesDir);
     SessionRecoveryRuntime.initializationHold_ = true;
     const coordinator = new SessionRecoveryCoordinator(context.filesDir, {
       isIdle: (): boolean => SessionRecoveryRuntime.isIdle_(),
       canMigrate: (): boolean => AppStorage.get<boolean>('appInForeground') !== false,
-      beforeGameAdmission: (): Promise<void> => SessionRecoveryRuntime.prepareRequired_(context, []),
-      admissionBarrierCurrent: (): boolean => SessionRecoveryRuntime.preparation_ === undefined,
       applyHistory: (result: SessionRecoveryResult): Promise<void> => SessionRecoveryRuntime.applyHistory_(context, result),
       changed: (): void => {
         const revision: number = AppStorage.get<number>('desktopSessionRevision') ?? 0;
@@ -87,8 +86,12 @@ export class SessionRecoveryRuntime {
         SessionRecoveryRuntime.initializationHold_ = false;
         await ledgerEndMaintenanceBatchAsync(context.filesDir);
       }
+      AppStorage.setOrCreate<string>('sessionRecoveryIssue', '');
+    } catch (error) {
+      AppStorage.setOrCreate<string>('sessionRecoveryIssue', '部分游戏诊断记录待恢复');
+      throw error as Error;
     } finally { await ledgerEndMaintenanceBatchAsync(context.filesDir); }
-    // 首页只等待必要队列。历史后台独立持hold，任何失败/暂停都保留队列与保留保护。
+    // 历史处理只影响诊断状态。历史后台独立持hold，任何失败/暂停都保留队列与保留保护。
     SessionRecoveryRuntime.startHistoricalMigration_(context);
     if (report) await SessionRecoveryRuntime.reportSettled(context);
   }
@@ -144,6 +147,7 @@ export class SessionRecoveryRuntime {
     job.then((): void => { if (SessionRecoveryRuntime.migration_ === job) SessionRecoveryRuntime.migration_ = undefined; },
       (error: Error): void => {
         if (SessionRecoveryRuntime.migration_ === job) SessionRecoveryRuntime.migration_ = undefined;
+        AppStorage.setOrCreate<string>('sessionRecoveryIssue', '部分历史记录待恢复');
         AppLogger.warn('SessionRecovery', '历史迁移已延后，原件及未完成队列保留', error, LOG_DOMAIN_LAUNCH);
       });
   }

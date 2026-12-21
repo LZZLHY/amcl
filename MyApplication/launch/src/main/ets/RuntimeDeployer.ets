@@ -16,7 +16,8 @@ import { stringToUtf8 } from 'commons';
 import { VersionFileVerifier, VersionParser } from 'feature_core';
 import { graphicsGameFacts } from './GraphicsGameFacts';
 import { GAME_COMPAT_JAR, GAME_COMPAT_SIZE, GAME_COMPAT_SHA256 } from './GameCompatibilityArtifact';
-import { gameCompatibilityPath } from './GameCompatibility';
+import { VULKAN_RECOVERY_JAR, VULKAN_RECOVERY_SIZE, VULKAN_RECOVERY_SHA256 } from './VulkanRecoveryArtifact';
+import { gameCompatibilityPath, vulkanRecoveryPath } from './GameCompatibility';
 import { cpuCompatibilityPath } from './CpuCompatibility';
 import { CPU_AGENT_JAR, CPU_AGENT_SIZE, CPU_AGENT_SHA256 } from './CpuCompatibilityArtifact';
 import { audioServiceCompatibilityPath } from './AudioServiceCompatibility';
@@ -104,24 +105,34 @@ export class RuntimeDeployer {
 
   /** Immutable content-addressed artifact; never modifies the instance's mods directory. */
   async deployGameCompatibility(filesDir: string): Promise<void> {
-    const dest = gameCompatibilityPath(filesDir);
+    return this.deployFabricResource(filesDir, gameCompatibilityPath(filesDir), GAME_COMPAT_JAR,
+      GAME_COMPAT_SIZE, GAME_COMPAT_SHA256);
+  }
+
+  /** 在本次启动确实选定恢复模块后部署内容寻址的独立 JAR。 */
+  async deployVulkanSurfaceRecovery(filesDir: string): Promise<void> {
+    return this.deployFabricResource(filesDir, vulkanRecoveryPath(filesDir), VULKAN_RECOVERY_JAR,
+      VULKAN_RECOVERY_SIZE, VULKAN_RECOVERY_SHA256);
+  }
+
+  private async deployFabricResource(filesDir: string, dest: string, name: string, size: number, sha: string): Promise<void> {
     try {
-      if (fs.statSync(dest).size === GAME_COMPAT_SIZE &&
-        (await VersionFileVerifier.sha256File(dest)).toLowerCase() === GAME_COMPAT_SHA256) return;
+      if (fs.statSync(dest).size === size &&
+        (await VersionFileVerifier.sha256File(dest)).toLowerCase() === sha) return;
     } catch (e) { /* absent or incomplete artifact is replaced below */ }
     try { fs.mkdirSync(filesDir + '/runtime-compat', true); } catch (e) { /* exists */ }
-    const data: Uint8Array = this.context.resourceManager.getRawFileContentSync(GAME_COMPAT_JAR);
-    if (data.byteLength !== GAME_COMPAT_SIZE) throw new Error('Game compatibility resource size mismatch');
+    const data: Uint8Array = this.context.resourceManager.getRawFileContentSync(name);
+    if (data.byteLength !== size) throw new Error('Game compatibility resource size mismatch');
     const temp = dest + '.tmp.' + Date.now() + '-' + Math.floor(Math.random() * 1000000000);
     try {
       const file = fs.openSync(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try { fs.writeSync(file.fd, data.buffer); fs.fsyncSync(file.fd); } finally { fs.closeSync(file); }
-      if ((await VersionFileVerifier.sha256File(temp)).toLowerCase() !== GAME_COMPAT_SHA256) {
+      if ((await VersionFileVerifier.sha256File(temp)).toLowerCase() !== sha) {
         throw new Error('Game compatibility resource hash mismatch');
       }
       try { fs.renameSync(temp, dest); } catch (e) {
         // A concurrent launcher may already have published these exact immutable bytes.
-        if ((await VersionFileVerifier.sha256File(dest)).toLowerCase() !== GAME_COMPAT_SHA256) {
+        if ((await VersionFileVerifier.sha256File(dest)).toLowerCase() !== sha) {
           throw new Error('Cannot publish game compatibility artifact: ' + (e as Error).message);
         }
       }

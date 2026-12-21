@@ -262,7 +262,8 @@ test('queue retries allocate a new activity with a parent while resume keeps the
   // 本项只测Registry身份/恢复策略；完整owner接线已由test-task-activity-owner执行生产组合。
   let nextId = 0;
   const f = evidenceRuntime({ imports: { './TaskActivityOwner': {
-    getTaskActivityOwner: () => ({ async beginTask() {}, async finishTask() {} }),
+    // 本例恢复的是原始暂停任务，保持同一活动。终态后继续由真实 owner 套件验证。
+    getTaskActivityOwner: () => ({ async beginTask() {}, async finishTask() {}, hasOpenTask: () => true }),
     reserveTaskActivityId: () => ++nextId,
   } } });
   try {

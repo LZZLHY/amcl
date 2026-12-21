@@ -83,6 +83,41 @@ const cmd=async(m,a={})=>{
   assert.ok([...contracts.get(m).results,...universal].includes(value.state),m+' undeclared outcome '+value.state);
   return value;
 };
+// 命名入口沿实际 LauncherLibrary 分派到 Index 的选项处理，测试边界只代替偏好存储。
+{
+  const sceneMembers=['configureShore_','readShore_'].map(name=>
+    storeOwner.members.find(m=>m.name?.getText(storeAst)===name).getText(storeAst));
+  const src=ts.transpileModule('class ScenePage {'+sceneMembers.join('\n')+'}\nreturn ScenePage;',
+    {compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText;
+  const ScenePage=new Function(src)();
+  const fields={homeSceneBoat:false,homeScenePlain:false,homeSceneLight:0,homeSceneFollow:true};
+  const page=Object.assign(new ScenePage(),{startupAlive_:true,theme:{isDark:false},getPrefManager_:()=>({
+    ...fields,homeSceneAutomatic:fields.homeSceneFollow,strictHomeSceneAutomatic:()=>fields.homeSceneFollow,
+    strictLauncherField:key=>fields[key]
+  }),saveLauncherChange_:async(patch,publish)=>{Object.assign(fields,patch);publish();return true;}});
+  ui.configureScene=choice=>page.configureShore_(choice);
+  const run=choice=>cmd('configureHomeScene',{choice});
+  assert.deepEqual(await run('read'),{state:'ready',theme:'meadow',light:'day',automatic:true});
+  page.theme.isDark=true;
+  assert.deepEqual(await run('read'),{state:'ready',theme:'meadow',light:'night',automatic:true});
+  assert.deepEqual(await run('night'),{state:'ready',theme:'meadow',light:'night',automatic:false});
+  const ok=await run('boat');
+  assert.deepEqual(ok,{state:'ready',theme:'boat',light:'night',automatic:false});
+  page.theme.isDark=false;
+  const plain=await run('none');
+  assert.deepEqual(plain,{state:'ready',theme:'none',light:'night',automatic:false});
+  assert.equal(page.shorePlain_,true);assert.equal(page.shoreWatch_,false);
+  assert.deepEqual(await run('auto'),{state:'ready',theme:'none',light:'day',automatic:true});
+  assert.equal((await run('boat')).theme,'boat');assert.equal(page.shorePlain_,false);
+  assert.deepEqual(await run('night'),ok);
+  const denied=await run('unknown');
+  assert.equal(denied.reason,'invalidSceneChoice');
+  assert.equal((await cmd('configureHomeScene',{choice:'day',extra:true})).state,'failed');
+  interactive=false;assert.equal((await run('day')).state,'needsUser');interactive=true;
+  assert.deepEqual(await run('read'),ok);
+  assert.equal(page.shoreBoat_,true);assert.equal(page.shoreLight_,3);
+  verifySkillCases('configureHomeScene',plain,denied,'L004');
+}
 const currentTasks=await cmd('getLauncherTasks');
 assert.deepEqual(currentTasks.tasks,[]);
 versions.taskBlock=()=>'notReady';
@@ -108,6 +143,9 @@ assert.equal((await cmd('selectGameInstance',{instance:'one'})).selected,'one');
 assert.equal((await cmd('selectGameInstance',{instance:'../escape'})).state,'failed');
 assert.deepEqual((await cmd('moveInstanceBefore',{instance:'two',before:'one'})).order,['two','one']);
 assert.equal((await cmd('getLauncherHome')).selected,'one');assert.equal((await cmd('focusRunningGame')).reason,'existingWindowFocusRequested');
+// 任务面板覆盖时仍允许只读查看，禁止新运行也不应剥夺原会话的聚焦操作。
+interactive=false;assert.equal((await cmd('inspectGameInstance',{instance:'one'})).loader,'fabric');interactive=true;
+ui.runningAllowed=()=>false;assert.equal((await cmd('focusRunningGame')).reason,'existingWindowFocusRequested');ui.runningAllowed=()=>true;
 assert.equal((await cmd('openInstancePanel',{instance:'one',panel:'saves'})).state,'needsUser');assert.equal(lastPage,'saves');
 assert.ok(!contracts.get('openInstancePanel').results.includes('ready'),'打开实例面板的成功交接是 needsUser');
 assert.equal((await cmd('listGameCatalog',{category:'snapshot'})).versions[0].id,'22w1');

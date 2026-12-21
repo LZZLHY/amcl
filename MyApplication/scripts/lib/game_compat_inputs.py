@@ -62,13 +62,15 @@ def verified_file(directory, entry, download=False, algorithm="sha256"):
     return target
 
 
-def prepare(directory=None, download=False, include_create=False):
+def prepare(directory=None, download=False, include_create=False, include_controlify=False):
     """返回经过摘要核实的编译 classpath 和可选测试模组；不写工程原始文件。"""
     directory = input_directory(directory)
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
     if lock.get("schema") != 1 or lock.get("minecraft") != "26.2":
         raise RuntimeError("Unsupported game compatibility input schema")
     required = {"metadata", "client", "loader"}
+    if include_controlify:
+        required.add("controlify-26.3")
     if include_create:
         required.update(("create-old", "create-new"))
     paths = {entry["id"]: verified_file(directory, entry, download)
@@ -90,8 +92,20 @@ def prepare(directory=None, download=False, include_create=False):
             continue
         entry = dict(artifact, file="libraries/" + artifact["path"])
         libraries.append(verified_file(directory, entry, download, "sha1"))
+    classpath = [paths["client"], paths["loader"], *libraries]
+    if include_controlify:
+        classpath.append(paths["controlify-26.3"])
     return {"directory": directory, "paths": paths, "libraries": libraries,
-            "classpath": [paths["client"], paths["loader"], *libraries], "lock": lock}
+            "classpath": classpath, "lock": lock}
+
+
+def vulkan_client():
+    """单独列出快照 ABI，不把两个版本的客户端同时加入同一条类路径。"""
+    entries = [entry for entry in json.loads(LOCK.read_text(encoding="utf-8"))["files"]
+               if entry["id"] == "vulkan-client"]
+    if len(entries) != 1:
+        raise RuntimeError("Missing or duplicate Vulkan client in compatibility input lock")
+    return entries[0]
 
 
 def vendored_classpath():

@@ -138,11 +138,12 @@ function pathExists(p: string): boolean {
 }
 
 /** 复制单个 picker uri 指向的文件到 destPath（用 fd，兼容 file://docs/ uri）。 */
-function copyUriToPath(uri: string, destPath: string): void {
+async function copyUriToPath(uri: string, destPath: string): Promise<void> {
   let f: fs.File | null = null;
   try {
     f = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    fs.copyFileSync(f.fd, destPath);
+    // 复制大归档时让出界面线程，直到异步复制结束才归还选择器文件句柄。
+    await fs.copyFile(f.fd, destPath);
   } catch (e) {
     throw new Error('copy from uri failed: ' + (e as BusinessError).message);
   } finally {
@@ -481,9 +482,9 @@ export class GameArchiveIO {
     let staging:OwnedArchiveStage|undefined;
     try {
       target.check();
-      scratch=fs.mkdtempSync(ctx.tempDir+'/amcl-world-import-');
+      scratch=fs.mkdtempSync(ctx.tempDir+'/amcl-world-import-XXXXXX');
       const zip=scratch+'/input.zip',extracted=scratch+'/contents';
-      copyUriToPath(uri,zip);fs.mkdirSync(extracted);
+      await copyUriToPath(uri,zip);target.check();fs.mkdirSync(extracted);
       await decompress(zip,extracted,GameArchiveIO.ZIP_TIMEOUT_MS);
       target.ensure();
       const world=GameArchiveIO.locateWorldRoot(extracted);
@@ -559,26 +560,19 @@ export class GameArchiveIO {
     }
   }
 
-  /**
-   * 在解压目录里定位「世界根」：
-   *   - root 直接含 level.dat → 返回 root
-   *   - root 下恰有一个子目录且该子目录含 level.dat → 返回该子目录
-   *   - 否则遍历一层子目录找第一个含 level.dat 的 → 返回它
-   *   - 都没有 → 返回 root（由调用方做 level.dat 兜底校验）
-   */
+  /** 保留根目录和单层文件夹两种格式。多世界压缩包必须由玩家分开选择，不按枚举顺序漏导。 */
   private static locateWorldRoot(root: string): string {
-    if (pathExists(root + '/level.dat')) return root;
-    let entries: string[] = [];
-    try { entries = fs.listFileSync(root); } catch (e) { return root; }
-    let subDirs: string[] = [];
-    for (let name of entries) {
-      let p = root + '/' + name;
-      try { if (fs.statSync(p).isDirectory()) subDirs.push(p); } catch (e) { /* */ }
+    const candidates: string[] = [];
+    if (pathExists(root + '/level.dat')) candidates.push(root);
+    for (const name of fs.listFileSync(root)) {
+      const dir = root + '/' + name;
+      const info = fs.lstatSync(dir);
+      if (!info.isDirectory() || info.isSymbolicLink()) continue;
+      if (pathExists(dir + '/level.dat')) candidates.push(dir);
     }
-    for (let d of subDirs) {
-      if (pathExists(d + '/level.dat')) return d;
-    }
-    return root;
+    if (candidates.length > 1) throw new Error('压缩包中包含多个世界，请将每个世界单独压缩后导入');
+    if (candidates.length === 0) throw new Error('压缩包中未找到有效的世界');
+    return candidates[0];
   }
 
   /** 清理世界名里的非法路径字符；空则回退 fallback。 */

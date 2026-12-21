@@ -89,7 +89,8 @@ function recordBuild(root, buildDir) {
   const source = analyze({ root, offline: true });
   if (!source.ok) throw new Error(source.problems.join('\n'));
   const cache = fs.readFileSync(path.join(buildDir, 'CMakeCache.txt'), 'utf8');
-  for (const pattern of [/^OHOS_STL:.*=c\+\+_static$/m, /^CMAKE_BUILD_TYPE:.*=Release$/m, /^MOBILEGL_ENABLE_LTO:.*=OFF$/m]) {
+  for (const pattern of [/^OHOS_STL:.*=c\+\+_static$/m, /^CMAKE_BUILD_TYPE:.*=Release$/m, /^MOBILEGL_ENABLE_LTO:.*=OFF$/m,
+    /^MOBILEGL_BUILD_DISAGGREGATED:BOOL=OFF$/m, /^MOBILEGL_BUILD_DISAGGREGATED_INPROC:BOOL=OFF$/m]) {
     if (!pattern.test(cache)) throw new Error(`unexpected MobileGL build configuration: ${pattern}`);
   }
   const files = {};

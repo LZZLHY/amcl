@@ -124,7 +124,7 @@ const didDisappear = sheetLifecycleExpression('onDisappear');
  */
 function fixture(kind, { mutatePage, validTarget = false } = {}) {
   const ui = actionUiReceiver(), requests = [], calls = { installed: [], counterpart: 0 };
-  const globals = { ...ui.globals, Flex: (...args) => ui.globals.Row(...args),
+  const globals = { ...ui.globals, Visibility: { None: 'gone', Visible: 'visible' }, Flex: (...args) => ui.globals.Row(...args),
     Scroll: (...args) => ui.globals.Column(...args), FlexWrap: { Wrap: 'Wrap' },
     BarState: { Off: 'Off' }, Curve: { FastOutSlowIn: 'original-curve' } };
   // SDK printer 将声明容器后的修饰器打印成独立调用；仍用现有接收器接住这些绘制边界。
@@ -143,7 +143,7 @@ function fixture(kind, { mutatePage, validTarget = false } = {}) {
   Object.assign(sheet, { project: types.makeEmptyRemoteProject(), currentStep: 'main',
     selectedMcGroup: '', slidePct: 0, viewportW: 375, allVersions: [], theme: {},
     SourceBadge() {}, LoaderChip() {}, McVersionBadge() {}, supportedVersionLabel: () => '',
-    VersionSelectCard() {}, ModpackNameCard_() {}, DepsCard() {}, CtaBar() {},
+    VersionSelectCard() {}, ModpackNameCard_() {}, DescCard() {}, DepsCard() {}, CtaBar() {},
     PickerStep() {}, GroupFilesStep() {}, getUIContext: () => ({ animateTo: (_options, change) => change() }) });
   const Page = loadActionComponent(pageFile, 'ModBrowsePage', { render: true, mutate: mutatePage,
     methods: ['openDetail', 'closeDetail', 'invalidateLocalScanCache', 'invalidateDetailWork_',
@@ -152,13 +152,15 @@ function fixture(kind, { mutatePage, validTarget = false } = {}) {
       'onDetailWillDisappear_', 'onDetailDidDisappear_', 'aboutToDisappear', 'dismissLocalDraft_', 'ModDetailSheetBuilder',
       'prefetchDetail', 'pickDetailVersion', 'loadChosenDetail', 'buildDeclaredDepRows',
       'detailInstallIssue', 'buildDepRows', 'confirmInstallFromSheet', 'switchDetailSource',
-      'usesCustomResourceSave_', 'currentBrowseKind_', 'retireModpackRecoveryScan_'],
+      'usesCustomResourceSave_', 'currentBrowseKind_', 'kindLabelOf'],
     globals: { TAG: 'ModBrowsePage', LOG_DOMAIN_DOWNLOAD: 1, clearTimeout() {} },
     dependencies: { mods: { ...types, ...resolver, ...naming,
       // 只隔离目标环境读取及依赖服务端口；兼容判断、ready和确认分支继续执行生产方法。
       resolveInstalledLoader: () => 'fabric', resolveInstalledMcVersion: () => '1.21.11',
       makeResolverFromRouter: () => ({ resolve: async () => ({ dependencies: [], conflicts: [],
         depthExceeded: false, hasCompatWarning: false }) }) },
+      // 仅隔离本地目录状态；跨目录退役和提交资格由组件自身处理。
+      feature_core: { installedTargetIdentity: (root,name) => root && name ? root+'::'+name : '' },
       commons: { AppLogger: { warn() {} } },
       'entry/ProductQaResources': pureLoad(resourceControlFile),
       '../launcherskill/LauncherSkillBus': pureLoad('entry/src/main/ets/launcherskill/LauncherSkillBus.ets'),
@@ -259,6 +261,30 @@ try {
     // 先用生产 reset 初始化所有空态字段，然后执行真实父Builder与正文，不能只断言helper返回值。
     f.page.resetDetailState_(); f.render();
     return { emptyModel: true };
+  });
+
+  await check('详情作者旁只显示实际项目分类，跨分类只浏览且不显示错误安装目标', async () => {
+    const labels = new Map([['mod', '模组'], ['resourcepack', '资源包'], ['shader', '光影'], ['modpack', '整合包']]);
+    for (const [kind, label] of labels) {
+      const f = fixture(kind, { validTarget: true });
+      Object.assign(f.project, { author: 'Test author', summary: 'Summary' });
+      await openFixture(f, { loaded: true });
+      const text = f.ui.records.filter(r => r.type === 'Text').map(r => r.args[0]);
+      assert.ok(text.includes(label) && !text.includes('客户端优化'), '详情副标题必须显示项目真实分类 ' + label);
+      assert.equal(f.sheet.installTargetLabel, kind === 'modpack' ? '' : 'target');
+    }
+    const other = fixture('shader', { validTarget: true });
+    other.page.customSaveKindIndices_ = [2];
+    Object.assign(other.project, { kind: 'resourcepack', title: 'No Fog', summary: 'Summary' });
+    await openFixture(other, { loaded: true });
+    assert.ok(other.ui.records.some(r => r.type === 'Text' && r.args[0] === '资源包'));
+    assert.equal(other.sheet.installTargetLabel, '', '拒绝的跨分类项目不能暗示将写到现有实例');
+    assert.equal(other.sheet.saveFileOnly, false);
+    assert.equal(other.sheet.installReady, false);
+    assert.match(other.sheet.installBlockReason, /资源包.*切换到对应分类/);
+    await other.sheet.onInstall();
+    assert.equal(other.calls.installed.length, 0);
+    return { kinds: labels.size, crossKindInstall: false };
   });
 
   for (const kind of kinds) {

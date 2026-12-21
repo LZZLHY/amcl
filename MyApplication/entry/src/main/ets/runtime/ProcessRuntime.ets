@@ -11,8 +11,8 @@ import { DownloadManager } from 'feature_core';
 import { ValidationTransportPort } from '../devtools/RuntimeDownloadValidation';
 import {
   setDownloadNativeEngine, DownloadNativeEngine,
-  NativeFetchTextResult, NativeTaskInfo, TransferProbeResult,
-  DownloadTaskSpec, DownloadProgressEvent, DownloadCompleteEvent,
+  NativeFetchTextResult, NativeTaskInfo, TransferProbeResult, DownloadExecutionStatus,
+  DownloadTaskSpec, DownloadProgressEvent, DownloadCompleteEvent, DownloadFailedFile,
   copyDownloadFileSpec,
   setForgeNativeBridge, ForgeNativeBridge,
 } from 'feature_core';
@@ -128,6 +128,11 @@ export class EntryDownloadEngine implements DownloadNativeEngine, ValidationTran
   setCaBundle(path: string): void {
     testNapi.downloadSetCaBundle(path);
   }
+  /** 加载器迁库使用异步接口，原同步接口仍服务其它已存在的调用方。 */
+  hashLibrary(path: string): Promise<string> { return testNapi.downloadHashLibrary(path); }
+  publishLibrary(source: string, target: string): Promise<boolean> {
+    return testNapi.downloadPublishLibrary(source, target);
+  }
   computeFileSha1(path: string): string {
     return testNapi.downloadComputeFileSha1(path);
   }
@@ -158,11 +163,25 @@ export class EntryDownloadEngine implements DownloadNativeEngine, ValidationTran
       return cloned;
     })};
     if (spec.activityId !== undefined) copy.activityId=spec.activityId;
+    // 验收回环按原始完整 URL 匹配，不允许压缩分支跳过既有的映射与来源限制。
+    if (spec.objectBatch !== undefined) {
+      const batch = spec.objectBatch;
+      if (spec.files.length || batch.count < 1 || batch.count > 16384) throw new Error('资源批次非法');
+      for (const row of batch.rows.split('\n')) {
+        const hash = row.substring(0, 40), size = Number(row.substring(40));
+        if (!/^[0-9a-f]{40}[0-9]{1,13}$/.test(row)) throw new Error('资源项非法');
+        const relative = hash.substring(0, 2) + '/' + hash;
+        copy.files.push({ localPath: batch.root + '/' + relative, allowedRoot: batch.root,
+          urls: batch.bases.map((base: string): string => this.transportUrl_(base + relative)),
+          orderedVersionDownload: batch.ordered, check: size > 0 ? { sha1: hash, size: size } : { sha1: hash } });
+      }
+      if (copy.files.length !== batch.count) throw new Error('资源项数量不符');
+    }
     return testNapi.downloadCreateTask(copy);
   }
   /** 测量入口逐参交给Native，不能误用fetchText的字符串体积错误作为下载成功。 */
   probeTransfer(url: string, expectedSize: number, sampleBytes: number, timeoutSeconds: number,
-    userAgent: string): Promise<TransferProbeResult> {
+    userAgent?: string): Promise<TransferProbeResult> {
     return testNapi.downloadProbeTransfer(this.transportUrl_(url), expectedSize, sampleBytes, timeoutSeconds, userAgent);
   }
   bindActivity(taskId: number, activityId: number): void {
@@ -200,6 +219,14 @@ export class EntryDownloadEngine implements DownloadNativeEngine, ValidationTran
   }
   listActive(): NativeTaskInfo[] {
     return testNapi.downloadListActive();
+  }
+  /** 完成与清理共用一次状态读取，不为每次观察创建失败对象和 URL 数组。 */
+  queryStatus(taskId: number): DownloadExecutionStatus | null {
+    return testNapi.downloadQueryStatus(taskId);
+  }
+  /** 只读取对应代次的下一批详情，避免大量失败同时在 UI 线程上构造。 */
+  failurePage(taskId: number, epoch: number, offset: number): DownloadFailedFile[] {
+    return testNapi.downloadFailurePage(taskId, epoch, offset);
   }
   queryTask(taskId: number): NativeTaskInfo | null {
     return testNapi.downloadQueryTask(taskId);

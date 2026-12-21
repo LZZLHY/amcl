@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "sourceRepository": "https://github.com/libsdl-org/SDL",
+  "sourceCommit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
+  "license": "Zlib",
+  "licensePath": "LICENSE.txt",
+  "provenance": "Unmodified git blobs read from the exact deps.lock SDL commit; source headers and the complete upstream license are retained.",
+  "files": [
+    {
+      "path": "src/SDL.c",
+      "size": 30591,
+      "sha256": "48654267164c570b6203951ef1336c2d25ff07f4972ed576894cb5ed65561de8",
+      "gitBlob": "32b311861b63e862d1bbfd4edf770ef921d7ddf1",
+      "sourceUrl": "https://github.com/libsdl-org/SDL/blob/d4593c2c1fe695b23d30c7302b6c55ee7003913f/src/SDL.c"
+    },
+    {
+      "path": "src/events/SDL_events.c",
+      "size": 73500,
+      "sha256": "2e391ec8d1c5961caf7f98dc904b3e0e3401f8bf5bdf8174a57538043eb8f2eb",
+      "gitBlob": "e87cd5fc4262daad13c89dfc89a2fb0c5db00134",
+      "sourceUrl": "https://github.com/libsdl-org/SDL/blob/d4593c2c1fe695b23d30c7302b6c55ee7003913f/src/events/SDL_events.c"
+    },
+    {
+      "path": "src/video/SDL_egl.c",
+      "size": 55083,
+      "sha256": "c4b2bb1b23c30a8e7a996290976185541244be72c4c2063e77d53b4b8ef0c5ff",
+      "gitBlob": "539a2aafb8bce16032d9e4e8f92daf1930c1de21",
+      "sourceUrl": "https://github.com/libsdl-org/SDL/blob/d4593c2c1fe695b23d30c7302b6c55ee7003913f/src/video/SDL_egl.c"
+    },
+    {
+      "path": "src/video/SDL_video.c",
+      "size": 205666,
+      "sha256": "48b1c811cc299a88cc8f9f34cbbcbd6fb2fe4cf1ecd14aa7ca1f54e8f6ef4f81",
+      "gitBlob": "4317e1aa66a67ab18c8b8139f19796b20df66755",
+      "sourceUrl": "https://github.com/libsdl-org/SDL/blob/d4593c2c1fe695b23d30c7302b6c55ee7003913f/src/video/SDL_video.c"
+    },
+    {
+      "path": "src/video/openharmony/SDL_openharmonyopengl.c",
+      "size": 2678,
+      "sha256": "7cb3a819b708b413d0a06460e3426a8e62db86049e90a5a2d8f5f78c45c0c09d",
+      "gitBlob": "278c694232712a7aec5a361d92a5ca2da5aba70f",
+      "sourceUrl": "https://github.com/libsdl-org/SDL/blob/d4593c2c1fe695b23d30c7302b6c55ee7003913f/src/video/openharmony/SDL_openharmonyopengl.c"
+    },
+    {
+      "path": "LICENSE.txt",
+      "size": 884,
+      "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
+      "gitBlob": "e9adee4484511b4b1730461679fed21d9b13d88e",
+      "sourceUrl": "https://github.com/libsdl-org/SDL/blob/d4593c2c1fe695b23d30c7302b6c55ee7003913f/LICENSE.txt"
+    }
+  ]
+}

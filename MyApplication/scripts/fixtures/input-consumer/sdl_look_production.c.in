@@ -108,8 +108,10 @@ static void testOrder(void) {
  float dx=0,dy=0;SDL_GetRelativeMouseState(&dx,&dy);CHECK(closeEnough(dx,6.48));
  Uint64 reads=lookSnapshot().legalPollReads;SDL_GetMouseState(NULL,NULL);CHECK(lookSnapshot().legalPollReads==reads);
  SDL_GetMouseState(&dx,&dy);CHECK(lookSnapshot().legalPollReads==reads+1);
- /* 加载者未来全局累计再大，也不能在 grabbed fallback 再发一份。 */
- g_menuX=999;g_menuY=999;OPENHARMONY_PumpHostCursor(&bridge,true);drain();CHECK(eventCount==0);
+ /* 第一笔绝对位置只会建立菜单基线。抓取时不应读取它，连续两笔也不能另发位移。 */
+ g_menuX=25;g_menuY=30;OPENHARMONY_PumpHostCursor(&bridge,true);
+ g_menuX=999;g_menuY=999;OPENHARMONY_PumpHostCursor(&bridge,true);drain();
+ CHECK(!host_baseline_valid&&eventCount==0);
  puts("PASS real SDL ADD/Poll prefix->action->future, cache-before-action and legal getter-only polling");
 }
 static void testReceipts(void) {
@@ -266,8 +268,8 @@ static void testPhysicalCoreAndSdk(void) {
  while(core->nextEvent(coreObserver,&ignored)==AMCL_INPUT_OK){}CHECK(core->closeConsumer(coreObserver)==AMCL_INPUT_OK);
  puts("PASS actual Core acceptance->physical memo->real backend order/device/raw->full SDK cache/ADD/Poll without duplicate math");
 }
-/* 明确的诊断断言标签使compiled withdrawal不能被任意Core/SDK初始化失败冒充。 */
-#define LATENCY_CHECK(x) do { if(!(x)){fprintf(stderr,"SDL_LATENCY_CHECK %s\n",#x);exit(1);} } while(0)
+/* 与控制套件共享行为失败标记，同时保留时延专属标记，区分真正的回执断言和构建故障。 */
+#define LATENCY_CHECK(x) do { if(!(x)){fprintf(stderr,"CHECK failed line %d: SDL_LATENCY_CHECK %s\n",__LINE__,#x);exit(1);} } while(0)
 static void latencyClear(void) {
 #if AMCL_INPUT_TRACE
  AmclInputLatencyV1 records[8];AmclInputLatencyStatsV1 stats;

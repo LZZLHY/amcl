@@ -17,9 +17,7 @@
 // 那个脚本的头部 —— 手改一条而不更新旧链，门禁会红；两边一起改则是**故意改行为**，
 // 那需要单独一批与真机复测，不属于迁移。
 //
-// ⚠️ 两张表的条目数**不同**（LWJGL2 105 / SDL3 106），差的那一条是 PRINT_SCREEN：
-// glfwToLwjgl2Key（Java 侧）没有 GLFW 283 的 case（LWJGL2 的 `Keyboard` 里没有对应键位），
-// 而 SDL 有 SDL_SCANCODE_PRINTSCREEN。这是**旧链既有的**差异，迁移不改它。
+// OHOS 2079 与虚拟 GLFW 283 在 LWJGL2 都落到 Keyboard.KEY_SYSRQ。SDL3 沿用自己的扫描码。
 // ============================================================================
 
 namespace amcl::input {
@@ -107,6 +105,7 @@ bool Lwjgl2MapOhosKey(void*, uint64_t, uint32_t physicalKey,
             case 2075u: mapped = 70; break;
             case 2076u: mapped = 219; break;
             case 2077u: mapped = 220; break;
+            case 2079u: mapped = 183; break;
             case 2080u: mapped = 197; break;
             case 2081u: mapped = 199; break;
             case 2082u: mapped = 207; break;

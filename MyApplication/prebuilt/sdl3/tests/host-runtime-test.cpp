@@ -20,6 +20,7 @@
 #endif
 #define SDL_PLATFORM_OPENHARMONY 1
 #include "SDL_amclhostruntime.h"
+#include "sdl_aux_runtime_abi.h"
 
 using Uint32 = uint32_t;
 using Uint8 = uint8_t;
@@ -76,8 +77,15 @@ static Uint8 SDL_SubsystemRefCount[32];
 static AMCL_SdlHostRuntime SDL_amclHostRuntime;
 static SDL_SpinLock SDL_amclHostLock;
 static SDL_AtomicInt SDL_amclHostMode;
+static SDL_AtomicInt SDL_amclHostPid;
+static SDL_ThreadID SDL_amclHostThread;
+// 该宿主用例验证主游戏身份；辅助服务在本桩中始终不可用。
+static int SDL_AMCL_AuxOperation(const AMCL_SdlHostDescriptor *, Uint32, uint64_t, uint64_t)
+{
+    return AMCL_SDL_HOST_MALFORMED;
+}
 static SDL_AtomicInt SDL_amclHostPumpObserved;
-static std::string descriptor;
+static std::string testDescriptor;
 static bool hasDescriptor = true;
 static thread_local std::string lastError;
 static bool eventsFail = false;
@@ -99,7 +107,7 @@ static bool SDL_CompareAndSwapAtomicInt(SDL_AtomicInt *value, int before, int af
 {
     return value->value.compare_exchange_strong(before, after);
 }
-static const char *SDL_getenv_unsafe(const char *) { return hasDescriptor ? descriptor.c_str() : nullptr; }
+static const char *SDL_getenv_unsafe(const char *) { return hasDescriptor ? testDescriptor.c_str() : nullptr; }
 static bool SDL_SetError(const char *format, ...)
 {
     char buffer[512];
@@ -129,7 +137,7 @@ static int SDL_MostSignificantBitIndex32(Uint32 value)
 }
 static void SDL_InitMainThread() { assert(SDL_MainIsReady); }
 static bool SDL_InitEvents() { ++eventsCalls; return !eventsFail; }
-static bool SDL_VideoInit(const char *) { ++videoCalls; return !videoFail; }
+static bool SDL_InitVideo(const char *) { ++videoCalls; return !videoFail; }
 static void SDL_QuitSubSystem(SDL_InitFlags flags)
 {
     /* 测试只需要验证实际生产 InitSubSystem 失败分支确实撤销所领引用。 */
@@ -148,13 +156,15 @@ static void Reset()
     SDL_MainIsReady = false;
     SDL_MainThreadID = SDL_EventsThreadID = SDL_VideoThreadID = 0;
     SDL_amclHostMode.value = 0;
+    SDL_amclHostPid.value = 0;
+    SDL_amclHostThread = 0;
     SDL_amclHostPumpObserved.value = 0;
     for (auto &count : SDL_SubsystemRefCount) count = 0;
     eventsFail = videoFail = false;
     eventsCalls = videoCalls = 0;
     mainLogs = eventLogs = videoLogs = pumpLogs = 0;
     hasDescriptor = true;
-    descriptor = "1:" + std::to_string(TestPid()) + ":" + std::to_string(TestTid()) + ":73";
+    testDescriptor = "1:" + std::to_string(TestPid()) + ":" + std::to_string(TestTid()) + ":73";
     lastError.clear();
 }
 
@@ -207,14 +217,14 @@ int main()
     assert(SDL_amclHostRuntime.state == 2 && mainLogs == 1);
     assert(SDL_AMCL_RetireHostRuntime() && SDL_AMCL_RetireHostRuntime());
     assert(!SDL_Init(0) && !SDL_AMCL_ValidateEventThread(true));
-    descriptor.back() = '4';
+    testDescriptor.back() = '4';
     assert(!SDL_Init(0));
     hasDescriptor = false;
     assert(!SDL_Init(0));
 
     /* 错误 PID、错误初始线程和已被其他线程认领的 SDL 主线程都不能抢占 owner。 */
     Reset();
-    descriptor = "1:" + std::to_string(TestPid() + 1) + ":" + std::to_string(TestTid()) + ":73";
+    testDescriptor = "1:" + std::to_string(TestPid() + 1) + ":" + std::to_string(TestTid()) + ":73";
     assert(!SDL_Init(0) && SDL_amclHostRuntime.state == 0);
     Reset();
     std::thread firstRejected([] { assert(!SDL_Init(0)); });
@@ -230,7 +240,7 @@ int main()
     Reset();
     assert(SDL_amclHostRuntime.state == 0 && !SDL_MainIsReady && mainLogs == 0);
     assert(SDL_Init(0) && mainLogs == 1);
-    descriptor.back() = '4';
+    testDescriptor.back() = '4';
     assert(!SDL_Init(SDL_INIT_VIDEO) && eventsCalls == 0);
 
     /* main-ready 与子系统成功是不同事实；保留真实 Init 的失败传播及引用计数回滚。 */

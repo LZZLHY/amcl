@@ -86,6 +86,15 @@ static uint64_t actualPresentSequence=0;
 int amclGraphicsReadPresentSequenceV1(uint64_t* out){*out=actualPresentSequence;return mobileGl?1:0;}
 static int recordedPresents=0, observedPresents=0, inputPresents=0;
 static uint64_t presentedInputWindow=0,presentedInputGeneration=0;
+// 记录生产 MakeCurrent 向 SDL 辅助窗口服务提交的目标与撤回时机。这个夹具
+// 不提供真实 EGL 许可或模拟服务的审批结果，不能把请求计为实际呈现。
+static GLFWwindow* proofTarget=nullptr;
+static int proofPublications=0,proofRevocations=0;
+void updateAuxSdlPresentingProof(GLFWwindow* target,bool revoke){
+    proofTarget=target;
+    if(revoke)++proofRevocations;
+    else ++proofPublications;
+}
 static EGLContext driverContext=nullptr;
 static EGLSurface driverSurface=nullptr;
 int gettid(){return tid;}
@@ -135,6 +144,7 @@ int main(){
     GLFWwindow window;
     glfwMakeContextCurrent(&window);
     CHECK(driverOwner==11 && window.contextOwnerTid==11 && g_threadCurrentContext==&window);
+    CHECK(proofTarget==&window && proofPublications==1 && proofRevocations==0);
     GLFWwindow vulkanWindow;
     vulkanWindow.clientAPI=GLFW_NO_API;
     g_errorCallback=ReportError;
@@ -151,9 +161,11 @@ int main(){
     failRelease=false;failApi=true;selectedApi=0;
     glfwMakeContextCurrent(nullptr);
     CHECK(driverOwner==11 && window.contextOwnerTid==11 && g_threadCurrentContext==&window);
+    CHECK(proofTarget==&window && proofPublications==1 && proofRevocations==0);
     failApi=false;
     glfwMakeContextCurrent(nullptr);
     CHECK(driverOwner==0 && window.contextOwnerTid==0 && !g_threadCurrentContext && unbinds==1);
+    CHECK(proofTarget==&window && proofRevocations==1);
     tid=12;selectedApi=0;
     glfwMakeContextCurrent(&window);
     CHECK(driverOwner==12 && window.contextOwnerTid==12 && g_threadCurrentContext==&window);

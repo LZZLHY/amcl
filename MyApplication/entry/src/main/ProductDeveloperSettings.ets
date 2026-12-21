@@ -1,4 +1,5 @@
 import { ThemeColors, DiagnosticPolicy, AppLogger } from 'commons'
+import { SettingsValueRow } from './ets/components/SettingsPrimitives'
 
 /** 开发产品的具名探针入口随本产品编译；设置页与系统 Skill 共用同一组目的页。 */
 export function developerToolRoute(tool: string): string {
@@ -18,16 +19,12 @@ export struct ProductDeveloperSettings {
   build() {
     Column() {
       if (DiagnosticPolicy.hasTestHooks()) {
-        Row() {
-          Text('开发者工具').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1)
-          Text('›').fontSize(22).fontColor(this.theme.textSecondary)
-        }
-        .width('100%').height(56).alignItems(VerticalAlign.Center)
-        .onClick(() => {
+        // 使用与诊断分组一致的行高和箭头，路由仍由当前产品决定。
+        SettingsValueRow({ title: '开发者工具', theme: this.theme, onAction: (): void => {
           this.getUIContext().getRouter().pushUrl({ url: developerToolRoute('tools') }).catch((e: Error) => {
             AppLogger.error('DeveloperSettings', '打开开发者工具失败', e)
           })
-        })
+        } })
       }
     }.width('100%')
   }

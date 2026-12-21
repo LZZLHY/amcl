@@ -16,17 +16,13 @@
 #   CMAKE_BUILD_TYPE=Release — 上游按它切符号可见性（Release=hidden）。
 #
 # 前置（不满足会 fail-fast）：
-#   * prebuilt/mobilegl/src 是 amcl/ohos 分支的 checkout（含 8 个已初始化 submodule）
+#   * prebuilt/mobilegl/src 与 deps.lock 的 fork 提交和嵌套构建依赖一致。
 #   * src/3rdparty/glslang/External/spirv-tools(@known_good) + external/spirv-headers(@known_good)
 #   * PATH 上有 python 3.x（SPIRV-Tools 构建期生成表）
 
 param(
     [switch]$Reconfigure,
-    # 把 strip 后产物拷进 entry/libs/arm64-v8a/（已 gitignore），供本地装机跑
-    # RenderPage 的 MobileGL 出帧探针（Phase 2a）。
-    # ⛔ 发布 HAP 是否携带 libmobilegl.so 是未决产品决策 D3（deps.lock [mobilegl] 注释）：
-    #    本开关只服务本地验证；发布构建前删掉该文件（gitignore 保证它进不了 git，
-    #    但 hvigor 打包不看 git —— 文件在就会被打进去）。
+    # 将锁定指纹的库暂存到 entry/libs，供产品的图形制品装包门禁读取。
     [switch]$DeployToLibs,
     [string]$BuildDir = ''
 )
@@ -63,13 +59,9 @@ foreach ($p in @($Cmake, $Ninja, $Toolchain, $SrcDir)) {
 }
 
 # ---------- [2/6] 前置自检（fail-fast 优于 configure 半途死） ----------
-$SpirvTools   = Join-Path $SrcDir '3rdparty\glslang\External\spirv-tools'
-$SpirvHeaders = Join-Path $SpirvTools 'external\spirv-headers'
-foreach ($p in @($SpirvTools, $SpirvHeaders)) {
-    if (-not (Test-Path (Join-Path $p 'CMakeLists.txt'))) {
-        throw "glslang External 依赖缺失: $p （按 src/3rdparty/glslang/known_good.json 的 pin 克隆）"
-    }
-}
+# 已验 ELF 的轻量消费由装包门禁负责。源码重编必须核实两个 External 的 Git 身份。
+& node (Join-Path $RepoRoot 'scripts/prepare-mobilegl-source.mjs') --check
+if ($LASTEXITCODE -ne 0) { throw 'MobileGL source dependencies failed verification' }
 $python = (Get-Command python -ErrorAction SilentlyContinue)
 if (-not $python) { throw 'PATH 上无 python（SPIRV-Tools 构建期生成表需要）' }
 
@@ -106,6 +98,8 @@ Write-Host "== [3/6] cmake configure -> $BuildDir" -ForegroundColor Cyan
     '-DOHOS_STL=c++_static' `
     '-DCMAKE_BUILD_TYPE=Release' `
     "-DCMAKE_MAKE_PROGRAM=$Ninja" `
+    '-DMOBILEGL_BUILD_DISAGGREGATED=OFF' `
+    '-DMOBILEGL_BUILD_DISAGGREGATED_INPROC=OFF' `
     '-DMOBILEGL_ENABLE_LTO=OFF'
 if ($LASTEXITCODE -ne 0) { throw "cmake configure 失败 (EXIT=$LASTEXITCODE)" }
 

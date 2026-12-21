@@ -345,6 +345,20 @@ class ExternalControlReader {
       }
       for (const value of array(data['directionList'])) {
         const raw=object(value), item=this.positioned(raw,'fcl',true); item.controlGroupId=groupId
+        // 移动摇杆只在游戏内有输入语义。菜单专属控件保留在编辑器，禁止反转成游戏内移动。
+        const scene = string(object(raw['baseInfo'])['visibilityType'], 'ALWAYS').toUpperCase()
+        if (scene === 'IN_MENU') {
+          item.type = ControlType.JOYSTICK
+          item.keyOrMouse = 0
+          item.keys = []
+          item.menuOnly = true
+          item.grabbedOnly = false
+          item.hidden = true
+          this.controls.push(item)
+          this.note('菜单专属方向控件不能用于局内移动，已隐藏保留，可在编辑器调整')
+          continue
+        }
+        if (scene !== 'IN_GAME' && scene !== 'ALWAYS') throw new Error('FCL 方向控件场景枚举未知')
         this.joystick(item,raw,'fcl')
       }
     }

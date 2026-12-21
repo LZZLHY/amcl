@@ -128,6 +128,12 @@ try {
   put(root, 'versions/Chosen/mods/needed.jar', 'mod');
   assert.deepEqual(Array.from(I.discoverInstanceDataRoots(root, 'Chosen'), c => c.path), ['versions/Chosen']);
   assert.equal(I.parseInstancePackage(root, 'instance', 'Chosen').plan.overrideDirs[0], 'versions/Chosen');
+  // 完整包只过滤根描述，保留资源包和数据包内部的实际同名内容。
+  for(const name of ['pack.json','manifest.json','modrinth.index.json']){
+    assert.equal(I.isInstanceContentPath(name),false);
+    assert.equal(I.isInstanceContentPath('resourcepacks/Example/assets/demo/models/item/'+name),true);
+  }
+  assert.equal(I.isInstanceContentPath('config/accounts.json'),false);
   for (const denied of ['HMCL.jar', 'HMCL-3.16.4.jar', 'hmcl.json', 'PCL2.jar', 'Launcher.jar', 'jre-17.0.12/bin/java', 'jdk-21/bin/javac']) assert.equal(I.isInstanceContentPath(denied), false, denied);
   for (const allowed of ['mods/HMCL-3.16.4.jar', 'mods/Launcher.jar', 'config/hmcl.json', 'unknown-mod-data/data.jar', 'jre-local-data/world.bin']) assert.equal(I.isInstanceContentPath(allowed), true, allowed);
   passed('root launcher JAR/config and versioned Java do not create fake shared roots or suppress ordinary mod data');

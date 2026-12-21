@@ -240,6 +240,8 @@ export function parseModrinthIndex(jsonText: string): ParsedModpack {
   }
 
   let files: ModpackFile[] = [];
+  // 同路径的不同内容仍须拒绝。大清单用集合一次判重，避免在每个条目上重扫前缀。
+  const targets = new Set<string>();
   let rawFiles: MrIndexFile[] = raw.files ?? [];
   for (let f of rawFiles) {
     let rawPath: string = f.path ?? '';
@@ -278,9 +280,10 @@ export function parseModrinthIndex(jsonText: string): ParsedModpack {
     }
     if (file.sha1 === undefined) throw new Error('Modrinth 文件缺少必需的 SHA-1：' + path);
     if (!Number.isSafeInteger(file.size) || file.size < 0) throw new Error('清单文件大小无效：' + path);
-    if (files.some((existing: ModpackFile): boolean => existing.path === path)) {
+    if (targets.has(path)) {
       throw new Error('整合包清单包含重复目标路径：' + path);
     }
+    targets.add(path);
     files.push(file);
   }
 

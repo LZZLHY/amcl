@@ -10,18 +10,19 @@ AMCL is an independent third-party Minecraft: Java Edition launcher for HarmonyO
 
 **AMCL Launcher is an independent third-party project. It is not an official Minecraft product and is not affiliated with Mojang, Microsoft, Xbox, NetEase or Huawei.**
 
-## Microsoft sign-in and AppID migration
+## Sign-in options in the public source and installer
 
-**The sign-in details here apply to the public source only.** This branch supports Microsoft accounts exclusively. For installers distributed on the website and GitHub, check the release notes for that version. A build from this branch cannot reproduce an installer with additional sign-in methods.
+**The 1.0.9 public source supports Microsoft sign-in only.** The official universal sideload installer retains the 1.0.8 Microsoft sign-in flow, offline profiles, third-party skin server accounts and local appearances. The two builds use different Microsoft application registrations.
 
-The public main branch now contains the reviewed Microsoft sign-in migration candidate. It uses Microsoft device authorization and checks Java Edition entitlement and the matching player profile online before each new game. Alternative authentication paths, authentication injectors and unofficial cape paths have been removed from this candidate source.
+The public source uses Microsoft device authorization and checks Java Edition entitlement and the matching player profile online before each new game.
 
-This change migrates an existing Minecraft Services AppID to a replacement AppID owned by a personal Microsoft account because the previous developer tenant is retiring. The replacement AppID is awaiting Mojang review. See the [Microsoft sign-in review](docs/account-review.md) and [Chinese review guide](docs/account-review.zh-CN.md) for source locations and validation scope.
+The [Microsoft sign-in review](docs/account-review.md) and [Chinese review guide](docs/account-review.zh-CN.md) cover the public source only.
 
-Existing published artifacts retain their original release identity. Merging this source does not rebuild or replace an already published installer.
+See the [build instructions](docs/en/build.md) before compiling the public project. The source commit in its manifest identifies the Microsoft-only export source.
 
 Back up worlds before changing game accounts. A different player UUID can affect inventory, location and server progress. Never share passwords, sign-in codes, tokens or complete authorization links.
-## First launch on the released 1.0.8 build
+
+## Installation and first launch
 
 1. **Install the launcher.** Choose the stable universal sideload package on the download page, or open the latest stable GitHub release and download the asset with `sideload` and `unsigned.hap` in its name. Sign the HAP for your device before installing it. To try a preview, look for the **Pre-release** label in the release list. [Illustrated sideloading guide](https://amcl.lovedhy.cn/docs/install-hokit-en) · [All releases](https://github.com/LZZLHY/amcl/releases)
 2. **Choose a game account.** Sign in with a Microsoft account that owns Minecraft: Java Edition.

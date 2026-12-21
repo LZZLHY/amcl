@@ -20,6 +20,8 @@ const pass = name => { count++; console.log('PASS: ' + name); };
 function fixture() {
   const core = {};
   const load = loader({ commons: { AppLogger: log }, feature_core: core,
+    // 非商店进程仍导入消息限制的包信息接口，无本地限制时不会查询安装包。
+    '@kit.AbilityKit': {},
     'entry/ProductBuildProfile': { ProductBuildProfile: { storeChannel: false } },
     feature_system: {} });
   Object.assign(core, load('feature_core/src/main/ets/download/ProcessActivityCoordinator.ets'));

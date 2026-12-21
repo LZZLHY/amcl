@@ -12,6 +12,30 @@ export interface LocalVersionInventory {
   committedPending?: string[];
 }
 
+// 首显库存和提交前即时复核共用元数据资格，不能只按 JAR 大小猜测实例。
+function validInstanceJson(text: string): boolean {
+  const json = JSON.parse(text) as Record<string, Object>;
+  return !!json && typeof json['id'] === 'string' && (json['id'] as string).length > 0 &&
+    ((typeof json['mainClass'] === 'string' && (json['mainClass'] as string).length > 0) ||
+     (typeof json['inheritsFrom'] === 'string' && (json['inheritsFrom'] as string).length > 0));
+}
+
+/** 只复核单个明确目标，列表首次扫描仍异步执行。目录、JAR 或版本描述替换后旧准备结果失效。 */
+export function installedTargetIdentity(root: string, name: string): string {
+  if (!root || !name || name.startsWith('.') || name === 'download-temp' || name.includes('/') || name.includes('\\')) return '';
+  try {
+    const dir = root + '/versions/' + name;
+    const file = dir + '/' + name;
+    const directory = fs.lstatSync(dir), jar = fs.lstatSync(file + '.jar'), json = fs.lstatSync(file + '.json');
+    if (!directory.isDirectory() || directory.isSymbolicLink() || !jar.isFile() || jar.isSymbolicLink() ||
+      !json.isFile() || json.isSymbolicLink() || !isVersionInstalled(root, name) ||
+      !validInstanceJson(fs.readTextSync(file + '.json'))) return '';
+    // SDK 的 ino / mtimeNs 是 bigint。直接 JSON.stringify 会抛异常，转成 number 又会丢失高位。
+    return JSON.stringify([root, name, String(directory.ino), String(jar.ino), String(jar.size),
+      String(jar.mtimeNs ?? jar.mtime), String(json.ino), String(json.size), String(json.mtimeNs ?? json.mtime)]);
+  } catch (_) { return ''; }
+}
+
 /** 读取与首页一致的 JAR/元数据判据，保留旧安装及残留目录，最后应用用户保存的顺序。 */
 export async function readLocalVersionInventory(root: string, currentOrder: () => string[]): Promise<LocalVersionInventory> {
   const versionsDir = root + '/versions';
@@ -50,12 +74,7 @@ export async function readLocalVersionInventory(root: string, currentOrder: () =
       let jsonOk = false
       if (jarOk) {
         try {
-          let jsonText = await fs.readText(jsonPath)
-          let obj = JSON.parse(jsonText) as Record<string, Object>
-          let hasId = obj['id'] !== undefined && obj['id'] !== null
-          let hasMainClass = obj['mainClass'] !== undefined && obj['mainClass'] !== null
-          let hasInheritsFrom = obj['inheritsFrom'] !== undefined && obj['inheritsFrom'] !== null
-          jsonOk = hasId && (hasMainClass || hasInheritsFrom)
+          jsonOk = validInstanceJson(await fs.readText(jsonPath));
         } catch (e) { /* json missing or malformed */ }
       }
 

@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -295,6 +296,27 @@ void NetThread::beginTransportAttempt(HostAdmissionLease* admission) {
     attempt_admission_ = admission;
     attempt_initial_done_ = done();
     attempt_health_reported_ = false;
+    const auto& check = task_->checker();
+    // 只有已知大小和完整摘要、能从非零位置续传的普通大文件参与。
+    // 单连接断流与大文件分段换源共用内容身份门槛，顺序源、短时授权和重验一律排除。
+    const bool verified_content =
+        check.expected_size >= 1024 * 1024 && check.expected_sha1.size() == 40 &&
+        std::all_of(check.expected_sha1.begin(), check.expected_sha1.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        }) && check.expected_size == task_->fileSize() && !task_->hasAuthorizationPolicy() &&
+        !task_->requiresSingleSourceRecheck() && !task_->usesOrderedVersionDownload() &&
+        attempt_content_source_ && !attempt_content_source_->no_range_support.load(std::memory_order_acquire);
+    suffix_eligible_ = verified_content && !suffix_handoff_used_ && start_ == 0 && end() < 0;
+    // 仅普通大文件的真实分段请求值得跨窗比较。单连接 full GET、顺序源、高并发、
+    // 授权工件和校验失败后的整源复验保留原有策略。重定向不继承前一跳的速度。
+    range_window_at_ = verified_content && check.expected_size >= 16 * 1024 * 1024 &&
+        !task_->isHighParallel() && end() >= start_ ? now : 0;
+    range_window_bytes_ = attempt_initial_done_;
+    range_previous_bps_ = -1;
+    range_peak_bps_ = 0;
+    range_requested_end_ = -1;
+    live_retry_source_ = -1;
+    if (range_attempt_started_ > 0) publishRangeSample(0, 0);
     callback_stop_reason_.store(CallbackStopReason::None, std::memory_order_release);
     ordered_read_timeout_ms_ = task_->usesOrderedVersionDownload()
         ? versionReadTimeoutMs(attempt_content_source_ ? attempt_content_source_->fail_count.load(std::memory_order_relaxed) : 0)
@@ -581,6 +603,8 @@ size_t NetThread::onWrite(char* ptr, size_t sz, size_t nmemb, void* userdata) {
         written += static_cast<size_t>(w);
     }
 
+    // worker 与 CURLM 共用此处，统计实际成功写入的正文，不把恢复前缀再次计入本次接收。
+    self->task_->recordReceived(static_cast<int64_t>(written));
     self->done_.fetch_add(written, std::memory_order_acq_rel);
     if (written > 0) {
         if (!self->attempt_content_source_) self->content_unknown_ = true;
@@ -674,6 +698,56 @@ size_t NetThread::onHeader(char* ptr, size_t sz, size_t nmemb, void* userdata) {
     return n;
 }
 
+/** 范围样本对同文件的其它段可见。只在发布/读取标量时持锁，退出后才允许查询 NetFile。 */
+void NetThread::publishRangeSample(int64_t now, int64_t rate) {
+    std::lock_guard<std::mutex> lk(last_used_source_mu_);
+    range_sample_at_ = now;
+    range_sample_bps_ = rate;
+    range_sample_source_ = currentSourceId();
+}
+
+int64_t NetThread::stableRangeBps(int64_t now, int& source_id) const {
+    std::lock_guard<std::mutex> lk(last_used_source_mu_);
+    const int64_t age_limit = state() == NetState::Finished ? 12000 : 3500;
+    source_id = range_sample_source_;
+    return range_sample_at_ > 0 && now >= range_sample_at_ && now - range_sample_at_ <= age_limit
+        ? range_sample_bps_ : 0;
+}
+
+/** 只观察正常请求刚刚写盘的有效字节，不发探测 GET。先复核发送时的完整窗口，
+ * 动态缩段只改变后续写入上限。两个窗口都慢才考虑让位，已经换过的段仍可提供快样本。 */
+bool NetThread::tryRangeHandoff(int64_t now, int64_t written) {
+    if (range_window_at_ <= 0 || now - range_window_at_ < 2000 || range_requested_end_ < start_) return false;
+    const auto span = now - range_window_at_;
+    const auto delta = written - range_window_bytes_;
+    range_window_at_ = now;
+    range_window_bytes_ = written;
+    if (delta <= 0 || span > 5000 || hdr_status_code_.load(std::memory_order_acquire) != 206 ||
+        !response_content_range_valid_.load(std::memory_order_acquire) ||
+        response_content_range_start_.load(std::memory_order_acquire) != start_ + attempt_initial_done_ ||
+        response_content_range_end_.load(std::memory_order_acquire) != range_requested_end_ ||
+        response_content_range_total_.load(std::memory_order_acquire) != task_->fileSize() ||
+        state() != NetState::Downloading || writeErrno() != 0 || isAborted()) {
+        range_previous_bps_ = -1;
+        publishRangeSample(0, 0);
+        return false;
+    }
+    const int64_t current = delta * 1000 / span;
+    range_peak_bps_ = std::max(range_peak_bps_, current);
+    const auto previous = range_previous_bps_;
+    range_previous_bps_ = current;
+    if (previous < 0) return false;
+    publishRangeSample(now, std::min(previous, current));
+    if (coldSourceYieldUsed() || written - attempt_initial_done_ < 256 * 1024) return false;
+    const auto remain = end() - start_ + 1 - written;
+    const int target = task_->claimFasterRange(*this, now, std::max(previous, current), remain, range_peak_bps_);
+    if (target < 0 || isAborted()) return false;
+    live_retry_source_ = target;
+    cold_yield_used_.store(true, std::memory_order_release);
+    callback_stop_reason_.store(CallbackStopReason::PeerRebalance, std::memory_order_release);
+    return true;
+}
+
 int NetThread::onProgress(void* userdata, int64_t /*dltotal*/, int64_t /*dlnow*/,
                           int64_t /*ultotal*/, int64_t /*ulnow*/) {
     auto* self = static_cast<NetThread*>(userdata);
@@ -696,6 +770,10 @@ int NetThread::onProgress(void* userdata, int64_t /*dltotal*/, int64_t /*dlnow*/
             self->speed_.last_done.store(curr_done, std::memory_order_release);
             self->speed_.last_speed_bps.store(bps, std::memory_order_release);
         }
+
+        // 调度提示只影响性能。任何同步异常都保留本次传输，不越过 C 回调边界。
+        try { if (self->tryRangeHandoff(now, curr_done)) return 1; }
+        catch (...) { self->range_window_at_ = 0; }
 
         // 新增普通冷段的发现成本必须有界：只看另一个已成功填满的Range段样本，
         // 不把旧recordSample中的中止/部分响应当完成证明。当前速率使用本次perform
@@ -783,19 +861,31 @@ int NetThread::onProgress(void* userdata, int64_t /*dltotal*/, int64_t /*dlnow*/
     int64_t baseline = last_recv > 0
         ? last_recv
         : self->transfer_start_ms_.load(std::memory_order_relaxed);
-    if (self->ordered_slow_read_ || (baseline > 0 && now - baseline > stall_ms)) {
+    // 首个连接已有实质前缀，剩余部分连续六秒完全没有正文才提前重连一次。
+    // 小归档在 908012 / 2005576 也可能断流，只看可复用的字节和剩余代价，不设百分比门槛。
+    // 只比较单次接收间隔，不限制总时长，不因别的文件更快而打断缓慢但持续的下载。
+    const int64_t written = self->done();
+    const bool suffix_stall = self->suffix_eligible_ && last_recv > 0 && written > self->attempt_initial_done_ &&
+        written >= 256 * 1024 && written < fsz && fsz - written <= 4 * 1024 * 1024 &&
+        self->end() < 0 && now - last_recv >= 6000;
+    if (self->ordered_slow_read_ || suffix_stall || (baseline > 0 && now - baseline > stall_ms)) {
         NetState st = self->state_.load(std::memory_order_relaxed);
         // Connecting/Reading 也要掐：TTFB 卡死的连接同样必须让位，否则文件永不收敛。
         if (st == NetState::Downloading || st == NetState::Reading ||
             st == NetState::Connecting) {
-            if (self->ordered_slow_read_) {
+            if (suffix_stall) {
+                self->suffix_handoff_used_ = true;
+                AMCL_LOG_I(LOG_TAG, "verified suffix stalled: idle_ms=%{public}lld done=%{public}lld expected=%{public}lld",
+                    (long long)(now - last_recv), (long long)written, (long long)fsz);
+            } else if (self->ordered_slow_read_) {
                 AMCL_LOG_W(LOG_TAG, "version segment read interval exceeded the low-speed threshold, switching source");
             } else {
                 AMCL_LOG_W(LOG_TAG,
                     "stall detected: no data for %{public}lldms (limit %{public}lldms, first_byte=%{public}d), aborting transfer",
                     (long long)(now - baseline), (long long)stall_ms, last_recv > 0 ? 1 : 0);
             }
-            self->callback_stop_reason_.store(CallbackStopReason::NoProgress, std::memory_order_release);
+            self->callback_stop_reason_.store(suffix_stall ? CallbackStopReason::SuffixReconnect :
+                CallbackStopReason::NoProgress, std::memory_order_release);
             return 1; // 无进展超时仍允许真实网络故障回退。
         }
     }
@@ -879,12 +969,21 @@ DownloadExceptionPtr NetThread::performOnce(NetSourcePtr source, CURL* easy) {
     // Track the byte offset represented by the final request. A server returning 200 to
     // any resumed request (including start=0, done>0) sends bytes from offset zero and
     // would otherwise be appended into the staging file.
+    // 把重连属性固定在这次逻辑请求上。镜像常以 302 指回正文 CDN，每跳 reset 后
+    // 都要沿用新连接和精确区间。没有真正发出请求时不能消耗这次接续机会。
+    const bool recover_suffix = fresh_suffix_attempt_ && done() > 0 && start_ == 0 && end() < 0 &&
+        !task_->hasAuthorizationPolicy() && !task_->requiresSingleSourceRecheck() &&
+        !task_->usesOrderedVersionDownload() && !source->no_range_support.load(std::memory_order_acquire);
+    const bool renew_range = fresh_range_attempt_ && !task_->hasAuthorizationPolicy() &&
+        !task_->requiresSingleSourceRecheck() && !task_->usesOrderedVersionDownload();
     bool range_was_requested = false;
     int64_t requested_offset = 0;
     int64_t requested_end = -1;
     const auto applyCurrentRange = [&]() {
         const int64_t current_done = done_.load(std::memory_order_acquire);
-        const int64_t request_end = end_.load(std::memory_order_acquire);
+        // 只限定本次 HTTP 请求，保持原分段边界和 .part 元数据不变。沿用每跳 Content-Range 核验。
+        const int64_t request_end = recover_suffix && current_done > 0
+            ? task_->checker().expected_size - 1 : end_.load(std::memory_order_acquire);
         requested_offset = (current_done >= 0 && start_ <= INT64_MAX - current_done)
             ? start_ + current_done : INT64_MAX;
         // Content-Range 必须与真正发出的 HTTP Range 对齐。动态拆分可能在
@@ -999,6 +1098,7 @@ DownloadExceptionPtr NetThread::performOnce(NetSourcePtr source, CURL* easy) {
             // 共享配置代次在此提交边界核对；锁不跨下面的同步网络IO。
             if (prepareContentSource(source)) applyCurrentRange();
             beginTransportAttempt(&admission);
+            if (range_was_requested && !relay_plan.via_relay) range_requested_end_ = requested_end;
             return true;
         });
         if (!submitted) {
@@ -1008,6 +1108,13 @@ DownloadExceptionPtr NetThread::performOnce(NetSourcePtr source, CURL* easy) {
             return makeException(ErrorKind::ConnectionError, "relay configuration changed before submission");
         }
         if (relay_plan.fallback) relayDirectRetrySubmitted();
+        // 只在原请求确已退出、下一次 HTTP 已通过主机和授权准入后换连接。
+        // 不增加并发，不更换来源清单，不跨过重试上限，也不丢弃已经写入的 Range 前缀。
+        if ((recover_suffix || renew_range) && done() > 0) {
+            curl_easy_setopt(easy, CURLOPT_FRESH_CONNECT, 1L);
+        }
+        fresh_range_attempt_ = false;
+        fresh_suffix_attempt_ = false;
         const int64_t before = done();
         rc = curl_easy_perform(easy);
         endTransportAttempt();
@@ -1396,9 +1503,10 @@ DownloadExceptionPtr NetThread::performOnce(NetSourcePtr source, CURL* easy) {
     auto outcome = perform();
     // peer再分配是本地调度决定，HTTP206且已交付正文不能被登记为网关故障；否则
     // 每次短时慢尾都会强制直连，甚至积累网关熔断。真实无进展/网络/HTTP错误仍走原回退。
-    const bool peer_rebalance = terminal_rc == CURLE_ABORTED_BY_CALLBACK && outcome &&
-        outcome->kind == ErrorKind::AbortedByUser && callbackStopReason() == CallbackStopReason::PeerRebalance;
-    if (terminal_via_relay && !admission_deferred_ && !isAborted() && !peer_rebalance && writeErrno() == 0 &&
+    const bool local_handoff = terminal_rc == CURLE_ABORTED_BY_CALLBACK && outcome &&
+        outcome->kind == ErrorKind::AbortedByUser && (callbackStopReason() == CallbackStopReason::PeerRebalance ||
+        callbackStopReason() == CallbackStopReason::SuffixReconnect);
+    if (terminal_via_relay && !admission_deferred_ && !isAborted() && !local_handoff && writeErrno() == 0 &&
         (!outcome || !isLocalTransportFailure(outcome->kind))) {
         if (!outcome) {
             relayNoteSuccess();
@@ -1559,7 +1667,9 @@ void NetThread::run(CURL* reusable_easy) {
             cold_attempt_started_ms_ = attempt_started;
             cold_attempt_base_done_ = attempt_done_before;
         }
+        range_attempt_started_ = task_->fileSize() >= 16 * 1024 * 1024 && end() >= start_ ? nowMs() : 0;
         auto ex = performOnce(src, easy);
+        if (ex && range_attempt_started_ > 0) publishRangeSample(0, 0);
         const int64_t attempt_elapsed = cold_source_sampling_ ? std::max<int64_t>(0, nowMs() - attempt_started) : 0;
         if (admission_deferred_) {
             current_source_id_.store(-1, std::memory_order_release);
@@ -1576,6 +1686,8 @@ void NetThread::run(CURL* reusable_easy) {
         // 本地调度。只有原始结果确为callback中止时才走中性peer路径。
         const bool local_peer_rebalance = ex && ex->native_code == CURLE_ABORTED_BY_CALLBACK &&
             ex->kind == ErrorKind::AbortedByUser && callbackStopReason() == CallbackStopReason::PeerRebalance && !user_aborted;
+        const bool local_suffix_reconnect = ex && ex->native_code == CURLE_ABORTED_BY_CALLBACK &&
+            ex->kind == ErrorKind::AbortedByUser && callbackStopReason() == CallbackStopReason::SuffixReconnect && !user_aborted;
 
         // progress callback 的主动 stall 中止不是用户取消，先归一成 Timeout，确保下面的
         // attempt 进度分类、主机熔断和源级策略看到的是同一种瞬时网络错误。
@@ -1616,7 +1728,7 @@ void NetThread::run(CURL* reusable_easy) {
         const bool family_retry = family_retry_pending_.load(std::memory_order_acquire);
         // 这里只用于日志；真实主机健康已在每个 hop 内按实际连接结算。
         const bool penalize_host = !transport_healthy && transient_transport_error &&
-            !user_aborted && !attempt_made_progress && !family_retry && !local_peer_rebalance;
+            !user_aborted && !attempt_made_progress && !family_retry && !local_peer_rebalance && !local_suffix_reconnect;
         if (ex) {
             const int64_t deadline = retryDeadlineMs();
             AMCL_LOG_I(LOG_TAG,
@@ -1634,6 +1746,15 @@ void NetThread::run(CURL* reusable_easy) {
             engine.penalizeHost(effective_host);
         }
         if (!ex) {
+            // 新连接可能早于两个采样窗填满整个区间。这时只保留足量、通过区间校验的
+            // 完成样本。计时包含等待、握手与重定向，不把已经存在的断点算成新吞吐。
+            if (range_window_at_ > 0 && range_requested_end_ >= start_ && range_attempt_started_ > 0 &&
+                !user_aborted && attempt_bytes >= 1024 * 1024 && writeErrno() == 0 &&
+                hdr_status_code_.load(std::memory_order_relaxed) == 206 && length() > 0 && done() >= length() &&
+                src->range_verified.load(std::memory_order_acquire) && !task_->requiresSingleSourceRecheck()) {
+                const auto finished = nowMs();
+                publishRangeSample(finished, attempt_bytes * 1000 / std::max<int64_t>(20, finished - range_attempt_started_));
+            }
             // 完成证明与旧评分严格分开。只发布本次新增而非段总done，准入/全部跳转均
             // 包含在同一perform跨度；>=256KiB由NetSource再次验证，微小续传不制造高速。
             // 段样本完成不表示已通过整个文件SHA，最终发布仍由NetFile强摘要终检控制。
@@ -1701,7 +1822,22 @@ void NetThread::run(CURL* reusable_easy) {
             continue;
         }
 
+        if (local_suffix_reconnect) {
+            // 主动接续不是源失败。先试已经交付前缀的原候选，避免镜像再跳回同一主机。
+            // 仍按实际请求扣预算，冷却、取消、区间和内容终检均沿用正常路径。
+            // 此时已排除用户取消、区间错误与写盘异常，才为下一次请求登记重连。
+            fresh_suffix_attempt_ = true;
+            same_source_retry = src;
+            continue;
+        }
+
         if (local_peer_rebalance) {
+            // 只有 curl 确为本地调度退出，且 Range 和写盘检查通过后，才把候选交给原
+            // pickBestSource。准入、限额、冷却和取消仍由同一执行器负责，重新请求只接余下字节。
+            if (live_retry_source_ >= 0) {
+                cold_retry_source_idx_.store(live_retry_source_, std::memory_order_release);
+                fresh_range_attempt_ = true;
+            }
             // 持续慢尾只建议重新选择连接，不证明逻辑源失败。保留已写前缀、真实请求
             // 计数和无进展deadline，按原吞吐评分重新选源；不可套用Timeout两次永久
             // 淘汰，更不能为了调度清掉另一真实故障建立的直连恢复链。

@@ -269,12 +269,13 @@ export class VersionParser {
     }
     // minecraftArguments（MC 1.12 及以下格式）
     else if (data.minecraftArguments) {
-      result.gameArgs = data.minecraftArguments.split(' ')
+      // 多余空白不应在旧版选项与其占位值之间凭空插入空参数。
+      result.gameArgs = data.minecraftArguments.trim().split(/\s+/)
     }
 
     // libraries
     for (let lib of data.libraries) {
-      if (!VersionParser.checkLibraryRules(lib.rules)) continue
+      if (!VersionParser.checkLibraryRules(lib.rules, lib.name)) continue
       if (lib.downloads && lib.downloads.artifact && lib.downloads.artifact.path) {
         result.libraries.push(lib.downloads.artifact.path)
       } else {
@@ -333,31 +334,22 @@ export class VersionParser {
    * 检查 library rules（os 过滤）
    * 返回 true 表示此 library 应该被包含
    */
-  static checkLibraryRules(rules: LibraryRule[] | undefined): boolean {
-    if (!rules || rules.length === 0) return true
-
-    let dominated = false
-    let dominated_by_allow = false
-
-    for (let rule of rules) {
-      if (rule.os && rule.os.name) {
-        // 有 os 限定
-        let osMatch = (rule.os.name === 'linux') // HarmonyOS 伪装为 Linux
-        if (rule.action === 'allow') {
-          if (osMatch) dominated_by_allow = true
-          dominated = true
-        } else if (rule.action === 'disallow') {
-          if (osMatch) return false
-        }
-      } else {
-        // 无 os 限定
-        if (rule.action === 'allow') dominated_by_allow = true
-        dominated = true
-      }
+  static checkLibraryRules(rules: Object | undefined, coordinate: string = ''): boolean {
+    // macOS 桥接类被客户端直接引用，项目已有原生替身。下载、启动与校验必须同时保留 Java 侧。
+    if (coordinate && coordinate.indexOf('java-objc-bridge') >= 0) return true
+    if (!Array.isArray(rules) || rules.length === 0) return true
+    let hasAllow: boolean = false
+    let matches: boolean = false
+    for (const item of rules as LibraryRule[]) {
+      if (!item) continue
+      const applicable: boolean = !item.os || !item.os.name || item.os.name === 'linux'
+      if (item.action === 'disallow' && applicable) return false
+      if (item.action !== 'allow') continue
+      hasAllow = true
+      if (applicable) matches = true
     }
-
-    if (dominated) return dominated_by_allow
-    return true
+    // 兼容既有清单：单独排除其它平台不限制 Linux，有允许列表时必须至少命中一条。
+    return !hasAllow || matches
   }
 
   /**

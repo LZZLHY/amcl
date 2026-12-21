@@ -35,7 +35,7 @@ const pageMethods=['openDetail','prefetchDetail','pickDetailVersion','buildDecla
   'toggleDetailDep','selectAllDetailDeps','closeDetail','detailInteractionActive_',
   'invalidateDetailWork_','resetDetailState_',
   'onDetailWillDisappear_','onDetailDidDisappear_','switchDetailSource','confirmInstallFromSheet',
-  'usesCustomResourceSave_','currentBrowseKind_'];
+  'usesCustomResourceSave_','currentBrowseKind_','kindLabelOf'];
 const sheetMethods=['mcGroups','selectedGroupVersions','versionSupportsMc','canInstall','depRenderKey'];
 const code=naming+'\nclass Page {\n'+pageMethods.map(name=>method(pageSource,name)).join('\n')
   +'\n}\nclass Sheet {\n'+sheetMethods.map(name=>method(sheetSource,name)).join('\n')+'\n}\nexports.Page=Page;exports.Sheet=Sheet;';
@@ -44,7 +44,7 @@ assert.equal((transpiled.diagnostics??[]).filter(item=>item.category===ts.Diagno
 const exported={};
 const environments=new Map([['/mc::target',{loader:'fabric',game:'1.21.11'}],['/other::other',{loader:'fabric',game:'1.21.11'}]]);
 const environment=(dir,id)=>environments.get(dir+'::'+id)??{loader:'',game:''};
-vm.runInNewContext(transpiled.outputText,{exports:exported,...types,...resolver,...mc,...productionPathPolicy(),
+vm.runInNewContext(transpiled.outputText,{exports:exported,installedTargetIdentity:(root,name)=>root&&name?root+'::'+name:'',...types,...resolver,...mc,...productionPathPolicy(),
   supportsCustomResourceSave:kind=>['mod','resourcepack','shader'].includes(kind),
   resolveInstalledLoader:(dir,id)=>environment(dir,id).loader,resolveInstalledMcVersion:(dir,id)=>environment(dir,id).game,
   GameStorage:{sandboxMcDir:()=>'/mc',externalMcDir:()=>'/other'},
@@ -97,6 +97,31 @@ function assertBrowse(page,v){assert.equal(page.detailSelectedVersion_.id,v.id);
 function assertBlocked(page,calls){const before=calls.submitted.length;page.confirmInstallFromSheet();assert.equal(calls.submitted.length,before,'无有效安装计划时不能提交');}
 let count=0;
 async function check(name,run){await run();count++;console.log('PASS: '+name);}
+
+// 上游会把主类型为资源包的项目列入光影搜索。已有实例时，光影页的另存意图不能变成实例安装。
+await check('跨分类结果不能把自定义保存切回实例安装，过期提交也须拦截',async()=>{
+  const v=version('cross-kind',{projectId:'nEIVEFEF',files:[{...primary('resource'),filename:'nofog.zip'}]});
+  const {page,calls}=subject({kind:'shader',versions:[v]});
+  page.customSaveKindIndices_=[2];
+  assert.equal(page.usesCustomResourceSave_(),true);
+  await open(page,project({id:'nEIVEFEF',kind:'resourcepack',title:'No Fog'}));
+  assertBrowse(page,v);
+  page.confirmInstallFromSheet();
+  assert.equal(calls.submitted.length,0,'选择另存后跨类型结果不应提交到现有实例');
+  assert.match(page.detailInstallError_,/属于资源包/);
+  assert.equal(page.detailInstallReady_,false);
+  // 即使旧界面仍持有此前的可安装投影，确认时也要再次核对类别。
+  page.detailInstallReady_=true;page.detailInstallError_='';page.detailPreparedMcDir_=page.targetMcDir_;
+  page.detailPreparedVersionId_=page.targetVersionId_;
+  page.confirmInstallFromSheet();assert.equal(calls.submitted.length,0);
+  assert.equal(calls.saved.length,0);assert.equal(calls.scan,0);
+  // 用户切到正确分类并重新选定目标后，同一文件仍能正常另存，不改动实例。
+  const correct=subject({kind:'resourcepack',versions:[v]});
+  correct.page.customSaveKindIndices_=[1];
+  await open(correct.page,project({id:'nEIVEFEF',kind:'resourcepack',title:'No Fog'}));
+  correct.page.confirmInstallFromSheet();
+  assert.equal(correct.calls.saved.length,1);assert.equal(correct.calls.submitted.length,0);
+});
 
 /**
  * 缓存专项必须恢复真实 getOrScanInstalled，再只在 scanner IO 端控制完成顺序。

@@ -67,7 +67,11 @@ function fixture(overrides={}, deviceType='2in1', sdkApiVersion=26, family='univ
   const prefLoad=makePureEtsLoader({commons,'@kit.PerformanceAnalysisKit':{hilog:{warn(){}}}},overrides);
   const PreferenceManager=prefLoad(P).PreferenceManager;
   const pure=makePureEtsLoader(),policy=pure('gamecontrol/src/main/ets/ProductRuntimePolicy.ets');
-  const imports={commons,'feature_system':{PreferenceManager},gamecontrol:policy,
+  // 方案摘要只观察 LayoutStore 发布的已确认名称，宿主可精确驱动订阅和离页边界。
+  const names=new Set(),layouts={init:async()=>{},addInputConfigurationDefinitionListener(listener){
+    names.add(listener);listener({name:'原方案'},1,true);
+  },removeInputConfigurationDefinitionListener:listener=>names.delete(listener)};
+  const imports={commons,'feature_system':{PreferenceManager},gamecontrol:{...policy,getLayoutStore:()=>layouts},
     '@ohos.deviceInfo':{default:{deviceType,sdkApiVersion}},
     'libentry.so':{default:{hardwareRawMouseAvailable:()=>true,desktopGameProcessState:()=>1}},
     'entry/ProductBuildProfile':{ProductBuildProfile:{family,runtimeRawMouse:true,touchControls:family!=='desktop'}}};
@@ -79,7 +83,7 @@ function fixture(overrides={}, deviceType='2in1', sdkApiVersion=26, family='univ
   const component=(name,ctx=main)=>{const Class=ui.load(name,true)['ProductTouchSettings'];
     const view=new Class();view.getUIContext=()=>({getHostContext:()=>ctx,getPromptAction:()=>({showToast:notice=>notices.push(notice)})});
     view.aboutToAppear();return view;};
-  return {PreferenceManager,manager:ctx=>new PreferenceManager(ctx??main),profile,context,main,storage,component,notices,visibility,
+  return {PreferenceManager,manager:ctx=>new PreferenceManager(ctx??main),profile,context,main,storage,component,notices,visibility,names,layouts,
     setGame:value=>{game=value;},coldProfile:()=>makePureEtsLoader(imports,overrides)(R).RuntimeProductProfile};
 }
 
@@ -333,7 +337,10 @@ function event(view,relative,method,eventName,values={}){
   const relative=T;
   const f=fixture(),s=f.storage(),wait=deferred();s.steps.push(wait);f.profile.initialize(f.main);f.profile.freeze();
   const selected=f.profile.selection(),view=f.component(relative);let pending;
-  event(view,T,'Choice','onClick',{value:'touch'})();await settle();pending=view.changeInteraction_('desktop');
+  event(view,T,'Interaction_','onSelect')(1);await settle();pending=view.changeInteraction_('desktop');
+  assert.equal(view.activeLayout_,'原方案');assert.equal(f.names.size,1);
+  for(const listener of f.names)listener({name:'重命名后的方案'},2,true);
+  assert.equal(view.activeLayout_,'重命名后的方案');
   await pending;assert.equal(view.saving,true);assert.match(view.saveMessage,/正在保存/);
   assert.equal(view.interaction,'auto');
   assert.equal(s.calls.filter(x=>x[0]==='put').length,1,'实际事件闭包重复调用不并发写');
@@ -341,7 +348,16 @@ function event(view,relative,method,eventName,values={}){
   assert.equal(view.interaction,'auto');assert.equal(f.profile.selection(),selected);
   await view.changeInteraction_('touch');assert.match(view.saveMessage,/已保存/);
   assert.equal(view.interaction,'touch');
+  view.aboutToDisappear();assert.equal(f.names.size,0,'退出操控分区必须归还方案订阅');
   assert.equal(f.profile.selection(),selected);passed(relative+' actual event/UI wait, duplicate rejection, failure, retry and frozen route');
+}
+{
+  const f=fixture(),pending=deferred();f.profile.initialize(f.main);
+  f.layouts.init=()=>pending.promise;
+  const view=f.component(T);
+  view.aboutToDisappear();pending.resolve();await settle();
+  assert.equal(f.names.size,0);assert.equal(view.activeLayout_,'');
+  passed('方案初始化未完成即返回不会留下订阅或在旧页面显示名称');
 }
 {
   const relative=T;
@@ -445,13 +461,23 @@ function event(view,relative,method,eventName,values={}){
 }
 {
   const f=fixture(), p=f.manager(), backing=f.storage(), originalRead=backing.store.getSync;
-  const project=makePureEtsLoader({commons:{},update:{UpdateChecker:{installedIdentity:()=>undefined}},feature_system:{}})
+  const policy=makePureEtsLoader();
+  const project=makePureEtsLoader({commons:{...policy('commons/src/main/ets/common/GameResolutionPolicy.ets'),
+    ...policy('commons/src/main/ets/utils/JvmArgumentTokens.ets')},update:{UpdateChecker:{installedIdentity:()=>undefined}},feature_system:{}})
     ('entry/src/main/ets/launcherskill/ConfirmedSettings.ets').readConfirmedSetting;
   const Page=loadActionComponent('entry/src/main/ets/pages/tabs/SettingsTab.ets','SettingsTab',{
-    methods:['readSkillSetting_','skillChoiceKind_'],dependencies:{commons:{},'entry/ProductInputProfile':{},
+    methods:['readSkillSetting_','skillChoiceKind_','resolutionLabel_'],dependencies:{commons:{},'entry/ProductInputProfile':{},
       '../../components/TouchLearningStore':{},'../../launcherskill/SettingsSkillValues':{}}
   });
   const page=new Page();page.readCommittedSettings=id=>project(p,id);page.choiceOptions_=()=>[];
+  // 拉通真实全局快照和列表摘要，用户当前版本的覆盖不能成为默认值。
+  assert.equal(page.resolutionLabel_(),'100%');
+  backing.cache.set('verLaunch.A',JSON.stringify({renderScalePercent:54}));
+  backing.cache.set('customJvmArgs','-Xmx4G -Damcl.render.scale=0.57');
+  assert.equal(page.resolutionLabel_(),'57%');
+  backing.cache.set('resolutionScalePercent',75);
+  assert.equal(page.resolutionLabel_(),'75%');
+  backing.cache.delete('resolutionScalePercent');backing.cache.delete('customJvmArgs');
   const list=['memory','java','isolation','process','frame-rate','language','mc-source','mod-source','jdk-source','remote-cache','storage','jdk-update'];
   assert.equal(page.readSkillSetting_('remote-cache').enabled,true,'confirmed absent key has documented default');
   backing.cache.set('cacheRemoteMeta',false);
@@ -461,6 +487,7 @@ function event(view,relative,method,eventName,values={}){
   assert.equal(p.strictVersionOverride('absent').jdkVersion,'');
   backing.store.getSync=()=>{throw Error('read denied');};
   for(const id of list) assert.equal(page.readSkillSetting_(id).state,'unknown',id);
+  assert.equal(page.resolutionLabel_(),'查看');
   assert.throws(()=>p.strictVersionOverride('A'),/read denied/);
   assert.throws(()=>p.strictVersionOrder(),/read denied/);
   assert.throws(()=>p.resolveLaunch('A',true),/read denied/);
@@ -548,6 +575,76 @@ function event(view,relative,method,eventName,values={}){
   assert.equal(failed.manager.storedMcStorageLocation(),undefined);
   assert.equal(await failed.start(),'external');
   passed('first storage choice waits for flush, retains legacy and explicit locations, honors concurrent choice and retries failed persistence');
+}
+{
+  // 花岸默认不写盘。用真实偏好队列、Index 发布路径与另一窗口验证光照不串写，失败不闪回。
+  const f=fixture(), backing=f.storage(), manager=f.manager(), mirror=f.manager();
+  const Host=loadActionComponent('entry/src/main/ets/pages/Index.ets','Index',{
+    methods:['saveLauncherChange_','configureShore_','readShore_','applyTheme'],
+    dependencies:{commons:{AppLogger:{warn(){}},LOG_DOMAIN_LAUNCH:1,ThemeMode:{DARK:1,LIGHT:2},
+      resolveTheme:(_mode,isDark)=>({isDark}),resolveIsDark:(_mode,isDark)=>isDark},
+      '../components/AppTheme':{applyNativeTheme(){}},'@kit.AbilityKit':{ConfigurationConstant:{ColorMode:{}}},
+      'entry/ProductLauncherWindowChrome':{ProductLauncherWindowChrome:{}}},
+    globals:{TAG:'home'}});
+  const page=Object.assign(new Host(),{getPrefManager_:()=>manager,startupAlive_:true,theme:{isDark:false},safeToast_(){}});
+  page.readShore_();
+  assert.equal(page.shoreBoat_,false);assert.equal(page.shoreLight_,0);
+  assert.equal(backing.cache.has('homeSceneBoat'),false);
+  assert.equal(page.shoreAutomatic_,true);assert.equal(page.shorePlain_,false);
+  page.systemIsDark=true;page.applyTheme();assert.equal(page.shoreLight_,3);
+  page.systemIsDark=false;page.applyTheme();assert.equal(page.shoreLight_,0);
+  page.systemIsDark=true;page.applyTheme();assert.equal(page.shoreLight_,3);
+  assert.equal(backing.cache.has('homeSceneLight'),false,'默认不落盘，否则首次启动后不再跟随主题');
+  assert.deepEqual(await page.configureShore_('read'),{state:'ready',theme:'meadow',light:'night',automatic:true});
+  // 第一次手选即使和当前自动时段相同也要锁定；失败则仍按有效主题取默认值。
+  const first=deferred();backing.steps.push(first);
+  const rejected=page.configureShore_('night');await settle();assert.equal(mirror.homeSceneAutomatic,true);
+  assert.throws(()=>mirror.strictHomeSceneAutomatic());first.reject(Error('first flush failed'));
+  assert.equal((await rejected).state,'failed');assert.equal(mirror.homeSceneAutomatic,true);
+  assert.ok(!backing.cache.has('homeSceneLight')&&!backing.cache.has('homeSceneFollow'));
+  // 沿用旧存储中的晴日 0。只切换主题不能把显式光照变为自动。
+  backing.cache.set('homeSceneLight',0);backing.disk.set('homeSceneLight',0);
+  page.readShore_();assert.equal(page.shoreLight_,0);assert.equal(page.shoreAutomatic_,false);
+  assert.deepEqual(await page.configureShore_('read'),{state:'ready',theme:'meadow',light:'day',automatic:false});
+  const wait=deferred();backing.steps.push(wait);
+  const pending=page.configureShore_('boat');await settle();
+  assert.equal(backing.cache.get('homeSceneBoat'),true);
+  assert.equal(mirror.homeSceneBoat,false);assert.equal(page.shoreBoat_,false);
+  assert.equal((await page.configureShore_('night')).state,'busy');
+  wait.resolve();assert.equal((await pending).theme,'boat');
+  assert.equal((await page.configureShore_('night')).light,'night');
+  assert.equal(backing.disk.get('homeSceneLight'),3);
+  assert.ok(mirror.homeSceneBoat&&mirror.homeSceneLight===3);
+  const fail=deferred();backing.steps.push(fail);
+  const rollback=page.configureShore_('meadow');await settle();fail.reject(Error('write failed'));
+  assert.equal((await rollback).state,'failed');
+  assert.ok(page.shoreBoat_&&page.shoreLight_===3&&manager.homeSceneBoat);
+  for (const choice of ['mist','sunset','day','night']){
+    assert.deepEqual(await page.configureShore_(choice),{state:'ready',theme:'boat',light:choice,automatic:false});
+  }
+  await assert.rejects(manager.saveLauncherFields({homeSceneLight:4}));
+  backing.cache.set('homeSceneLight',99);assert.equal(manager.homeSceneLight,0);
+  assert.throws(()=>mirror.strictLauncherField('homeSceneLight'));
+  assert.equal((await page.configureShore_('read')).reason,'sceneUnconfirmed');
+  backing.cache.set('homeSceneLight',3);
+  assert.equal((await page.configureShore_('meadow')).theme,'meadow');assert.equal(f.manager().homeSceneLight,3);
+  page.shoreWatch_=true;
+  const blank=await page.configureShore_('none');assert.equal(blank.theme,'none');assert.equal(page.shoreWatch_,false);
+  assert.equal(f.manager().homeScenePlain,true);assert.equal(f.manager().homeSceneLight,3);
+  const failPlain=deferred();backing.steps.push(failPlain);
+  const change=page.configureShore_('boat');await settle();
+  assert.equal(mirror.homeScenePlain,true);assert.equal(mirror.homeSceneBoat,false);
+  failPlain.reject(Error('both keys must roll back'));assert.equal((await change).state,'failed');
+  assert.equal(backing.disk.get('homeScenePlain'),true);assert.equal(backing.disk.get('homeSceneBoat'),false);
+  assert.equal((await page.configureShore_('boat')).theme,'boat');assert.equal(page.shorePlain_,false);
+  page.theme.isDark=false;page.readShore_();assert.equal(page.shoreLight_,3);
+  assert.deepEqual(await page.configureShore_('auto'),{state:'ready',theme:'boat',light:'day',automatic:true});
+  assert.equal(f.manager().homeSceneAutomatic,true);page.theme.isDark=true;page.readShore_();assert.equal(page.shoreLight_,3);
+  assert.equal((await page.configureShore_('day')).automatic,false);
+  page.readShore_();assert.equal(page.shoreLight_,0);
+  assert.equal(mirror.homeSceneAutomatic,false);assert.equal(mirror.homeSceneBoat,true);
+  page.systemIsDark=true;page.applyTheme();assert.equal(page.shoreLight_,0,'手选晴日不被深色主题覆盖');
+  passed('plain, auto and legacy explicit day share one durable transaction; independent choices survive mismatched themes and rollback');
 }
 const after=hashes();assert.deepEqual(after,before,'被测源/loader在执行期间必须保持原身份');
 fs.writeFileSync(path.join(output,'receipt.json'),JSON.stringify({startedAt,finishedAt:new Date().toISOString(),

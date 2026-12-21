@@ -1,6 +1,7 @@
 import { LauncherSkillBus } from './LauncherSkillBus';
 import { util } from '@kit.ArkTS';
-import { DownloadTaskRegistry, isTerminalState, McVersionTask, TaskCategory, UnifiedDownloadAdapter, UnifiedTaskView } from 'feature_core';
+import { ModpackQueue } from '../runtime/ModpackQueue';
+import { DownloadTaskRegistry, isTerminalState, TaskCategory, UnifiedDownloadAdapter, UnifiedTaskView } from 'feature_core';
 import { ModpackInstallTask, modpackFileKey, ResourceFileProvider } from 'mods';
 import { makeDownloadTaskSnapshot } from '../components/DownloadTaskSnapshot';
 import { isQueuedRetry, publicTaskId, result, textArg } from './LibraryResult';
@@ -10,6 +11,7 @@ type Data = Record<string,Object>;
 interface ObservedTask { adapter:UnifiedDownloadAdapter; activity:number; queuedRetry:boolean; }
 interface Choice { adapter:ModpackInstallTask; signature:string; }
 export interface TaskPanelUi {
+  packQueue?: ModpackQueue;
   detail:(id:string)=>void;
   recover:(view:UnifiedTaskView)=>Promise<Data>;
   confirm:(label:string)=>Promise<boolean>;
@@ -25,7 +27,8 @@ export class TaskPanelSkill {
     this.ui=ui;
   }
   private choiceSignature(pack:ModpackInstallTask):string {
-    return JSON.stringify([pack.getSession()?.id,pack.view.startedAtMs,pack.view.requiresConfirmation,pack.requiresPackageSelection(),
+    // 取消并保留材料后活动号暂不变化。原暂停页的确认票不能在取消后重新启动安装。
+    return JSON.stringify([pack.getSession()?.id,pack.view.startedAtMs,pack.view.state,pack.view.requiresConfirmation,pack.requiresPackageSelection(),
       pack.packageCandidates().map(v=>[v.id,pack.packageSelected(v.id)]),
       pack.optionalFiles().map(v=>[modpackFileKey(v),pack.optionalSelected(v)])]);
   }
@@ -51,6 +54,13 @@ export class TaskPanelSkill {
   }
   async run(method:string,args:Data):Promise<Data> {
     if (!this.ui.active()) return result('needsUser','queueUnavailable');
+    if (method==='listModpackRecovery' || method==='continueModpackRecovery' || method==='dismissModpackRecovery') {
+      if (!this.ui.packQueue) return result('unavailable','queueUnavailable');
+      return this.ui.packQueue.operation(method,textArg(args,'id'),(message:string):Promise<boolean>=>{
+        LauncherSkillBus.awaitingUser(method);
+        return this.ui.confirm(message);
+      });
+    }
     if (method==='listDownloadQueue') {
       const all=makeDownloadTaskSnapshot(this.registry.listAll());
       const filter=textArg(args,'filter') || 'all';
@@ -65,7 +75,7 @@ export class TaskPanelSkill {
     }
     if (method==='clearFinishedTasks') {
       const terminal:ObservedTask[]=[];
-      for (const view of this.registry.listAll().filter(v=>isTerminalState(v.state))) {
+      for (const view of this.registry.listAll().filter(v=>isTerminalState(v.state) && !v.resumableInstall)) {
         const adapter=this.registry.getAdapter(view.id);
         if (!adapter) return result('failed','queueChanged');
         terminal.push(this.observe(adapter));
@@ -73,8 +83,8 @@ export class TaskPanelSkill {
       if (!terminal.length) return {'state':'ready','removed':0};
       LauncherSkillBus.awaitingUser(method);
       if (!await this.ui.confirm('移除 '+terminal.length+' 条已结束任务记录（保留下载文件）？')) return result('cancelled');
-      const count=this.registry.listAll().filter(v=>isTerminalState(v.state)).length;
-      if (terminal.length!==count || !terminal.every(item=>this.same(item) && isTerminalState(item.adapter.view.state))) {
+      const count=this.registry.listAll().filter(v=>isTerminalState(v.state) && !v.resumableInstall).length;
+      if (terminal.length!==count || !terminal.every(item=>this.same(item) && isTerminalState(item.adapter.view.state) && !item.adapter.view.resumableInstall)) {
         return result('failed','queueChanged');
       }
       return {'state':'ready','removed':this.registry.purgeFinished()};
@@ -89,8 +99,22 @@ export class TaskPanelSkill {
     const a=observed.adapter, v=a.view;
     if (method==='getDownloadTaskDetail') {
       const data=this.describe(v,ref);data['state']='ready';
-      if (v.category===TaskCategory.MC_VERSION && a instanceof McVersionTask) {
-        data['stages']=a.dlState.phaseDetails.map((p):Data=>({'phase':p.phase,'state':p.status,'done':p.current,'total':p.total}));
+      data['progressPending']=v.progressPending===true;
+      if (!v.progressPending) data['progress']=v.progress;
+      // 只投影阶段与计数。来源 URL、本地路径和请求凭据不属于任务查询接口。
+      if (v.stages && v.stages.length > 0) {
+        data['stages']=v.stages.map((p):Data=>({'phase':p.phase,'state':p.status,'done':p.current,'total':p.total,
+          'group':p.group,'unit':p.unit,'verifiedFiles':p.verifiedFiles,'verifiedBytes':p.verifiedBytes,
+          'bytesDone':p.bytesDone,'bytesTotal':p.bytesTotal,'idleSeconds':p.idleSeconds}));
+        if (v.category===TaskCategory.MODPACK) {
+          data['currentFiles']=v.stages.filter(p=>p.phase==='files' && p.status==='running' && !!p.currentFile)
+            .map(p=>p.currentFile);
+        }
+        data['processedBytes']=v.processedBytes;
+        data['plannedBytes']=v.plannedBytes;
+        data['verifiedFiles']=v.verifiedFiles;
+        data['verifiedBytes']=v.verifiedBytes;
+        data['missingCount']=v.missingCount;
       }
       if ([TaskCategory.MOD,TaskCategory.SHADER,TaskCategory.RESOURCE_PACK,TaskCategory.DATAPACK].includes(v.category)) {
         const provider=a as Object as ResourceFileProvider;
@@ -122,7 +146,14 @@ export class TaskPanelSkill {
     if (method!=='controlDownloadTask') return result('failed','unsupportedOperation');
     const action=textArg(args,'action');
     if (action==='externalRecovery' && v.canRecoverExternally) return this.ui.recover(v);
-    if (action==='remove' && isTerminalState(v.state)) {
+    if (action==='remove' && (isTerminalState(v.state) || (v.restored && v.resumableInstall))) {
+      if (v.resumableInstall) {
+        if (!this.ui.packQueue) return result('failed','queueUnavailable');
+        const state=await this.ui.packQueue.dismiss(v,(message:string):Promise<boolean>=>{
+          LauncherSkillBus.awaitingUser(method);return this.ui.confirm(message);
+        });
+        return state==='ready' || state==='cleanupPending' ? result('ready') : result(state,'removeRefused');
+      }
       LauncherSkillBus.awaitingUser(method);
       if (!await this.ui.confirm('移除「'+v.title+'」的任务记录？')) return result('cancelled');
       if (!this.same(observed) || !isTerminalState(v.state)) return result('failed','taskChanged');

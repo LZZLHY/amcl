@@ -43,6 +43,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
+import { parseSdl3PatchSeries, readSdl3SourceCopies } from './sdl3-patchset-digest.mjs';
 
 const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
 
@@ -64,7 +65,7 @@ const EXCLUDED_PREFIXES = [
 ];
 const EXCLUDED_SEGMENTS = new Set(['mobileglues', 'build', '.cxx', 'node_modules', 'oh_modules', '.hvigor']);
 const LWJGL2_BACKEND = 'prebuilt/lwjgl2/ohos-backend';
-const SDL3_PATCHES = 'prebuilt/sdl3/patches';
+const SDL3_PATCHES = 'prebuilt/sdl3/upstream';
 
 export const SLOT_NAMES = new Map([
   ['AMCL_WINDOW_FOREGROUND', ['kWindowForegroundEnv']],
@@ -230,6 +231,12 @@ export const ALLOWLIST = [
   launch('"SDL_VULKAN_LIBRARY"'),
   launch({ call: 'unsetenv', name: '"SDL_VULKAN_LIBRARY"' }, 2),
   launch('"AMCL_MG_FRAME_PACING_FPS"'),
+  // 与后端选择同属启动事务，先清旧诊断配置，再按产品能力写入；三项均在 JVM 创建前。
+  launch('"MOBILEGL_DRAW_CAPTURE"', 2),
+  launch({ call: 'unsetenv', name: '"MOBILEGL_DRAW_CAPTURE_PATH"' }),
+  launch({ call: 'unsetenv', name: '"MOBILEGL_DRAW_CAPTURE_MATCH"' }),
+  launch('"MOBILEGL_DRAW_CAPTURE_PATH"'),
+  launch('"MOBILEGL_DRAW_CAPTURE_MATCH"'),
   launch('"MOBILEGL_BACKEND_TYPE"'),
   launch('"AMCL_MG_EXPOSE_INDIRECT_DRAW"'),
   launch('"AMCL_MG_EXPOSE_BASE_INSTANCE"'),
@@ -329,21 +336,33 @@ export const ALLOWLIST = [
   ...['"SDL_OPENGL_LIBRARY"', '"SDL_EGL_LIBRARY"', '"SDL_VIDEO_DRIVER"', '"SDL_NO_SIGNAL_HANDLERS"'].map((name) => (
     { file: 'entry/src/main/cpp/tests/sdl3_window_test.cpp', function: 'runSdl3WindowTest', call: 'setenv', name, phase: 'pre-thread', why: DEVTOOLS_WHY })),
 
-  // ---- 历史SDL补丁中的声明；现役完整series由后续补丁收口 ----
-  ...[['0003-openharmony-hybrid-multi-window.patch', 'src/video/openharmony/SDL_openharmonyopengl.c', 'OPENHARMONY_GLES_MarkRendererRestartRequired', 1],
-    ['0003-openharmony-hybrid-multi-window.patch', 'src/video/openharmony/SDL_openharmonyopengl.c', 'OPENHARMONY_GLES_UnloadLibrary', 1],
-    ['0003-openharmony-hybrid-multi-window.patch', 'src/video/openharmony/SDL_openharmonywindow.c', 'OPENHARMONY_DestroyWindow', 2],
-    ['0012-openharmony-presentation-session.patch', 'src/video/openharmony/SDL_openharmonyamcl.c', 'OPENHARMONY_AMCL_PresentationFailure', 1],
-  ].map(([patch, target, fn, count]) => ({
-    file: `${SDL3_PATCHES}/${patch}`, target, function: fn, call: 'SDL_setenv_unsafe', name: '"AMCL_RENDERER_REQUIRES_PROCESS_RESTART"', count,
-    phase: 'pending-prebuilt-rebuild',
-    why: 'SDL failure paths (game thread) setenv the restart marker, detaching the host slot; the rebuilt SDL must flip it via the host registry/ABI',
-  })),
+
 ];
 
 // ============================ 顺序钉 ============================
 // 把 pre-thread 登记依赖的时序骨架钉成可机械核对的锚点序列（在去注释文本里按序查找）。
 export const ORDER_PINS = [
+  { id: 'renderer-restart-owner-through-sdl-wire', file: `${SDL3_PATCHES}/window/SDL_openharmonyamcl.c`,
+    anchors: ['void OPENHARMONY_AMCL_RequestRendererRestart(void)', 'AmclParseEnvWire(SDL_getenv_unsafe(AMCL_ENV_REGISTRY_NAME)',
+      '(uint64_t)getpid(), &status)', 'wire->store(AMCL_RENDERER_RESTART_NAME, "1")'],
+    why: 'SDL 在本进程已发布的宿主所有者上更新重启槽，不替换环境字符串' },
+  { id: 'renderer-failure-notifies-owner', file: `${SDL3_PATCHES}/window/SDL_openharmonyamcl.c`,
+    anchors: ['static bool OPENHARMONY_AMCL_PresentationFailure(', 'OPENHARMONY_AMCL_RequestRendererRestart();',
+    ], why: '呈现失败通知宿主拥有者' },
+  { id: 'renderer-gl-failure-notifies-owner', file: SDL3_PATCHES + '/series', sdlSources: true,
+    anchors: ['static void OPENHARMONY_GLES_MarkRendererRestartRequired(', 'OPENHARMONY_AMCL_RequestRendererRestart();',
+      'void OPENHARMONY_GLES_UnloadLibrary(', 'OPENHARMONY_AMCL_RequestRendererRestart();',
+      'void OPENHARMONY_DestroyWindow(', 'OPENHARMONY_AMCL_RequestRendererRestart();',
+      'OPENHARMONY_AMCL_RequestRendererRestart();'],
+    why: '呈现失败、GL 失效、释放失败、跨线程销毁及解绑失败都通知同一重启槽' },
+  { id: 'host-registry-and-restart-slot-use-shared-wire', file: SLOT_HEADER,
+    anchors: ['kRegistryEnv[] = AMCL_ENV_REGISTRY_NAME;', 'kRendererRestartEnv[] = AMCL_RENDERER_RESTART_NAME;',
+      'return AmclParseEnvWire(text, currentPid, status);'],
+    why: '注册者与 SDL 消费同一个 C 协议，名称和 PID/ABI 解析不得另起一套' },
+  { id: 'mobilegl-diagnostics-before-jvm', file: MC,
+    anchors: ['setenv("MOBILEGL_DRAW_CAPTURE", "0", 1)', 'unsetenv("MOBILEGL_DRAW_CAPTURE_PATH")',
+      'unsetenv("MOBILEGL_DRAW_CAPTURE_MATCH")', 'setenv("MOBILEGL_DRAW_CAPTURE", "1", 1)', BEFORE_JVM],
+    why: '诊断配置属于 renderer 初始化输入，在游戏/JVM 线程启动之前写完' },
   { id: 'native-temp-single-owner-before-create-vm', file: JVM,
     anchors: ['const int creationClaim = g_runtimeOnce.beginResult()', 'nativeTempRoot.revalidate()', 'nativeTempEnvironment.publish(nativeTempRoot.path())',
       'amcl::ohos::SealProcessEnvironment(', 'nativeTempEnvironment.retainAfterVmEntry()', 'rc = createVM(&jvm'],
@@ -719,6 +738,11 @@ export function scanPatch(text) {
       i++;
       continue;
     }
+    if (line.startsWith('+++ b/')) {
+      target = line.slice(6);
+      i++;
+      continue;
+    }
     const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@ ?(.*)$/.exec(line);
     if (!hunk) { i++; continue; }
     // 按 hunk 头声明的行数消费正文，不会把下一个提交的说明文字吞进来。
@@ -783,11 +807,17 @@ function walk(root, dir, out) {
 
 /** 默认扫描清单：首方 cpp 树（排除第三方/宿主测试/构建目录）+ LWJGL2 后端源码 + SDL3 补丁。 */
 export function defaultFiles(root = ROOT) {
-  return [
+  const patchFiles = ['series', 'series-controller'].flatMap(name => {
+    const series = fs.readFileSync(path.join(root, SDL3_PATCHES, name), 'utf8');
+    return parseSdl3PatchSeries(series).map(patch => `${SDL3_PATCHES}/${patch}`);
+  });
+  const headerFiles = [false, true].flatMap(controller =>
+    readSdl3SourceCopies(root, controller).map(row => row.file));
+  return [...new Set([
     ...walk(root, path.join(root, CPP_ROOT), []),
     ...fs.readdirSync(path.join(root, LWJGL2_BACKEND)).filter((f) => f.endsWith('.c')).map((f) => `${LWJGL2_BACKEND}/${f}`),
-    ...fs.readdirSync(path.join(root, SDL3_PATCHES)).filter((f) => f.endsWith('.patch')).map((f) => `${SDL3_PATCHES}/${f}`),
-  ].sort();
+    ...patchFiles, ...headerFiles,
+  ])].sort();
 }
 
 // 在同一函数内、site 之后查找锚点（去注释文本）；找到返回 true。
@@ -919,7 +949,14 @@ export function evaluatePins(read, pins = ORDER_PINS) {
   const problems = [];
   for (const pin of pins) {
     let text = null;
-    try { text = read(pin.file); } catch { text = null; }
+    try {
+      text = read(pin.file);
+      if (pin.sdlSources) {
+        text = parseSdl3PatchSeries(text).map(name => read(SDL3_PATCHES + '/' + name)
+          .split(/\r?\n/).filter(line => /^[ +]/.test(line) && !line.startsWith('+++'))
+          .map(line => line.slice(1)).join('\n')).join('\n');
+      }
+    } catch { text = null; }
     const broken = text === null ? '(file missing)' : firstBrokenAnchor(text, pin.anchors);
     if (broken) problems.push({ kind: 'order-pin', detail: `${pin.id} (${pin.file}): anchor missing or out of order: ${broken} — ${pin.why}` });
   }

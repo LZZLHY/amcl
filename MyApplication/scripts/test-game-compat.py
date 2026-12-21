@@ -34,11 +34,13 @@ def run(command, log, timeout=120):
     with log.open("w", encoding="utf-8") as output:
         started = datetime.now(timezone.utc).isoformat()
         start_clock = time.monotonic()
+        # Minecraft 的日志框架会在当前目录创建 logs/latest.log。测试子进程只在本次仓外会话落盘。
+        working = log.resolve().parent
         if os.name == "nt":
-            process = WindowsJobProcess(command, ROOT)
+            process = WindowsJobProcess(command, working)
         else:
             process = subprocess.Popen(list(map(str, command)), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                       text=True, encoding="utf-8", errors="replace", cwd=ROOT, start_new_session=True)
+                                       text=True, encoding="utf-8", errors="replace", cwd=working, start_new_session=True)
         observed_children = []
         lines = queue.Queue(maxsize=256)
         stopped = threading.Event()

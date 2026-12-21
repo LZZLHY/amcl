@@ -1,4 +1,4 @@
-import { DistributionPolicy } from 'commons';
+import { DistributionPolicy, AtomicFileWriter } from 'commons';
 /**
  * ModTranslationLoader.ets — 加载社区资源译名库（entry 侧 IO 适配层）
  *
@@ -76,30 +76,23 @@ function notifyUpdated_(): void {
 
 // ---------------- 文件 IO ----------------
 
-function readTextFile(path: string): string {
-  try {
-    if (!fileIo.accessSync(path)) return '';
-    let stat = fileIo.statSync(path);
-    if (stat.size <= 0) return '';
-    let f = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-    let buf = new ArrayBuffer(stat.size);
-    let len = fileIo.readSync(f.fd, buf);
-    fileIo.closeSync(f);
-    let decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
-    return decoder.decodeToString(new Uint8Array(buf.slice(0, len)));
-  } catch (e) {
-    return '';
-  }
-}
+interface TranslationSnapshot { text: string; etag: string; }
+// 每个来源只解析一次。只有成功载入的持久正文才能使用对应的条件头。
+const verifiedTags: Map<string,string> = new Map<string,string>();
 
-function writeTextFile(path: string, text: string): void {
+/** 正文与校验头共用原子快照。旧文本只当无验证器的候选，坏缓存必须回退随包数据。 */
+function readSnapshot(spec: KindSpec, dir: string): ModTranslationStore | null {
   try {
-    let f = fileIo.openSync(path, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
-    fileIo.writeSync(f.fd, text);
-    fileIo.closeSync(f);
-  } catch (e) {
-    AppLogger.warn(TAG, `写缓存失败: ${path}`, e as Object, LOG_DOMAIN_DOWNLOAD);
-  }
+    const file = dir + '/' + spec.kind;
+    const item: TranslationSnapshot = fileIo.accessSync(file + '.snapshot')
+      ? JSON.parse(fileIo.readTextSync(file + '.snapshot')) as TranslationSnapshot
+      : { text: fileIo.readTextSync(file + '.txt'), etag: '' };
+    if (typeof item.text !== 'string' || typeof item.etag !== 'string') return null;
+    const store = ModTranslationStore.fromText(item.text, spec.hasRanks);
+    if (store.size() === 0) return null;
+    verifiedTags.set(spec.kind, item.etag);
+    return store;
+  } catch (_) { return null; }
 }
 
 /** 读打包 rawfile 文本 */
@@ -129,13 +122,6 @@ function headerGet(headers: object, key: string): string {
 
 // ---------------- 本地优先加载 ----------------
 
-/** 取某类资源的本地译名文本（磁盘缓存 → 打包 rawfile），无网络。 */
-async function loadKindTextLocal(ctx: common.UIAbilityContext, spec: KindSpec, cacheDir: string): Promise<string> {
-  let cachedText = readTextFile(cacheDir + '/' + spec.kind + '.txt');
-  if (cachedText.length > 0) return cachedText;
-  return await readRawText(ctx, spec.rawfile);
-}
-
 /** 仅用本地数据构建两份译名库（快，无网络）。 */
 async function doLoadLocal(ctx: common.UIAbilityContext): Promise<ModTranslationStores> {
   let cacheDir = ctx.filesDir + '/translations';
@@ -143,12 +129,9 @@ async function doLoadLocal(ctx: common.UIAbilityContext): Promise<ModTranslation
 
   let result: ModTranslationStores = { mod: null, modpack: null };
   for (let spec of SPECS) {
-    let text = await loadKindTextLocal(ctx, spec, cacheDir);
-    if (text.length === 0) {
-      AppLogger.warn(TAG, `${spec.kind} 译名库本地为空`, null, LOG_DOMAIN_DOWNLOAD);
-      continue;
-    }
-    let store = ModTranslationStore.fromText(text, spec.hasRanks);
+    const store = readSnapshot(spec, cacheDir) ??
+      ModTranslationStore.fromText(await readRawText(ctx, spec.rawfile), spec.hasRanks);
+    if (store.size() === 0) continue;
     if (spec.kind === 'mod') result.mod = store;
     else result.modpack = store;
     AppLogger.info(TAG, `${spec.kind} 译名库(本地)就绪，共 ${store.size()} 条`, LOG_DOMAIN_DOWNLOAD);
@@ -158,15 +141,9 @@ async function doLoadLocal(ctx: common.UIAbilityContext): Promise<ModTranslation
 
 // ---------------- 后台远程刷新 ----------------
 
-/**
- * 拉某类资源的远程译名（带 ETag）。仅当返回 200 且有新内容时写回磁盘缓存并返回文本；
- * 304 / 失败 / 空 → 返回空串（表示"无变化，沿用本地"）。
- */
-async function fetchKindTextRemote(spec: KindSpec, cacheDir: string): Promise<string> {
-  let txtPath = cacheDir + '/' + spec.kind + '.txt';
-  let etagPath = cacheDir + '/' + spec.kind + '.etag';
-  let cachedEtag = readTextFile(etagPath);
-
+// 验证新正文后原子发布。没有变化或故障均沿用现有索引。
+async function fetchKindTextRemote(spec: KindSpec, cacheDir: string): Promise<ModTranslationStore | null> {
+  const cachedEtag = verifiedTags.get(spec.kind) ?? '';
   let req = http.createHttp();
   try {
     let header: Record<string, string> = {};
@@ -179,15 +156,18 @@ async function fetchKindTextRemote(spec: KindSpec, cacheDir: string): Promise<st
     });
     if (resp.responseCode === 304) {
       AppLogger.info(TAG, `${spec.kind} 译名库远程 304（无变化）`, LOG_DOMAIN_DOWNLOAD);
-      return '';
+      return null;
     }
     if (resp.responseCode === 200 && typeof resp.result === 'string' && resp.result.length > 0) {
       let text = resp.result as string;
-      writeTextFile(txtPath, text);
-      let et = headerGet(resp.header, 'etag');
-      if (et.length > 0) writeTextFile(etagPath, et);
+      // 错误页、空解析不获准替换上一次确认的词库；写盘未完成也不发布新内存视图。
+      const store = ModTranslationStore.fromText(text, spec.hasRanks);
+      if (store.size() === 0) throw new Error('译名更新没有有效条目');
+      const snapshot: TranslationSnapshot = { text: text, etag: headerGet(resp.header, 'etag') };
+      AtomicFileWriter.write(cacheDir + '/' + spec.kind + '.snapshot', JSON.stringify(snapshot));
       AppLogger.info(TAG, `${spec.kind} 译名库远程更新（${text.length} 字节）`, LOG_DOMAIN_DOWNLOAD);
-      return text;
+      verifiedTags.set(spec.kind, snapshot.etag);
+      return store;
     }
     AppLogger.warn(TAG, `${spec.kind} 译名库远程响应码 ${resp.responseCode}`, null, LOG_DOMAIN_DOWNLOAD);
   } catch (e) {
@@ -195,7 +175,7 @@ async function fetchKindTextRemote(spec: KindSpec, cacheDir: string): Promise<st
   } finally {
     try { req.destroy(); } catch (e2) { /* ignore */ }
   }
-  return '';
+  return null;
 }
 
 /**
@@ -220,9 +200,8 @@ async function refreshRemote_(ctx: common.UIAbilityContext): Promise<void> {
   let next: ModTranslationStores = { mod: base.mod, modpack: base.modpack };
   let changed = false;
   for (let spec of SPECS) {
-    let fresh = await fetchKindTextRemote(spec, cacheDir);
-    if (fresh.length === 0) continue;   // 无变化，沿用本地
-    let store = ModTranslationStore.fromText(fresh, spec.hasRanks);
+    const store = await fetchKindTextRemote(spec, cacheDir);
+    if (!store) continue;
     if (spec.kind === 'mod') next.mod = store;
     else next.modpack = store;
     changed = true;

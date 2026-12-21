@@ -217,6 +217,13 @@ public class AmclLauncherTest {
         assertEquals("log4j2 formatMsgNoLookups hardened", "true", props.get("log4j2.formatMsgNoLookups"));
         assertEquals("connect timeout 5s", "5000", props.get("sun.net.client.defaultConnectTimeout"));
         assertEquals("read timeout 5s", "5000", props.get("sun.net.client.defaultReadTimeout"));
+        // 同一真实游戏入口再次启动，用户指定的值应覆盖缺省值，两项独立生效。
+        System.setProperty("sun.net.client.defaultConnectTimeout", "30000");
+        System.setProperty("sun.net.client.defaultReadTimeout", "0");
+        AmclLauncher.main(new String[]{ json });
+        props = readKvFile(propsFile);
+        assertEquals("explicit connection timeout", "30000", props.get("sun.net.client.defaultConnectTimeout"));
+        assertEquals("explicit read timeout", "0", props.get("sun.net.client.defaultReadTimeout"));
     }
 
     /**

@@ -124,6 +124,8 @@ const dependencies = {
   ...mocks,
   '@kit.CoreFileKit': { fileIo: io },
   commons,
+  // 旧日志回放只触达会话读取和拒绝丢弃；任务池边界若意外参与必须立即报错。
+  './ModpackFileWork': new Proxy({}, {get(_target,key){throw new Error('unexpected file worker '+String(key));}}),
   feature_core: productionPathPolicy(),
 };
 const load = makePureEtsLoader(dependencies);

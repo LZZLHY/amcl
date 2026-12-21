@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "minVersion": "0.8.7",
+  "package": "com.amcl.compat.vulkan264.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.amcl.compat.vulkan264.RecoveryPlugin",
+  "client": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

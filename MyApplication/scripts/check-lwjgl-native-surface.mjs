@@ -1,4 +1,4 @@
-// Validate the LWJGL 3.4.2 OHOS native build before it replaces the modern slot.
+// Validate the modern LWJGL OHOS native build before it replaces the modern slot.
 // Compares exported Java_* entry points with the exact pinned source tree and
 // enforces AArch64/ELF/NEEDED/C++ ABI rules.
 
@@ -180,7 +180,7 @@ export function runNativeSurfaceCheck({ sourceRoot = SOURCE_ROOT, output } = {})
     }
     console.log(`[lwjgl-native-surface] ${basename(library)} OK: JNI=${actual.size}, NEEDED=${needed.join(',') || '(none)'}`);
   }
-  console.log('[lwjgl-native-surface] all 3.4.2 modern native modules passed');
+  console.log('[lwjgl-native-surface] all modern native modules passed');
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -6,14 +6,16 @@ import { LauncherSkillBus } from '../launcherskill/LauncherSkillBus';
 import { settingFailure, settingKeys, settingText, SettingsSkillData } from '../launcherskill/SettingsSkillValues';
 import { abilityAccessCtrl, common, PermissionRequestResult } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { AppLogger, ThemeColors } from 'commons';
+import { AppIconName, AppLogger, ThemeColors } from 'commons';
+import { SettingsValueRow } from './SettingsPrimitives';
 
 @Component
 export struct BluetoothMidiPermissionSettings {
   @Prop theme: ThemeColors = new ThemeColors();
+  @Prop highlighted: boolean = false;
   @State private status: abilityAccessCtrl.PermissionStatus = abilityAccessCtrl.PermissionStatus.INVALID;
   @State private busy: boolean = false;
-  @State private message: ResourceStr = '';
+  @State private message: string = '';
   private generation: number = 0;
 
   /** 页面生命周期仅同步读取系统状态，不在启动或枚举MIDI时请求授权。 */
@@ -46,16 +48,17 @@ export struct BluetoothMidiPermissionSettings {
   private refresh(): void {
     try {
       this.status = abilityAccessCtrl.createAtManager().getSelfPermissionStatus('ohos.permission.ACCESS_BLUETOOTH');
+      // 与本页其他中文设置一致，系统权限弹窗仍使用原有本地化授权理由。
       this.message = this.status === abilityAccessCtrl.PermissionStatus.GRANTED
-        ? $r('app.string.bluetooth_midi_permission_granted')
+        ? '使用前请在系统中连接乐器'
         : this.status === abilityAccessCtrl.PermissionStatus.DENIED
-          ? $r('app.string.bluetooth_midi_permission_denied')
+          ? '尚未授权，请在系统设置中允许蓝牙访问'
           : this.status === abilityAccessCtrl.PermissionStatus.NOT_DETERMINED
-            ? $r('app.string.bluetooth_midi_permission_needed')
-            : $r('app.string.bluetooth_midi_permission_invalid');
+            ? '连接蓝牙乐器需要访问蓝牙'
+            : '暂时无法申请蓝牙权限，请检查系统设置';
     } catch (error) {
       this.status = abilityAccessCtrl.PermissionStatus.INVALID;
-      this.message = $r('app.string.bluetooth_midi_permission_query_failed');
+      this.message = '无法读取授权状态，请稍后重试';
       AppLogger.warn('BluetoothMidiPermission', '查询蓝牙MIDI权限失败', error);
     }
   }
@@ -73,7 +76,7 @@ export struct BluetoothMidiPermissionSettings {
         previous !== abilityAccessCtrl.PermissionStatus.DENIED) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (context === undefined) {
-      this.message = $r('app.string.bluetooth_midi_permission_no_context');
+      this.message = '当前页面无法申请权限，请重新进入设置';
       return;
     }
     this.busy = true;
@@ -92,30 +95,37 @@ export struct BluetoothMidiPermissionSettings {
     } catch (error) {
       if (epoch !== this.generation) return;
       this.refresh();
-      this.message = $r('app.string.bluetooth_midi_permission_request_failed');
+      this.message = '授权未完成，请重试或检查系统设置';
       AppLogger.warn('BluetoothMidiPermission', '请求蓝牙MIDI权限失败', error as BusinessError);
     } finally {
       if (epoch === this.generation) this.busy = false;
     }
   }
 
-  /** 按钮仅控制授权，不表示当前JDK/系统或外设已经通过MIDI传输资格。 */
+  /** 已授权时整行只复查状态；请求与复查都走同一入口，不代表乐器已连接。 */
+  private actionLabel_(): string {
+    if (this.busy) return '等待授权'
+    if (this.status === abilityAccessCtrl.PermissionStatus.GRANTED) return '已授权'
+    if (this.status === abilityAccessCtrl.PermissionStatus.DENIED) return '去设置'
+    return this.status === abilityAccessCtrl.PermissionStatus.NOT_DETERMINED ? '去授权' : '重试'
+  }
+
+  /** 刚才显示“已授权”或“重试”时只复查。即使权限刚被撤销，也要等玩家看到新状态后再决定。 */
+  private activate_(): void {
+    if (this.busy) return;
+    if (this.status === abilityAccessCtrl.PermissionStatus.GRANTED ||
+      this.status === abilityAccessCtrl.PermissionStatus.INVALID) {
+      this.refresh();
+      return;
+    }
+    this.request();
+  }
+
   build() {
-    Column({ space: 10 }) {
-      Text($r('app.string.bluetooth_midi_permission_title'))
-        .fontSize(16).fontWeight(500).fontColor(this.theme.textPrimary)
-      Text(this.message).fontSize(14).fontColor(this.theme.textSecondary).width('100%')
-      Button(this.busy ? $r('app.string.bluetooth_midi_permission_waiting')
-        : this.status === abilityAccessCtrl.PermissionStatus.GRANTED
-          ? $r('app.string.bluetooth_midi_permission_check')
-          : this.status === abilityAccessCtrl.PermissionStatus.DENIED
-            ? $r('app.string.bluetooth_midi_permission_settings')
-            : this.status === abilityAccessCtrl.PermissionStatus.NOT_DETERMINED
-              ? $r('app.string.bluetooth_midi_permission_allow') : $r('app.string.bluetooth_midi_permission_retry'))
-        .width('100%').constraintSize({ minHeight: 44 }).enabled(!this.busy)
-        .id('settings-bluetooth-midi-permission')
-        .onClick((): void => { this.request(); })
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
-      .backgroundColor(this.theme.bgCard).borderRadius(24)
+    SettingsValueRow({ title: '蓝牙 MIDI', description: this.message, theme: this.theme,
+      value: this.actionLabel_(), actionEnabled: !this.busy, highlighted: this.highlighted,
+      positiveValue: this.status === abilityAccessCtrl.PermissionStatus.GRANTED, actionValue: true,
+      trailingIcon: this.status === abilityAccessCtrl.PermissionStatus.GRANTED ? AppIconName.Refresh : AppIconName.ChevronRight,
+      controlId: 'settings-bluetooth-midi-permission', onAction: (): void => { this.activate_(); } })
   }
 }

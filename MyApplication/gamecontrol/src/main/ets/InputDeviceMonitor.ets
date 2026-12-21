@@ -1,4 +1,5 @@
-import { InputDeviceConnectionRegistry, InputDeviceConnectionLease, InputDeviceConnectionReader, InputDeviceIdentityEvidence, InputDeviceConnectionCapture, InputDeviceConnectionChange } from './InputDeviceConnectionLease'
+import { InputDeviceConnectionRegistry, InputDeviceConnectionLease, InputDeviceConnectionReader, InputDeviceIdentityEvidence,
+  InputDeviceConnectionCapture, InputDeviceConnectionChange, InputDeviceInventoryTicket } from './InputDeviceConnectionLease'
 import { AppLogger } from 'commons';
 /**
  * InputDeviceMonitor.ets — 进程级物理设备监听，及它产出的两种视图
@@ -83,6 +84,8 @@ class InputDeviceMonitor {
   private connections: InputDeviceConnectionRegistry = new InputDeviceConnectionRegistry()
   private connectionListeners: ((event: InputDeviceConnectionChange) => void)[] = []
   private devicesByConnection: Map<InputDeviceConnectionLease, InputDeviceDescription> = new Map()
+  /** 单个进程只保留最新枚举的一次延迟重试。新插拔和前台刷新撤回原重试。 */
+  private retryTimer: number = -1
   private deviceListListeners: Set<() => void> = new Set()
 
   /** 只读原对象reader；allowsLegacyDeviceField不表示Native consumer已经就绪。 */
@@ -114,7 +117,8 @@ class InputDeviceMonitor {
     this.devicesByConnection.forEach((item: InputDeviceDescription): void => {
       if (item.virtual) return
       if (item.fullKeyboard) cap.keyboard = true
-      if (item.sources.includes('mouse') || item.sources.includes('touchpad')) cap.mouse = true
+      // 面板可短暂保留设备名，但鼠标通道尚未恢复时不能替玩家收起触屏操作。
+      if (item.confirmedSources && (item.sources.includes('mouse') || item.sources.includes('touchpad'))) cap.mouse = true
       if (item.sources.includes('joystick') || item.sources.includes('gamepad')) cap.gamepad = true
     })
     return cap
@@ -239,6 +243,8 @@ class InputDeviceMonitor {
       this.notifyDeviceChange(event) // 旧无lease调用者明确兼容；新Page接上面原对象入口。
       if (!event.added) {
         if (change.originalConnection !== undefined && this.devicesByConnection.delete(change.originalConnection)) {
+          // 设备已被明确移除，即使后续整表查询失败也不能沿用它的抓取资格。
+          this.publishCapability()
           this.notifyDeviceList()
         }
         // listener可能同步add同ID；只能忘已退代的旧raw表，不能删除新代描述。
@@ -270,9 +276,43 @@ class InputDeviceMonitor {
    * inputDevice.getDeviceList / getDeviceInfoSync 都是 since 9 + 第三方应用可用。
    */
   async refreshCapability(): Promise<void> {
+    if (this.retryTimer >= 0) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = -1
+    }
+    await this.readInventory(0)
+  }
+
+  /** 临时失败由原枚举凭据发起有界重试，不把旧请求的结果应用到重新连接的同号设备。 */
+  private retryInventory(ticket: InputDeviceInventoryTicket, attempt: number): void {
+    if (attempt >= 3 || this.retryTimer >= 0 || !this.connections.acceptsInventory(ticket)) return
+    const delay: number = attempt === 0 ? 150 : attempt === 1 ? 500 : 1500
+    this.retryTimer = setTimeout((): void => {
+      if (!this.connections.acceptsInventory(ticket)) return
+      this.retryTimer = -1
+      this.readInventory(attempt + 1)
+    }, delay) as number
+  }
+
+  /** 运行能力仅来自本轮已确认的设备，与面板展示用的旧名称分离。 */
+  private publishCapability(): void {
+    const cap: DeviceCapability = { mouse: false, keyboard: false, gamepad: false }
+    this.devicesByConnection.forEach((item: InputDeviceDescription): void => {
+      if (!item.confirmedSources) return
+      if (item.sources.includes('mouse') || item.sources.includes('touchpad')) cap.mouse = true
+      if (item.sources.includes('keyboard')) cap.keyboard = true
+      if (item.sources.includes('joystick') || item.sources.includes('gamepad')) cap.gamepad = true
+    })
+    if (cap.mouse !== this.capability.mouse || cap.keyboard !== this.capability.keyboard || cap.gamepad !== this.capability.gamepad) {
+      this.capability = cap
+      this.fireCapability()
+    }
+  }
+
+  private async readInventory(attempt: number): Promise<void> {
     const ticket = this.connections.beginInventory()
     if (ticket === undefined) return
-    const cap: DeviceCapability = { mouse: false, keyboard: false, gamepad: false }
+    let retry: boolean = false
     const gamepadByDevice: Map<number, boolean> = new Map<number, boolean>()
     const descriptions: Map<InputDeviceConnectionLease, InputDeviceDescription> = new Map()
     try {
@@ -290,9 +330,7 @@ class InputDeviceMonitor {
           for (const value of info.sources) {
             const sourceType: string = value as string
             sourceTypes.push(sourceType)
-            if (sourceType === 'mouse' || sourceType === 'touchpad') cap.mouse = true
-            else if (sourceType === 'keyboard') cap.keyboard = true
-            else if (sourceType === 'joystick' || sourceType === 'gamepad') { cap.gamepad = true; isGamepad = true }
+            if (sourceType === 'joystick' || sourceType === 'gamepad') isGamepad = true
           }
           let fullKeyboard: boolean = false
           if (info.isVirtual !== true && sourceTypes.includes('keyboard')) {
@@ -300,6 +338,7 @@ class InputDeviceMonitor {
               fullKeyboard = inputDevice.getKeyboardTypeSync(rawId) === inputDevice.KeyboardType.ALPHABETIC_KEYBOARD
             } catch (_) {
               // 瞬时查询失败不构成拔键盘。只采纳同一次连接的确认值，重用设备 ID 的新连接从未知开始。
+              retry = true
               fullKeyboard = this.devicesByConnection.get(connection)?.fullKeyboard ?? false
             }
           }
@@ -309,6 +348,7 @@ class InputDeviceMonitor {
           gamepadByDevice.set(rawId, isGamepad)
         } catch (_) {
           if (!this.connections.acceptsInventory(ticket, connection)) return
+          retry = true
           // 系统仍列出同一次连接，暂时读不到详情时不把玩家的外设画成断开。
           const previous = this.devicesByConnection.get(connection)
           // 上次的描述只供设备面板与外设呈现，实体输入分发仍要求当次确认过的来源。
@@ -316,15 +356,18 @@ class InputDeviceMonitor {
             sources: previous.sources, virtual: previous.virtual, fullKeyboard: previous.fullKeyboard, confirmedSources: false })
         }
       }
-    } catch (error) { AppLogger.warn(TAG, 'refreshCapability failed: ' + String(error)); return }
+    } catch (error) {
+      this.retryInventory(ticket, attempt)
+      AppLogger.warn(TAG, 'refreshCapability failed: ' + String(error))
+      return
+    }
     if (!this.connections.acceptsInventory(ticket)) return
     // 构成变化而cap布尔不变也必须发布原lease表，不能用UI显隐/模态作为这条维护的owner。
     this.devicesByConnection = descriptions
     this.gamepadIdentity.commitSnapshot(gamepadByDevice)
-    if (cap.mouse !== this.capability.mouse || cap.keyboard !== this.capability.keyboard || cap.gamepad !== this.capability.gamepad) {
-      this.capability = cap; this.fireCapability()
-    }
+    this.publishCapability()
     this.notifyDeviceList()
+    if (retry) this.retryInventory(ticket, attempt)
   }
 
   private fireCapability(): void {

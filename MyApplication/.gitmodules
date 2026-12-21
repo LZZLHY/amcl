@@ -1,11 +1,14 @@
+[submodule "prebuilt/hdc/muka-rust-hdc"]
+	path = "prebuilt/hdc/muka-rust-hdc"
+	url = "https://github.com/Attect/muka_rust_hdc.git"
 [submodule "prebuilt/lwjgl3/lwjgl3_src"]
-	path = prebuilt/lwjgl3/lwjgl3_src
-	url = https://github.com/LWJGL/lwjgl3.git
-[submodule "prebuilt/mobileglues/mg_src"]
-	path = prebuilt/mobileglues/mg_src
-	url = https://github.com/LZZLHY/MobileGlues.git
-	branch = amcl/2.0-ohos
+	path = "prebuilt/lwjgl3/lwjgl3_src"
+	url = "https://github.com/LWJGL/lwjgl3.git"
 [submodule "prebuilt/mobilegl/src"]
-	path = prebuilt/mobilegl/src
-	url = https://github.com/LZZLHY/MobileGL.git
-	branch = amcl/ohos
+	path = "prebuilt/mobilegl/src"
+	url = "https://github.com/LZZLHY/MobileGL.git"
+	branch = "amcl/v26.11-alpha.2-ohos-geometry"
+[submodule "prebuilt/mobileglues/mg_src"]
+	path = "prebuilt/mobileglues/mg_src"
+	url = "https://github.com/LZZLHY/MobileGlues.git"
+	branch = "amcl/2.0.1-ohos"

@@ -87,7 +87,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ### getDownloadTaskDetail
 
-返回原任务详情，需要时展示分文件进度。
+读取任务详情和实际并行阶段。整合包准备中不返回整包百分比，末段提供剩余文件基本名及阶段计数，按需打开对应任务。
 
 执行参数
 
@@ -109,7 +109,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 - `{"state":"busy","reason":"anotherRequest"}`
 
 ```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","needsUser","unknown","unavailable","busy"]},"reason":{"type":"string"},"id":{"type":"string"},"activityId":{"type":"integer"},"stages":{"type":"array","items":{"type":"object"}},"files":{"type":"array","items":{"type":"object"}},"currentFiles":{"type":"array","items":{"type":"string"}},"category":{"type":"string"},"title":{"type":"string"},"phase":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["id","activityId","category","title","phase"]}}]}
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","needsUser","unknown","unavailable","busy"]},"reason":{"type":"string"},"id":{"type":"string"},"activityId":{"type":"integer"},"progress":{"type":"number"},"progressPending":{"type":"boolean"},"plannedBytes":{"type":"number"},"processedBytes":{"type":"number"},"verifiedBytes":{"type":"number"},"verifiedFiles":{"type":"number"},"missingCount":{"type":"number"},"stages":{"type":"array","items":{"type":"object"}},"files":{"type":"array","items":{"type":"object"}},"currentFiles":{"type":"array","items":{"type":"string"}},"category":{"type":"string"},"title":{"type":"string"},"phase":{"type":"string"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["id","activityId","category","title","phase"]}}]}
 ```
 
 ### controlDownloadTask
@@ -380,7 +380,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ### listModpackRecovery
 
-读取继续安装或补齐记录。
+在下载管理读取未完成的整合包及待补齐任务。
 
 执行参数
 

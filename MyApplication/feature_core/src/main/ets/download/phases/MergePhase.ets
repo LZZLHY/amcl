@@ -5,12 +5,12 @@
  *   1. VersionJsonMerger.merge(tempJsonPath, loaderJsonPath, versionName, targetDir, mcJarPath)
  *      生成最终 mcDir/versions/<versionName>/<versionName>.json + 复制 jar
  *   2. 若 state.installSandboxDir 非空（Forge 路径）：把 sandbox/libraries 迁入 mcDir/libraries
- *      - 快速路径：mcDir/libraries 不存在 → 整目录 fs.renameSync（实测 0 ms）
+ *      - 快速路径：mcDir/libraries 不存在 → 整目录 fs.rename（实测 0 ms）
  *      - 增量路径：递归 per-file rename（实测 5 ms / 200 文件）
  *
  * 进度：本阶段是 IO 密集型短任务，仅在开始/结束发 onProgress。
  *
- * 取消：合并是同步 IO，无中段取消点；安全的 cancel 检查放在阶段开始与迁入循环外。
+ * 取消时等待已提交的 JAR 异步复制完成，进入库迁移前再次确认，避免清理与复制相撞。
  *
  * 创建日期：2026-05-06
  */
@@ -24,7 +24,7 @@ import { DownloadFlowState } from './DownloadFlowState';
 import { AppLogger, CancelledError } from 'commons';
 import { VersionJsonMerger } from '../../version/VersionJsonMerger';
 import { safeBaseName } from '../../modloader/MavenUtils';
-import { downloadComputeFileSha1, downloadPublishNoReplace } from '../DownloadManager';
+import { hashDownloadLibrary, publishDownloadLibrary } from '../DownloadManager';
 
 const TAG = 'MergePhase';
 
@@ -56,7 +56,7 @@ export class MergePhase implements IDownloadPhase {
     });
 
     let mcJarPath = this.state_.tempVersionDir + '/' + this.state_.gameVersion + '.jar';
-    VersionJsonMerger.merge(
+    await VersionJsonMerger.merge(
       this.state_.tempJsonPath,
       this.state_.loaderJsonPath,
       this.state_.versionName,
@@ -64,9 +64,11 @@ export class MergePhase implements IDownloadPhase {
       mcJarPath,
     );
 
-    // Forge 沙箱路径才需要迁 libraries
+    if (this.state_.cancelled) throw new CancelledError();
+    // 只有安装了加载器才需要迁移沙箱里的依赖库。逐层异步等待，不能在迁库过程中删除沙箱。
     if (this.state_.installSandboxDir.length > 0) {
-      MergePhase.migrateSandboxLibraries(this.state_.installSandboxDir, this.state_.mcDir);
+      await MergePhase.migrateSandboxLibraries(this.state_.installSandboxDir, this.state_.mcDir,
+        (): boolean => this.state_.cancelled);
     }
 
     if (this.state_.cancelled) throw new CancelledError();
@@ -87,37 +89,39 @@ export class MergePhase implements IDownloadPhase {
    * 已存在的文件：校验为同尺寸普通文件后跳过，并保留沙箱源文件供调用方审计/重试；
    * 目标类型或尺寸不一致、复制/发布/删源任一步失败都抛错。
    */
-  static migrateSandboxLibraries(sandboxMcDir: string, realMcDir: string): void {
-    const sandbox = fs.lstatSync(sandboxMcDir);
+  static async migrateSandboxLibraries(sandboxMcDir: string, realMcDir: string,
+    stopped: () => boolean = (): boolean => false): Promise<void> {
+    const sandbox = await fs.lstat(sandboxMcDir);
     if (!sandbox.isDirectory() || sandbox.isSymbolicLink()) throw new Error('Forge 安装器沙箱不是普通目录');
     let sandboxLibs = sandboxMcDir + '/libraries';
-    const sandboxStat = MergePhase.statIfPresent_(sandboxLibs);
+    const sandboxStat = await MergePhase.statIfPresent_(sandboxLibs);
     if (sandboxStat === undefined) return;
     if (!sandboxStat.isDirectory() || sandboxStat.isSymbolicLink()) throw new Error('library 迁移源不是普通目录');
     const realLibs = realMcDir + '/libraries';
-    const realStat = MergePhase.statIfPresent_(realLibs);
+    const realStat = await MergePhase.statIfPresent_(realLibs);
     if (realStat !== undefined && (!realStat.isDirectory() || realStat.isSymbolicLink())) throw new Error('library 迁移目标不是普通目录');
 
     // 整目录 rename 之前也必须扫描，避免把 installer 制造的链接/特殊文件带入真实库目录。
-    MergePhase.validateMigrationTree_(sandboxLibs, 0);
+    await MergePhase.validateMigrationTree_(sandboxLibs, 0, stopped);
+    if (stopped()) throw new CancelledError();
 
     // 快速路径：realLibs 不存在 → 整目录 rename。只有 rename 系统调用本身失败
     // 才允许进入 per-file fallback；发布后的 fsync/校验失败不能伪装成“尚未迁移”。
     if (realStat === undefined) {
       let renamed = false;
       try {
-        fs.renameSync(sandboxLibs, realLibs);
+        await fs.rename(sandboxLibs, realLibs);
         renamed = true;
       } catch (e) {
         AppLogger.warn(TAG, 'Single-rename failed, fallback to per-file: ' + (e as Error).message);
       }
       if (renamed) {
-        let published = fs.lstatSync(realLibs);
+        let published = await fs.lstat(realLibs);
         if (published.isSymbolicLink() || !published.isDirectory()) {
           throw new Error('libraries 整目录 rename 后目标校验失败');
         }
-        let parent = fs.openSync(realMcDir, fs.OpenMode.READ_ONLY);
-        try { fs.fsyncSync(parent.fd); } finally { fs.closeSync(parent); }
+        let parent = await fs.open(realMcDir, fs.OpenMode.READ_ONLY);
+        try { await fs.fsync(parent.fd); } finally { await fs.close(parent); }
         AppLogger.info(TAG, 'Migrated sandbox libraries via single-rename: ' + sandboxLibs + ' -> ' + realLibs);
         return;
       }
@@ -125,74 +129,78 @@ export class MergePhase implements IDownloadPhase {
 
     // 增量路径：per-file rename
     let stats = new LibraryMigrationStats();
-    MergePhase.migrateLibrariesRecursive(sandboxLibs, realLibs, stats);
+    await MergePhase.migrateLibrariesRecursive(sandboxLibs, realLibs, stats, stopped);
     AppLogger.info(TAG, 'Library migration: migrated=' + stats.migrated
       + ' skipped=' + stats.skipped + ' failed=' + stats.failed);
   }
 
   /** 只有平台明确报告条目不存在才按可选库或空目标处理；权限、存储等错误交还原任务。 */
-  private static statIfPresent_(path: string): fs.Stat | undefined {
-    try { return fs.lstatSync(path); }
+  private static async statIfPresent_(path: string): Promise<fs.Stat | undefined> {
+    try { return await fs.lstat(path); }
     catch (error) {
       if ((error as BusinessError).code === 13900002) return undefined;
       throw error as Error;
     }
   }
 
-  private static validateMigrationTree_(dir: string, depth: number): void {
+  private static async validateMigrationTree_(dir: string, depth: number, stopped: () => boolean): Promise<void> {
+    if (stopped()) throw new CancelledError();
     if (depth > 32) throw new Error('library 目录层级超限');
-    let root = fs.lstatSync(dir);
+    let root = await fs.lstat(dir);
     if (root.isSymbolicLink() || !root.isDirectory()) throw new Error('library 迁移源不是普通目录');
-    let entries = fs.listFileSync(dir);
+    let entries = await fs.listFile(dir);
     for (let name of entries) {
+      if (stopped()) throw new CancelledError();
       if (safeBaseName(name) !== name) throw new Error('library 迁移源包含非法文件名');
       let path = dir + '/' + name;
-      let st = fs.lstatSync(path);
+      let st = await fs.lstat(path);
       if (st.isSymbolicLink()) throw new Error('拒绝迁移符号链接: ' + path);
-      if (st.isDirectory()) MergePhase.validateMigrationTree_(path, depth + 1);
+      if (st.isDirectory()) await MergePhase.validateMigrationTree_(path, depth + 1, stopped);
       else if (!st.isFile()) throw new Error('拒绝迁移非普通文件: ' + path);
     }
   }
 
-  private static migrateLibrariesRecursive(srcDir: string, dstDir: string, stats: LibraryMigrationStats): void {
-    let entries = fs.listFileSync(srcDir);
-    try { fs.mkdirSync(dstDir, true); } catch (e) { /* exists */ }
-    let dstRoot = fs.lstatSync(dstDir);
+  private static async migrateLibrariesRecursive(srcDir: string, dstDir: string, stats: LibraryMigrationStats,
+    stopped: () => boolean): Promise<void> {
+    let entries = await fs.listFile(srcDir);
+    try { await fs.mkdir(dstDir, true); } catch (e) { /* exists */ }
+    let dstRoot = await fs.lstat(dstDir);
     if (dstRoot.isSymbolicLink() || !dstRoot.isDirectory()) throw new Error('library 迁移目标不是普通目录');
     for (let name of entries) {
+      if (stopped()) throw new CancelledError();
       if (safeBaseName(name) !== name) throw new Error('library 迁移源包含非法文件名');
       let srcPath = srcDir + '/' + name;
       let dstPath = dstDir + '/' + name;
-      let srcStat = fs.lstatSync(srcPath);
+      let srcStat = await fs.lstat(srcPath);
       if (srcStat.isSymbolicLink()) throw new Error('拒绝迁移符号链接: ' + srcPath);
       if (srcStat.isDirectory()) {
-        try { fs.mkdirSync(dstPath, true); } catch (e) { /* exists */ }
-        MergePhase.migrateLibrariesRecursive(srcPath, dstPath, stats);
-        try { fs.rmdirSync(srcPath); } catch (e) { /* 不为空则忽略 */ }
+        try { await fs.mkdir(dstPath, true); } catch (e) { /* exists */ }
+        await MergePhase.migrateLibrariesRecursive(srcPath, dstPath, stats, stopped);
+        try { await fs.rmdir(srcPath); } catch (e) { /* 不为空则忽略 */ }
       } else if (srcStat.isFile()) {
-        const existing = MergePhase.statIfPresent_(dstPath);
+        const existing = await MergePhase.statIfPresent_(dstPath);
         if (existing !== undefined) {
           if (existing.isSymbolicLink() || !existing.isFile() || existing.size !== srcStat.size ||
-              downloadComputeFileSha1(dstPath) !== downloadComputeFileSha1(srcPath)) {
+              await hashDownloadLibrary(dstPath) !== await hashDownloadLibrary(srcPath)) {
             stats.failed += 1;
             throw new Error('library 迁移目标与源文件内容不一致: ' + dstPath);
           }
           // 内容完全相同才允许跳过；保留源供沙箱 finally 清理，不影响已验证目标。
           stats.skipped += 1;
-          AppLogger.info(TAG, 'Library target content verified; source retained: ' + srcPath);
+          // 批次结束后汇总跳过数量，无需逐个记录本地命中。
         } else {
-          // R-03 同源修复（per-file 粒度）：只有 renameSync 系统调用本身失败（如跨设备）
+          // R-03 同源修复（per-file 粒度）：只有 rename 系统调用本身失败（如跨设备）
           // 才允许 copy fallback。rename 已成功后的校验失败必须直接抛出——此时源已被移走，
           // 再走 copyFileAtomic_ 只会因源缺失产生误导性错误，且目标其实已发布。
           let renamed = false;
           try {
-            fs.renameSync(srcPath, dstPath);
+            await fs.rename(srcPath, dstPath);
             renamed = true;
           } catch (e) {
-            MergePhase.copyFileAtomic_(srcPath, dstPath, srcStat.size);
+            await MergePhase.copyFileAtomic_(srcPath, dstPath, srcStat.size);
           }
           if (renamed) {
-            let moved = fs.lstatSync(dstPath);
+            let moved = await fs.lstat(dstPath);
             if (moved.isSymbolicLink() || !moved.isFile() || moved.size !== srcStat.size) {
               stats.failed += 1;
               throw new Error('library rename 后目标校验失败: ' + dstPath);
@@ -206,33 +214,33 @@ export class MergePhase implements IDownloadPhase {
     }
   }
 
-  private static copyFileAtomic_(srcPath: string, dstPath: string, expectedSize: number): void {
+  private static async copyFileAtomic_(srcPath: string, dstPath: string, expectedSize: number): Promise<void> {
     let tempPath = dstPath + '.amcl-copy-' + Date.now().toString() + '-'
       + Math.floor(Math.random() * 1000000).toString();
     try {
       // 临时文件必须与目标同目录，确保最终 rename 不再跨设备。
-      fs.copyFileSync(srcPath, tempPath);
-      let copied = fs.lstatSync(tempPath);
+      await fs.copyFile(srcPath, tempPath);
+      let copied = await fs.lstat(tempPath);
       if (copied.isSymbolicLink() || !copied.isFile() || copied.size !== expectedSize ||
-          downloadComputeFileSha1(tempPath) !== downloadComputeFileSha1(srcPath)) {
+          await hashDownloadLibrary(tempPath) !== await hashDownloadLibrary(srcPath)) {
         throw new Error('library fallback 复制后内容校验失败');
       }
-      let tempFile = fs.openSync(tempPath, fs.OpenMode.READ_ONLY);
-      try { fs.fsyncSync(tempFile.fd); } finally { fs.closeSync(tempFile); }
+      let tempFile = await fs.open(tempPath, fs.OpenMode.READ_ONLY);
+      try { await fs.fsync(tempFile.fd); } finally { await fs.close(tempFile); }
       // native helper 在同一父目录执行 no-replace publish + parent fsync，消除
       // lstat→rename 的覆盖窗口；失败时源和 temp 均保留到 catch 清理。
-      if (!downloadPublishNoReplace(tempPath, dstPath)) {
+      if (!(await publishDownloadLibrary(tempPath, dstPath))) {
         throw new Error('library fallback no-replace 发布失败: ' + dstPath);
       }
-      let published = fs.lstatSync(dstPath);
+      let published = await fs.lstat(dstPath);
       if (published.isSymbolicLink() || !published.isFile() || published.size !== expectedSize ||
-          downloadComputeFileSha1(dstPath) !== downloadComputeFileSha1(srcPath)) {
+          await hashDownloadLibrary(dstPath) !== await hashDownloadLibrary(srcPath)) {
         throw new Error('library fallback 发布后内容校验失败');
       }
       // 只有目标发布并复核成功后才删除源；删除失败同样向上抛错。
-      fs.unlinkSync(srcPath);
+      await fs.unlink(srcPath);
     } catch (e) {
-      try { fs.unlinkSync(tempPath); } catch (cleanupError) { /* */ }
+      try { await fs.unlink(tempPath); } catch (cleanupError) { /* */ }
       AppLogger.error(TAG, 'Library copy fallback failed: ' + srcPath + ' -> ' + dstPath
         + ', ' + (e as Error).message);
       throw e as Error;

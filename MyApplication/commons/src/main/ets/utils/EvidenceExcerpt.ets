@@ -13,46 +13,55 @@ function priority(file: FrozenEvidenceFile): number {
   return 3;
 }
 
-/** 头尾都保留完整逻辑行，字节与行数各自有预算；超长单行以明确省略标记说明。 */
+/** 从一侧按 UTF-8 字节和换行数同时截取。以完整 Unicode 标量为界，允许保留超长行的一部分。 */
+function excerptEdge(text: string, bytes: number, breaks: number, tail: boolean): string {
+  let index: number = tail ? text.length : 0;
+  while (tail ? index > 0 : index < text.length) {
+    const code: number = text.charCodeAt(tail ? index - 1 : index);
+    const pair: boolean = tail ? code >= 0xdc00 && code <= 0xdfff : code >= 0xd800 && code <= 0xdbff;
+    const cost: number = pair ? 4 : code < 128 ? 1 : code < 2048 ? 2 : 3;
+    if (bytes < cost || (code === 10 && breaks === 0)) break;
+    if (code === 10) breaks--;
+    bytes -= cost;
+    index += (tail ? -1 : 1) * (pair ? 2 : 1);
+  }
+  return tail ? text.substring(index) : text.substring(0, index);
+}
+
+/** 页游标只保留预算内的头尾，不能为等待一条超长行的换行符而累积整份日志。 */
 async function excerptFile(file: FrozenEvidenceFile, bytes: number, lines: number): Promise<string> {
-  const usable: number = bytes - 512;
-  if (usable < 128 || lines < 5) throw new Error('所选文件过多，无法给每份证据保留最小节选，请减少文件');
+  const separator: string = lines >= 3 ? '\n' : '';
+  const marker: string = separator + '[AMCL 用户确认的上传节选：原脱敏文件 ' + file.bytes + ' 字节 / '
+    + file.lines + ' 行；保留文件头尾，中间内容省略。完整证据保留在本地。]' + separator;
+  const usable: number = bytes - utf8ByteLength(marker);
+  if (usable < 16 || lines < 1) throw new Error('节选配额不足以保留文件头尾和省略标志，请改用本地导出');
   const headBytes: number = Math.floor(usable * 0.3);
   const tailBytes: number = usable - headBytes;
-  const headLines: number = Math.max(1, Math.floor((lines - 3) * 0.3));
-  const tailLines: number = Math.max(1, lines - 3 - headLines);
-  const head: string[] = [];
+  const breaks: number = lines - 1 - separator.length * 2;
+  const headBreaks: number = Math.floor(breaks * 0.3);
   const tail: string[] = [];
-  let headUsed: number = 0;
-  let tailUsed: number = 0;
-  let headClosed: boolean = false;
-  let pending: string = '';
+  let tailLength: number = 0;
+  let head: string = '';
   const cursor = new EvidenceTextCursor();
   try {
     await cursor.open(file.path);
     let eof: boolean = false;
-    while (!eof || pending.length > 0) {
-      if (pending.indexOf('\n') < 0 && !eof) {
-        const page = await cursor.read(); pending += page.text; eof = page.eof;
-        if (pending.indexOf('\n') < 0 && !eof) continue;
-      }
-      if (pending.length === 0) break;
-      const end: number = pending.indexOf('\n');
-      const line: string = (end < 0 ? pending : pending.substring(0, end)) + '\n';
-      pending = end < 0 ? '' : pending.substring(end + 1);
-      const size: number = utf8ByteLength(line);
-      if (!headClosed && head.length < headLines && headUsed + size <= headBytes) {
-        head.push(line); headUsed += size;
-      } else {
-        headClosed = true;
-        tail.push(line); tailUsed += size;
-        while (tail.length > tailLines || tailUsed > tailBytes) tailUsed -= utf8ByteLength(tail.shift() ?? '');
+    while (!eof) {
+      const page = await cursor.read();
+      eof = page.eof;
+      if (page.text.length === 0) continue;
+      // UTF-16 码元数是 UTF-8 字节数的下界。额外至多留一页，最后在完整字符处精确裁切。
+      if (head.length < headBytes) head += page.text;
+      tail.push(page.text);
+      tailLength += page.text.length;
+      while (tail.length > 1 && tailLength - tail[0].length >= tailBytes) {
+        tailLength -= tail[0].length;
+        tail.shift();
       }
     }
   } finally { await cursor.close(); }
-  const marker: string = '\n[AMCL 用户确认的上传节选：原脱敏文件 ' + file.bytes + ' 字节 / '
-    + file.lines + ' 行；保留文件头尾，中间内容省略。完整证据保留在本地。]\n';
-  return head.join('') + marker + tail.join('');
+  return excerptEdge(head, headBytes, headBreaks, false) + marker
+    + excerptEdge(tail.join(''), tailBytes, breaks - headBreaks, true);
 }
 
 export async function createEvidenceExcerptSnapshot(original: EvidenceExportSnapshot,
@@ -67,7 +76,8 @@ export async function createEvidenceExcerptSnapshot(original: EvidenceExportSnap
   // 公开清单保留独立预算，不从某个正文尾部扣除。
   const byteBudget: number = maxBytes - files.length * 2048 - 4096;
   const lineBudget: number = maxLines - files.length * 14 - 32;
-  if (byteBudget <= 0 || lineBudget <= 0) throw new Error('文件清单已超过服务预算，请减少所选文件');
+  if (byteBudget <= 0 || lineBudget <= 0) throw new Error(files.length > 1
+    ? '文件清单已超过服务预算，请减少所选文件' : '服务配额不足以容纳节选清单，请改用本地导出');
   const grants = allocateExportBudget(demands, byteBudget);
   const lineGrants = allocateExportBudget(lineDemands, lineBudget);
   const result: EvidenceExportSnapshot = { activityId: original.activityId, revision: original.revision,

@@ -3,6 +3,12 @@
   "baselineId": "amcl-build-gates-8ee89d35",
   "sourceCommit": "8ee89d352c13bfb40db9e92773578af3f454b67b",
   "description": "原入口完整性基线。PowerShell采用官方AST，JS/TS采用TypeScript AST，CI采用YAML结构；不是运行通过收据。",
+  "approvedCiDelegations": [
+    { "step": "ci:structure-check:08", "originalRunSha256": "ca35769bb56f350e5ffda6b59cbfd74bd00a62b3078821d3e4397bc0bdc005b2", "run": "node scripts/check-sdl3-artifact.mjs --provenance-only" }
+  ],
+  "ciPathMigrations": [
+    { "step": "ci:structure-check:06", "from": "prebuilt/sdl3/patches/series", "to": "prebuilt/sdl3/upstream/series" }
+  ],
   "retiredPreflightGroups": [
     { "id": "device-automation", "reason": "旧设备 QA 判定器与其宿主自测已整体退役；原始 42 组见 sourceCommit。" }
   ],

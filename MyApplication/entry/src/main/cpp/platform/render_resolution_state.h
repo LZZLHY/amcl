@@ -17,8 +17,8 @@ enum class ResolutionPhase { kIdle, kPending, kAwaitingDrawable, kConfirmed, kRe
 /**
  * 无平台依赖的分辨率事务状态。由XComponent的surface gate串行调用；本类不拥有窗口、
  * 不设置环境变量、不调用游戏回调。generation绑定平台发布，revision绑定用户请求。
- * 显式请求最多合并为一项；实际图像不匹配时最多请求一次重新建立旧的确认尺寸，
- * 不能把旧句柄可用当作回滚证明。恢复也必须重新收到同代实际drawable观测。
+ * 每笔请求只补救一次。改变比例失败时恢复已确认比例，窗口变化或首次 EGL 尺寸
+ * 不匹配时请求原 owner 重建表面。两种恢复都要重新观测，不能凭旧句柄放行。
  */
 class ResolutionState {
 public:
@@ -31,7 +31,9 @@ public:
     }
 
     bool request(double scale, int width, int height) {
-        if (!validScale(scale) || width <= 0 || height <= 0 || revision_ == UINT64_MAX) return false;
+        // ArkUI 已终止本局交互，旋转、缩放和重建 Surface 都不能在本局单独恢复 Native 准入。
+        if (phase_ == ResolutionPhase::kRestartRequired || !validScale(scale) ||
+            width <= 0 || height <= 0 || revision_ == UINT64_MAX) return false;
         if (phase_ == ResolutionPhase::kPending && target_.scale == scale &&
             target_.displayWidth == width && target_.displayHeight == height) return true;
         ++revision_;
@@ -41,6 +43,7 @@ public:
         virtualWindowManaged_ = virtualWindowManaged_ || scale < 1.0;
         target_ = makeTarget(scale, width, height);
         restoring_ = false;
+        rebuilding_ = false;
         reason_ = "";
         phase_ = ResolutionPhase::kPending;
         return true;
@@ -49,6 +52,7 @@ public:
     /** 平台尺寸变化重算同一用户政策；零尺寸只暂停，后续可恢复时重新计算。 */
     void displayChanged(int width, int height) {
         if (width <= 0 || height <= 0) { suspend(); return; }
+        if (phase_ == ResolutionPhase::kRestartRequired) return;
         // 重复平台回调不能重试失败请求，也不取消正在确认的事务。
         if (target_.displayWidth == width && target_.displayHeight == height &&
             phase_ != ResolutionPhase::kIdle && phase_ != ResolutionPhase::kSuspended) return;
@@ -57,12 +61,14 @@ public:
 
     /** 首次配置失败时回到原生候选；实际原生图像确认前不声称已恢复。 */
     void nativeFallback(int width, int height, const char* reason) {
+        if (phase_ == ResolutionPhase::kRestartRequired) return;
         target_ = makeTarget(1.0, width, height);
         restoring_ = true;
         reason_ = reason;
     }
 
     void requireRestart(const char* reason) {
+        if (phase_ == ResolutionPhase::kRestartRequired) return;
         reason_ = reason;
         phase_ = ResolutionPhase::kRestartRequired;
     }
@@ -70,11 +76,13 @@ public:
     /** SET成功且窗口/input同代发布后调用；实际图像资格清空，等待owner读回。 */
     bool configured(uint64_t generation, uint64_t revision) {
         if (generation == 0 || revision != revision_ || phase_ != ResolutionPhase::kPending) return false;
+        // 原地重试相同尺寸不会改变旧 EGLSurface，必须看到新资源对应的发布代次。
+        if (rebuilding_ && generation <= generation_) return false;
         applied_ = target_;
         generation_ = generation;
         actualWidth_ = actualHeight_ = 0;
         observationSource_ = attempts_ = 0;
-        phase_ = restoring_ ? ResolutionPhase::kRestoring : ResolutionPhase::kAwaitingDrawable;
+        phase_ = restoring_ || rebuilding_ ? ResolutionPhase::kRestoring : ResolutionPhase::kAwaitingDrawable;
         return true;
     }
 
@@ -83,8 +91,9 @@ public:
      * 不能声称已回滚。调用方继续保持旧映射或在物理区域已变化时停止输入。
      */
     void rejected(const char* reason) {
+        if (phase_ == ResolutionPhase::kRestartRequired) return;
         reason_ = reason;
-        phase_ = restoring_ ? ResolutionPhase::kRestartRequired : ResolutionPhase::kRejected;
+        phase_ = restoring_ || rebuilding_ ? ResolutionPhase::kRestartRequired : ResolutionPhase::kRejected;
     }
 
     /** 仅接受成功EGL查询/成功VkSwapchain创建的同代尺寸；过时代次不得确认新事务。 */
@@ -101,12 +110,22 @@ public:
             confirmed_ = applied_;
             haveConfirmed_ = true;
             launchConfirmed_ = true;
+            // 重建保留了目标比例。只有退回旧比例才是拒绝本次请求。
+            if (rebuilding_) reason_ = "";
             phase_ = restoring_ ? ResolutionPhase::kRejected : ResolutionPhase::kConfirmed;
             return true;
         }
         if (++attempts_ < kMaxObservationAttempts) return true;
         reason_ = queryFailed ? "drawable-query-failed" : "drawable-size-mismatch";
-        if (!restoring_ && haveConfirmed_) {
+        if (restoring_ || rebuilding_) {
+            phase_ = ResolutionPhase::kRestartRequired;
+        } else if (source != 2u && (!haveConfirmed_ || confirmed_.scale == applied_.scale)) {
+            // EGL 成功交换后仍反复给出旧画面或查询失败。同一比例乘以新窗口大小
+            // 只会重复原目标，改由呈现线程换面。首次确认失败也不能借用旧资源。
+            rebuilding_ = true;
+            target_ = applied_;
+            phase_ = ResolutionPhase::kPending;
+        } else if (haveConfirmed_) {
             // 恢复遵守当前物理区域；重新申请旧比例，不重用已退休的GPU对象。
             target_ = makeTarget(confirmed_.scale, applied_.displayWidth, applied_.displayHeight);
             restoring_ = true;
@@ -117,11 +136,12 @@ public:
 
     /** 表面消失后撤销图像证据与待执行事务；保留用户政策供新资源恢复，不保留旧确认。 */
     void suspend() {
-        phase_ = ResolutionPhase::kSuspended;
+        // 资源失效仍要撤销证据，但只有 beginLaunch 可以清除不可恢复的终态。
+        if (phase_ != ResolutionPhase::kRestartRequired) phase_ = ResolutionPhase::kSuspended;
         generation_ = 0;
         actualWidth_ = actualHeight_ = 0;
         observationSource_ = attempts_ = 0;
-        haveConfirmed_ = restoring_ = false;
+        haveConfirmed_ = restoring_ = rebuilding_ = false;
         // 保留最后一次SET接受的尺寸，仅供同一NativeWindow从零面积恢复时唤醒前端；
         // generation/actual均已撤销，不能把这份配置当成恢复后的图像或回滚资格。
     }
@@ -142,10 +162,13 @@ public:
     int actualHeight() const { return actualHeight_; }
     uint32_t observationSource() const { return observationSource_; }
     bool hasConfirmedDrawable() const {
-        return generation_ != 0 && observationSource_ != 0 && actualWidth_ > 0 && actualHeight_ > 0 &&
+        return phase_ != ResolutionPhase::kRestartRequired && generation_ != 0 && observationSource_ != 0 &&
+            actualWidth_ > 0 && actualHeight_ > 0 &&
             actualWidth_ == applied_.width && actualHeight_ == applied_.height;
     }
     bool restoring() const { return restoring_; }
+    bool needsEglRebuild() const { return rebuilding_ && phase_ == ResolutionPhase::kPending; }
+    uint32_t attempts() const { return attempts_; }
     /** 本局曾按目标尺寸完成 actual 确认；surface 暂停不重置，下一局 beginLaunch 才重置。
      * 用于区分首帧前的长加载与运行期恢复，不表示当前资源仍有效，也不能用于恢复输入。
      */
@@ -161,7 +184,7 @@ private:
     uint64_t revision_ = 0, generation_ = 0;
     ResolutionPhase phase_ = ResolutionPhase::kIdle;
     ResolutionTarget target_{}, applied_{}, confirmed_{};
-    bool haveConfirmed_ = false, restoring_ = false;
+    bool haveConfirmed_ = false, restoring_ = false, rebuilding_ = false;
     bool launchConfirmed_ = false;
     bool virtualWindowManaged_ = false;
     int actualWidth_ = 0, actualHeight_ = 0;

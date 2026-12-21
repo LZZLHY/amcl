@@ -1,0 +1,702 @@
+--- a/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PinchFingerEvent.java
++++ b/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PinchFingerEvent.java
+@@ -23,6 +23,10 @@
+  *     Uint64 timestamp;
+  *     float scale;
+  *     SDL_WindowID windowID;
++ *     float span_x;
++ *     float span_y;
++ *     float focus_x;
++ *     float focus_y;
+  * }}</pre>
+  */
+ public class SDL_PinchFingerEvent extends Struct<SDL_PinchFingerEvent> implements NativeResource {
+@@ -39,13 +43,21 @@
+         RESERVED,
+         TIMESTAMP,
+         SCALE,
+-        WINDOWID;
++        WINDOWID,
++        SPAN_X,
++        SPAN_Y,
++        FOCUS_X,
++        FOCUS_Y;
+ 
+     static {
+         Layout layout = __struct(
+             __member(4),
+             __member(4),
+             __member(8),
++            __member(4),
++            __member(4),
++            __member(4),
++            __member(4),
+             __member(4),
+             __member(4)
+         );
+@@ -58,6 +70,10 @@
+         TIMESTAMP = layout.offsetof(2);
+         SCALE = layout.offsetof(3);
+         WINDOWID = layout.offsetof(4);
++        SPAN_X = layout.offsetof(5);
++        SPAN_Y = layout.offsetof(6);
++        FOCUS_X = layout.offsetof(7);
++        FOCUS_Y = layout.offsetof(8);
+     }
+ 
+     protected SDL_PinchFingerEvent(long address, @Nullable ByteBuffer container) {
+@@ -103,6 +119,23 @@
+     /** Sets the specified value to the {@code windowID} field. */
+     public SDL_PinchFingerEvent windowID(@NativeType("SDL_WindowID") int value) { nwindowID(address(), value); return this; }
+ 
++    public float span_x() { return nspan_x(address()); }
++    public SDL_PinchFingerEvent span_x(float value) { nspan_x(address(), value); return this; }
++    public float span_y() { return nspan_y(address()); }
++    public SDL_PinchFingerEvent span_y(float value) { nspan_y(address(), value); return this; }
++    public float focus_x() { return nfocus_x(address()); }
++    public SDL_PinchFingerEvent focus_x(float value) { nfocus_x(address(), value); return this; }
++    public float focus_y() { return nfocus_y(address()); }
++    public SDL_PinchFingerEvent focus_y(float value) { nfocus_y(address(), value); return this; }
++    public static float nspan_x(long struct) { return memGetFloat(struct + SPAN_X); }
++    public static void nspan_x(long struct, float value) { memPutFloat(struct + SPAN_X, value); }
++    public static float nspan_y(long struct) { return memGetFloat(struct + SPAN_Y); }
++    public static void nspan_y(long struct, float value) { memPutFloat(struct + SPAN_Y, value); }
++    public static float nfocus_x(long struct) { return memGetFloat(struct + FOCUS_X); }
++    public static void nfocus_x(long struct, float value) { memPutFloat(struct + FOCUS_X, value); }
++    public static float nfocus_y(long struct) { return memGetFloat(struct + FOCUS_Y); }
++    public static void nfocus_y(long struct, float value) { memPutFloat(struct + FOCUS_Y, value); }
++
+     /** Initializes this struct with the specified values. */
+     public SDL_PinchFingerEvent set(
+         int type,
+@@ -115,6 +148,11 @@
+         scale(scale);
+         windowID(windowID);
+ 
++        // 旧聚合 setter 保留原签名，新增成员采用 SDL 的零值。
++        span_x(0);
++        span_y(0);
++        focus_x(0);
++        focus_y(0);
+         return this;
+     }
+ 
+@@ -134,7 +172,7 @@
+ 
+     /** Returns a new {@code SDL_PinchFingerEvent} instance allocated with {@link MemoryUtil#memAlloc memAlloc}. The instance must be explicitly freed. */
+     public static SDL_PinchFingerEvent malloc() {
+-        return new SDL_PinchFingerEvent(nmemAllocChecked(SIZEOF), null);
++        return new SDL_PinchFingerEvent(nmemCallocChecked(1, SIZEOF), null);
+     }
+ 
+     /** Returns a new {@code SDL_PinchFingerEvent} instance allocated with {@link MemoryUtil#memCalloc memCalloc}. The instance must be explicitly freed. */
+@@ -164,7 +202,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PinchFingerEvent.Buffer malloc(int capacity) {
+-        return new Buffer(nmemAllocChecked(__checkMalloc(capacity, SIZEOF)), capacity);
++        return new Buffer(nmemCallocChecked(capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -207,7 +245,7 @@
+      * @param stack the stack from which to allocate
+      */
+     public static SDL_PinchFingerEvent malloc(MemoryStack stack) {
+-        return new SDL_PinchFingerEvent(stack.nmalloc(ALIGNOF, SIZEOF), null);
++        return new SDL_PinchFingerEvent(stack.ncalloc(ALIGNOF, 1, SIZEOF), null);
+     }
+ 
+     /**
+@@ -226,7 +264,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PinchFingerEvent.Buffer malloc(int capacity, MemoryStack stack) {
+-        return new Buffer(stack.nmalloc(ALIGNOF, capacity * SIZEOF), capacity);
++        return new Buffer(stack.ncalloc(ALIGNOF, capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -304,6 +342,15 @@
+             return ELEMENT_FACTORY;
+         }
+ 
++        public float span_x() { return SDL_PinchFingerEvent.nspan_x(address()); }
++        public SDL_PinchFingerEvent.Buffer span_x(float value) { SDL_PinchFingerEvent.nspan_x(address(), value); return this; }
++        public float span_y() { return SDL_PinchFingerEvent.nspan_y(address()); }
++        public SDL_PinchFingerEvent.Buffer span_y(float value) { SDL_PinchFingerEvent.nspan_y(address(), value); return this; }
++        public float focus_x() { return SDL_PinchFingerEvent.nfocus_x(address()); }
++        public SDL_PinchFingerEvent.Buffer focus_x(float value) { SDL_PinchFingerEvent.nfocus_x(address(), value); return this; }
++        public float focus_y() { return SDL_PinchFingerEvent.nfocus_y(address()); }
++        public SDL_PinchFingerEvent.Buffer focus_y(float value) { SDL_PinchFingerEvent.nfocus_y(address(), value); return this; }
++
+         /** @return the value of the {@code type} field. */
+         @NativeType("SDL_EventType")
+         public int type() { return SDL_PinchFingerEvent.ntype(address()); }
+--- a/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenProximityEvent.java
++++ b/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenProximityEvent.java
+@@ -23,6 +23,8 @@
+  *     Uint64 timestamp;
+  *     SDL_WindowID windowID;
+  *     SDL_PenID which;
++ *     SDL_PenInputFlags pen_state;
++ *     SDL_PenDeviceType device_type;
+  * }}</pre>
+  */
+ public class SDL_PenProximityEvent extends Struct<SDL_PenProximityEvent> implements NativeResource {
+@@ -39,13 +41,17 @@
+         RESERVED,
+         TIMESTAMP,
+         WINDOWID,
+-        WHICH;
++        WHICH,
++        PEN_STATE,
++        DEVICE_TYPE;
+ 
+     static {
+         Layout layout = __struct(
+             __member(4),
+             __member(4),
+             __member(8),
++            __member(4),
++            __member(4),
+             __member(4),
+             __member(4)
+         );
+@@ -58,6 +64,8 @@
+         TIMESTAMP = layout.offsetof(2);
+         WINDOWID = layout.offsetof(3);
+         WHICH = layout.offsetof(4);
++        PEN_STATE = layout.offsetof(5);
++        DEVICE_TYPE = layout.offsetof(6);
+     }
+ 
+     protected SDL_PenProximityEvent(long address, @Nullable ByteBuffer container) {
+@@ -104,6 +112,15 @@
+     /** Sets the specified value to the {@code which} field. */
+     public SDL_PenProximityEvent which(@NativeType("SDL_PenID") int value) { nwhich(address(), value); return this; }
+ 
++    public @NativeType("SDL_PenInputFlags") int pen_state() { return npen_state(address()); }
++    public SDL_PenProximityEvent pen_state(@NativeType("SDL_PenInputFlags") int value) { npen_state(address(), value); return this; }
++    public @NativeType("SDL_PenDeviceType") int device_type() { return ndevice_type(address()); }
++    public SDL_PenProximityEvent device_type(@NativeType("SDL_PenDeviceType") int value) { ndevice_type(address(), value); return this; }
++    public static int npen_state(long struct) { return memGetInt(struct + PEN_STATE); }
++    public static void npen_state(long struct, int value) { memPutInt(struct + PEN_STATE, value); }
++    public static int ndevice_type(long struct) { return memGetInt(struct + DEVICE_TYPE); }
++    public static void ndevice_type(long struct, int value) { memPutInt(struct + DEVICE_TYPE, value); }
++
+     /** Initializes this struct with the specified values. */
+     public SDL_PenProximityEvent set(
+         int type,
+@@ -116,6 +133,9 @@
+         windowID(windowID);
+         which(which);
+ 
++        // 旧聚合 setter 保留原签名，新增成员采用 SDL 的零值。
++        pen_state(0);
++        device_type(0);
+         return this;
+     }
+ 
+@@ -135,7 +155,7 @@
+ 
+     /** Returns a new {@code SDL_PenProximityEvent} instance allocated with {@link MemoryUtil#memAlloc memAlloc}. The instance must be explicitly freed. */
+     public static SDL_PenProximityEvent malloc() {
+-        return new SDL_PenProximityEvent(nmemAllocChecked(SIZEOF), null);
++        return new SDL_PenProximityEvent(nmemCallocChecked(1, SIZEOF), null);
+     }
+ 
+     /** Returns a new {@code SDL_PenProximityEvent} instance allocated with {@link MemoryUtil#memCalloc memCalloc}. The instance must be explicitly freed. */
+@@ -165,7 +185,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenProximityEvent.Buffer malloc(int capacity) {
+-        return new Buffer(nmemAllocChecked(__checkMalloc(capacity, SIZEOF)), capacity);
++        return new Buffer(nmemCallocChecked(capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -208,7 +228,7 @@
+      * @param stack the stack from which to allocate
+      */
+     public static SDL_PenProximityEvent malloc(MemoryStack stack) {
+-        return new SDL_PenProximityEvent(stack.nmalloc(ALIGNOF, SIZEOF), null);
++        return new SDL_PenProximityEvent(stack.ncalloc(ALIGNOF, 1, SIZEOF), null);
+     }
+ 
+     /**
+@@ -227,7 +247,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenProximityEvent.Buffer malloc(int capacity, MemoryStack stack) {
+-        return new Buffer(stack.nmalloc(ALIGNOF, capacity * SIZEOF), capacity);
++        return new Buffer(stack.ncalloc(ALIGNOF, capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -304,6 +324,11 @@
+         protected SDL_PenProximityEvent getElementFactory() {
+             return ELEMENT_FACTORY;
+         }
++
++        public @NativeType("SDL_PenInputFlags") int pen_state() { return SDL_PenProximityEvent.npen_state(address()); }
++        public SDL_PenProximityEvent.Buffer pen_state(@NativeType("SDL_PenInputFlags") int value) { SDL_PenProximityEvent.npen_state(address(), value); return this; }
++        public @NativeType("SDL_PenDeviceType") int device_type() { return SDL_PenProximityEvent.ndevice_type(address()); }
++        public SDL_PenProximityEvent.Buffer device_type(@NativeType("SDL_PenDeviceType") int value) { SDL_PenProximityEvent.ndevice_type(address(), value); return this; }
+ 
+         /** @return the value of the {@code type} field. */
+         @NativeType("SDL_EventType")
+--- a/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenButtonEvent.java
++++ b/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenButtonEvent.java
+@@ -28,6 +28,7 @@
+  *     float y;
+  *     Uint8 button;
+  *     bool down;
++ *     SDL_PenDeviceType device_type;
+  * }}</pre>
+  */
+ public class SDL_PenButtonEvent extends Struct<SDL_PenButtonEvent> implements NativeResource {
+@@ -49,7 +50,8 @@
+         X,
+         Y,
+         BUTTON,
+-        DOWN;
++        DOWN,
++        DEVICE_TYPE;
+ 
+     static {
+         Layout layout = __struct(
+@@ -62,7 +64,8 @@
+             __member(4),
+             __member(4),
+             __member(1),
+-            __member(1)
++            __member(1),
++            __member(4)
+         );
+ 
+         SIZEOF = layout.getSize();
+@@ -78,6 +81,7 @@
+         Y = layout.offsetof(7);
+         BUTTON = layout.offsetof(8);
+         DOWN = layout.offsetof(9);
++        DEVICE_TYPE = layout.offsetof(10);
+     }
+ 
+     protected SDL_PenButtonEvent(long address, @Nullable ByteBuffer container) {
+@@ -147,6 +151,11 @@
+     /** Sets the specified value to the {@code down} field. */
+     public SDL_PenButtonEvent down(@NativeType("bool") boolean value) { ndown(address(), value); return this; }
+ 
++    public @NativeType("SDL_PenDeviceType") int device_type() { return ndevice_type(address()); }
++    public SDL_PenButtonEvent device_type(@NativeType("SDL_PenDeviceType") int value) { ndevice_type(address(), value); return this; }
++    public static int ndevice_type(long struct) { return memGetInt(struct + DEVICE_TYPE); }
++    public static void ndevice_type(long struct, int value) { memPutInt(struct + DEVICE_TYPE, value); }
++
+     /** Initializes this struct with the specified values. */
+     public SDL_PenButtonEvent set(
+         int type,
+@@ -169,6 +178,8 @@
+         button(button);
+         down(down);
+ 
++        // 旧聚合 setter 保留原签名，新增成员采用 SDL 的零值。
++        device_type(0);
+         return this;
+     }
+ 
+@@ -188,7 +199,7 @@
+ 
+     /** Returns a new {@code SDL_PenButtonEvent} instance allocated with {@link MemoryUtil#memAlloc memAlloc}. The instance must be explicitly freed. */
+     public static SDL_PenButtonEvent malloc() {
+-        return new SDL_PenButtonEvent(nmemAllocChecked(SIZEOF), null);
++        return new SDL_PenButtonEvent(nmemCallocChecked(1, SIZEOF), null);
+     }
+ 
+     /** Returns a new {@code SDL_PenButtonEvent} instance allocated with {@link MemoryUtil#memCalloc memCalloc}. The instance must be explicitly freed. */
+@@ -218,7 +229,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenButtonEvent.Buffer malloc(int capacity) {
+-        return new Buffer(nmemAllocChecked(__checkMalloc(capacity, SIZEOF)), capacity);
++        return new Buffer(nmemCallocChecked(capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -261,7 +272,7 @@
+      * @param stack the stack from which to allocate
+      */
+     public static SDL_PenButtonEvent malloc(MemoryStack stack) {
+-        return new SDL_PenButtonEvent(stack.nmalloc(ALIGNOF, SIZEOF), null);
++        return new SDL_PenButtonEvent(stack.ncalloc(ALIGNOF, 1, SIZEOF), null);
+     }
+ 
+     /**
+@@ -280,7 +291,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenButtonEvent.Buffer malloc(int capacity, MemoryStack stack) {
+-        return new Buffer(stack.nmalloc(ALIGNOF, capacity * SIZEOF), capacity);
++        return new Buffer(stack.ncalloc(ALIGNOF, capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -377,6 +388,9 @@
+         protected SDL_PenButtonEvent getElementFactory() {
+             return ELEMENT_FACTORY;
+         }
++
++        public @NativeType("SDL_PenDeviceType") int device_type() { return SDL_PenButtonEvent.ndevice_type(address()); }
++        public SDL_PenButtonEvent.Buffer device_type(@NativeType("SDL_PenDeviceType") int value) { SDL_PenButtonEvent.ndevice_type(address(), value); return this; }
+ 
+         /** @return the value of the {@code type} field. */
+         @NativeType("SDL_EventType")
+--- a/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenTouchEvent.java
++++ b/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenTouchEvent.java
+@@ -28,6 +28,7 @@
+  *     float y;
+  *     bool eraser;
+  *     bool down;
++ *     SDL_PenDeviceType device_type;
+  * }}</pre>
+  */
+ public class SDL_PenTouchEvent extends Struct<SDL_PenTouchEvent> implements NativeResource {
+@@ -49,7 +50,8 @@
+         X,
+         Y,
+         ERASER,
+-        DOWN;
++        DOWN,
++        DEVICE_TYPE;
+ 
+     static {
+         Layout layout = __struct(
+@@ -62,7 +64,8 @@
+             __member(4),
+             __member(4),
+             __member(1),
+-            __member(1)
++            __member(1),
++            __member(4)
+         );
+ 
+         SIZEOF = layout.getSize();
+@@ -78,6 +81,7 @@
+         Y = layout.offsetof(7);
+         ERASER = layout.offsetof(8);
+         DOWN = layout.offsetof(9);
++        DEVICE_TYPE = layout.offsetof(10);
+     }
+ 
+     protected SDL_PenTouchEvent(long address, @Nullable ByteBuffer container) {
+@@ -147,6 +151,11 @@
+     /** Sets the specified value to the {@code down} field. */
+     public SDL_PenTouchEvent down(@NativeType("bool") boolean value) { ndown(address(), value); return this; }
+ 
++    public @NativeType("SDL_PenDeviceType") int device_type() { return ndevice_type(address()); }
++    public SDL_PenTouchEvent device_type(@NativeType("SDL_PenDeviceType") int value) { ndevice_type(address(), value); return this; }
++    public static int ndevice_type(long struct) { return memGetInt(struct + DEVICE_TYPE); }
++    public static void ndevice_type(long struct, int value) { memPutInt(struct + DEVICE_TYPE, value); }
++
+     /** Initializes this struct with the specified values. */
+     public SDL_PenTouchEvent set(
+         int type,
+@@ -169,6 +178,8 @@
+         eraser(eraser);
+         down(down);
+ 
++        // 旧聚合 setter 保留原签名，新增成员采用 SDL 的零值。
++        device_type(0);
+         return this;
+     }
+ 
+@@ -188,7 +199,7 @@
+ 
+     /** Returns a new {@code SDL_PenTouchEvent} instance allocated with {@link MemoryUtil#memAlloc memAlloc}. The instance must be explicitly freed. */
+     public static SDL_PenTouchEvent malloc() {
+-        return new SDL_PenTouchEvent(nmemAllocChecked(SIZEOF), null);
++        return new SDL_PenTouchEvent(nmemCallocChecked(1, SIZEOF), null);
+     }
+ 
+     /** Returns a new {@code SDL_PenTouchEvent} instance allocated with {@link MemoryUtil#memCalloc memCalloc}. The instance must be explicitly freed. */
+@@ -218,7 +229,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenTouchEvent.Buffer malloc(int capacity) {
+-        return new Buffer(nmemAllocChecked(__checkMalloc(capacity, SIZEOF)), capacity);
++        return new Buffer(nmemCallocChecked(capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -261,7 +272,7 @@
+      * @param stack the stack from which to allocate
+      */
+     public static SDL_PenTouchEvent malloc(MemoryStack stack) {
+-        return new SDL_PenTouchEvent(stack.nmalloc(ALIGNOF, SIZEOF), null);
++        return new SDL_PenTouchEvent(stack.ncalloc(ALIGNOF, 1, SIZEOF), null);
+     }
+ 
+     /**
+@@ -280,7 +291,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenTouchEvent.Buffer malloc(int capacity, MemoryStack stack) {
+-        return new Buffer(stack.nmalloc(ALIGNOF, capacity * SIZEOF), capacity);
++        return new Buffer(stack.ncalloc(ALIGNOF, capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -377,6 +388,9 @@
+         protected SDL_PenTouchEvent getElementFactory() {
+             return ELEMENT_FACTORY;
+         }
++
++        public @NativeType("SDL_PenDeviceType") int device_type() { return SDL_PenTouchEvent.ndevice_type(address()); }
++        public SDL_PenTouchEvent.Buffer device_type(@NativeType("SDL_PenDeviceType") int value) { SDL_PenTouchEvent.ndevice_type(address(), value); return this; }
+ 
+         /** @return the value of the {@code type} field. */
+         @NativeType("SDL_EventType")
+--- a/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenMotionEvent.java
++++ b/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenMotionEvent.java
+@@ -26,6 +26,7 @@
+  *     SDL_PenInputFlags pen_state;
+  *     float x;
+  *     float y;
++ *     SDL_PenDeviceType device_type;
+  * }}</pre>
+  */
+ public class SDL_PenMotionEvent extends Struct<SDL_PenMotionEvent> implements NativeResource {
+@@ -45,13 +46,15 @@
+         WHICH,
+         PEN_STATE,
+         X,
+-        Y;
++        Y,
++        DEVICE_TYPE;
+ 
+     static {
+         Layout layout = __struct(
+             __member(4),
+             __member(4),
+             __member(8),
++            __member(4),
+             __member(4),
+             __member(4),
+             __member(4),
+@@ -70,6 +73,7 @@
+         PEN_STATE = layout.offsetof(5);
+         X = layout.offsetof(6);
+         Y = layout.offsetof(7);
++        DEVICE_TYPE = layout.offsetof(8);
+     }
+ 
+     protected SDL_PenMotionEvent(long address, @Nullable ByteBuffer container) {
+@@ -129,6 +133,11 @@
+     /** Sets the specified value to the {@code y} field. */
+     public SDL_PenMotionEvent y(float value) { ny(address(), value); return this; }
+ 
++    public @NativeType("SDL_PenDeviceType") int device_type() { return ndevice_type(address()); }
++    public SDL_PenMotionEvent device_type(@NativeType("SDL_PenDeviceType") int value) { ndevice_type(address(), value); return this; }
++    public static int ndevice_type(long struct) { return memGetInt(struct + DEVICE_TYPE); }
++    public static void ndevice_type(long struct, int value) { memPutInt(struct + DEVICE_TYPE, value); }
++
+     /** Initializes this struct with the specified values. */
+     public SDL_PenMotionEvent set(
+         int type,
+@@ -139,6 +148,19 @@
+         float x,
+         float y
+     ) {
++        return set(type, timestamp, windowID, which, pen_state, x, y, 0);
++    }
++
++    public SDL_PenMotionEvent set(
++        int type,
++        long timestamp,
++        int windowID,
++        int which,
++        int pen_state,
++        float x,
++        float y,
++        int device_type
++    ) {
+         type(type);
+         timestamp(timestamp);
+         windowID(windowID);
+@@ -147,6 +169,7 @@
+         x(x);
+         y(y);
+ 
++        device_type(device_type);
+         return this;
+     }
+ 
+@@ -166,7 +189,7 @@
+ 
+     /** Returns a new {@code SDL_PenMotionEvent} instance allocated with {@link MemoryUtil#memAlloc memAlloc}. The instance must be explicitly freed. */
+     public static SDL_PenMotionEvent malloc() {
+-        return new SDL_PenMotionEvent(nmemAllocChecked(SIZEOF), null);
++        return new SDL_PenMotionEvent(nmemCallocChecked(1, SIZEOF), null);
+     }
+ 
+     /** Returns a new {@code SDL_PenMotionEvent} instance allocated with {@link MemoryUtil#memCalloc memCalloc}. The instance must be explicitly freed. */
+@@ -196,7 +219,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenMotionEvent.Buffer malloc(int capacity) {
+-        return new Buffer(nmemAllocChecked(__checkMalloc(capacity, SIZEOF)), capacity);
++        return new Buffer(nmemCallocChecked(capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -239,7 +262,7 @@
+      * @param stack the stack from which to allocate
+      */
+     public static SDL_PenMotionEvent malloc(MemoryStack stack) {
+-        return new SDL_PenMotionEvent(stack.nmalloc(ALIGNOF, SIZEOF), null);
++        return new SDL_PenMotionEvent(stack.ncalloc(ALIGNOF, 1, SIZEOF), null);
+     }
+ 
+     /**
+@@ -258,7 +281,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenMotionEvent.Buffer malloc(int capacity, MemoryStack stack) {
+-        return new Buffer(stack.nmalloc(ALIGNOF, capacity * SIZEOF), capacity);
++        return new Buffer(stack.ncalloc(ALIGNOF, capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -347,6 +370,9 @@
+         protected SDL_PenMotionEvent getElementFactory() {
+             return ELEMENT_FACTORY;
+         }
++
++        public @NativeType("SDL_PenDeviceType") int device_type() { return SDL_PenMotionEvent.ndevice_type(address()); }
++        public Buffer device_type(@NativeType("SDL_PenDeviceType") int value) { SDL_PenMotionEvent.ndevice_type(address(), value); return this; }
+ 
+         /** @return the value of the {@code type} field. */
+         @NativeType("SDL_EventType")
+--- a/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenAxisEvent.java
++++ b/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDL_PenAxisEvent.java
+@@ -28,6 +28,7 @@
+  *     float y;
+  *     SDL_PenAxis axis;
+  *     float value;
++ *     SDL_PenDeviceType device_type;
+  * }}</pre>
+  */
+ public class SDL_PenAxisEvent extends Struct<SDL_PenAxisEvent> implements NativeResource {
+@@ -49,13 +50,15 @@
+         X,
+         Y,
+         AXIS,
+-        VALUE;
++        VALUE,
++        DEVICE_TYPE;
+ 
+     static {
+         Layout layout = __struct(
+             __member(4),
+             __member(4),
+             __member(8),
++            __member(4),
+             __member(4),
+             __member(4),
+             __member(4),
+@@ -78,6 +81,7 @@
+         Y = layout.offsetof(7);
+         AXIS = layout.offsetof(8);
+         VALUE = layout.offsetof(9);
++        DEVICE_TYPE = layout.offsetof(10);
+     }
+ 
+     protected SDL_PenAxisEvent(long address, @Nullable ByteBuffer container) {
+@@ -146,6 +150,11 @@
+     /** Sets the specified value to the {@code value} field. */
+     public SDL_PenAxisEvent value(float value) { nvalue(address(), value); return this; }
+ 
++    public @NativeType("SDL_PenDeviceType") int device_type() { return ndevice_type(address()); }
++    public SDL_PenAxisEvent device_type(@NativeType("SDL_PenDeviceType") int value) { ndevice_type(address(), value); return this; }
++    public static int ndevice_type(long struct) { return memGetInt(struct + DEVICE_TYPE); }
++    public static void ndevice_type(long struct, int value) { memPutInt(struct + DEVICE_TYPE, value); }
++
+     /** Initializes this struct with the specified values. */
+     public SDL_PenAxisEvent set(
+         int type,
+@@ -158,6 +167,21 @@
+         int axis,
+         float value
+     ) {
++        return set(type, timestamp, windowID, which, pen_state, x, y, axis, value, 0);
++    }
++
++    public SDL_PenAxisEvent set(
++        int type,
++        long timestamp,
++        int windowID,
++        int which,
++        int pen_state,
++        float x,
++        float y,
++        int axis,
++        float value,
++        int device_type
++    ) {
+         type(type);
+         timestamp(timestamp);
+         windowID(windowID);
+@@ -168,6 +192,7 @@
+         axis(axis);
+         value(value);
+ 
++        device_type(device_type);
+         return this;
+     }
+ 
+@@ -187,7 +212,7 @@
+ 
+     /** Returns a new {@code SDL_PenAxisEvent} instance allocated with {@link MemoryUtil#memAlloc memAlloc}. The instance must be explicitly freed. */
+     public static SDL_PenAxisEvent malloc() {
+-        return new SDL_PenAxisEvent(nmemAllocChecked(SIZEOF), null);
++        return new SDL_PenAxisEvent(nmemCallocChecked(1, SIZEOF), null);
+     }
+ 
+     /** Returns a new {@code SDL_PenAxisEvent} instance allocated with {@link MemoryUtil#memCalloc memCalloc}. The instance must be explicitly freed. */
+@@ -217,7 +242,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenAxisEvent.Buffer malloc(int capacity) {
+-        return new Buffer(nmemAllocChecked(__checkMalloc(capacity, SIZEOF)), capacity);
++        return new Buffer(nmemCallocChecked(capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -260,7 +285,7 @@
+      * @param stack the stack from which to allocate
+      */
+     public static SDL_PenAxisEvent malloc(MemoryStack stack) {
+-        return new SDL_PenAxisEvent(stack.nmalloc(ALIGNOF, SIZEOF), null);
++        return new SDL_PenAxisEvent(stack.ncalloc(ALIGNOF, 1, SIZEOF), null);
+     }
+ 
+     /**
+@@ -279,7 +304,7 @@
+      * @param capacity the buffer capacity
+      */
+     public static SDL_PenAxisEvent.Buffer malloc(int capacity, MemoryStack stack) {
+-        return new Buffer(stack.nmalloc(ALIGNOF, capacity * SIZEOF), capacity);
++        return new Buffer(stack.ncalloc(ALIGNOF, capacity, SIZEOF), capacity);
+     }
+ 
+     /**
+@@ -376,6 +401,9 @@
+         protected SDL_PenAxisEvent getElementFactory() {
+             return ELEMENT_FACTORY;
+         }
++
++        public @NativeType("SDL_PenDeviceType") int device_type() { return SDL_PenAxisEvent.ndevice_type(address()); }
++        public Buffer device_type(@NativeType("SDL_PenDeviceType") int value) { SDL_PenAxisEvent.ndevice_type(address(), value); return this; }
+ 
+         /** @return the value of the {@code type} field. */
+         @NativeType("SDL_EventType")

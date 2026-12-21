@@ -43,17 +43,32 @@ bool isTerminalFileState(NetState state) {
 
 } // namespace
 
-LoaderDownload::LoaderDownload(Config cfg) : cfg_(std::move(cfg)) {
-    files_.reserve(cfg_.files.size());
-    for (auto fc : cfg_.files) {
-        // cfg_ 是不可变任务规格；必须复制到可写文件规格后显式传入真实批次 ID。
-        // 旧 SFINAE 对 const Config 的赋值不成立，会静默落到空重载，导致文件 ID 为 0，
-        // 后续 multi 公平队列、worker retry/grow 和活动归属失去原批次身份。
+LoaderDownload::LoaderDownload(Config cfg, bool deferred)
+    : cfg_(std::move(cfg)), file_count_(cfg_.objects.count ? cfg_.objects.count : cfg_.files.size()),
+      object_batch_(cfg_.objects.count != 0) {
+    if (!deferred) buildFiles_();
+}
+
+void LoaderDownload::buildFiles_() {
+    // 成千个 URL、路径和摘要的唯一副本移入 NetFile。未成功建完时不发布，调用者负责拒绝。
+    std::vector<NetFilePtr> built;
+    built.reserve(file_count_);
+    if (!cfg_.object_entries.empty()) built.resize(file_count_);
+    for (auto& fc : cfg_.files) {
+        if (isAbortRequested()) return;
         fc.task_id = cfg_.task_id;
         auto f = std::make_shared<NetFile>(std::move(fc));
-        f->setOwner(this);
-        files_.push_back(f);
+        f->setOwner(this, built.size());
+        built.push_back(std::move(f));
     }
+    std::vector<NetFile::Config>().swap(cfg_.files);
+    files_.swap(built);
+    {
+        std::lock_guard<std::mutex> lk(completion_mu_);
+        failed_indices_.reserve(file_count_);
+        resetAccountingLocked_();
+    }
+    prepared_.store(true, std::memory_order_release);
 }
 
 LoaderDownload::~LoaderDownload() = default;
@@ -72,37 +87,21 @@ void LoaderDownload::onStart() {
     // 每个 start/retry 都发布新选择 epoch；startup 线程可据此只启动本轮文件。
     selection_epoch_.fetch_add(1, std::memory_order_acq_rel);
 
-    // 保留兼容缓存；computeProgress 会在每次快照中使用 HEAD/fileSize 动态重算。
-    int64_t total = 0;
-    bool all_known = true;
-    for (const auto& f : files_) {
-        int64_t sz = f->fileSize();
-        if (sz <= 0) sz = f->checker().expected_size;
-        if (sz > 0) total += sz;
-        else all_known = false;
-    }
-    bytes_total_precomputed_ = total;
-    all_sizes_known_ = all_known;
-
+    // 此时可能仍在调用线程；总量由后台快照计算，不在这里重扫文件。
     started_at_ms_.store(nowMs(), std::memory_order_release);
     finished_at_ms_.store(0, std::memory_order_release);
     consecutive_meta_failures_.store(0, std::memory_order_release);
 
     transitTo(LoadState::Loading);
-    LoadState preserved_result = LoadState::Waiting;
+    LoadState preserved_result = LoadState::Loading;
     {
         std::lock_guard<std::mutex> completion_lk(completion_mu_);
         // 取消可在最后一个文件已 Finished、Loader 聚合尚未完成时获胜；resume 保留
         // 全部成功文件后 startup 不会再收到 callback，须在这里按已归集结果同步收敛。
         // 同样检查失败/取消分类，不能把子集 retry 保留的失败文件一并洗成成功。
-        if (completed_files_.size() == files_.size()) {
-            if (abort_requested_.load(std::memory_order_acquire) || files_aborted_count_.load() > 0)
-                preserved_result = LoadState::Aborted;
-            else if (files_failed_count_.load() > 0) preserved_result = LoadState::Failed;
-            else preserved_result = LoadState::Finished;
-        }
+        if (prepared()) preserved_result = resultLocked_();
     }
-    if (preserved_result != LoadState::Waiting) transitTo(preserved_result);
+    if (preserved_result != LoadState::Loading) transitTo(preserved_result);
 }
 
 void LoaderDownload::setOnStateChanged(StateChangedCb cb) {
@@ -115,6 +114,11 @@ void LoaderDownload::setOnProgressChanged(ProgressChangedCb cb) {
     on_progress_changed_ = std::move(cb);
 }
 
+void LoaderDownload::setOnExecutionSettled(ProgressChangedCb cb) {
+    std::lock_guard<std::mutex> lk(mu_);
+    on_execution_settled_ = std::move(cb);
+}
+
 void LoaderDownload::setOnComplete(CompleteCb cb) {
     std::lock_guard<std::mutex> lk(mu_);
     on_complete_ = std::move(cb);
@@ -125,23 +129,130 @@ void LoaderDownload::setOnTerminal(std::function<void(uint64_t)> cb) {
     on_terminal_ = std::move(cb);
 }
 
-void LoaderDownload::trackThreadsForProgress(const std::vector<NetThreadPtr>& threads) {
-    if (threads.empty()) return;
-    std::lock_guard<std::mutex> lk(progress_threads_mu_);
-    // 先扩充弱引用容器，再修改身份集合；否则 push 分配失败会留下“集合已登记但
-    // 向量无此段”的半条观察记录。后续 pair/weak_ptr 复制不分配，失败可安全跳过观察。
-    const size_t required = tracked_threads_.size() + threads.size();
-    if (required > tracked_threads_.capacity()) {
-        // 保留 vector 的几何增长特性；若每个 asset 都 reserve(size+1)，数千小文件
-        // 会反复复制整张观察表，重新引入二次成本。只在容量不足时扩充。
-        const size_t capacity = tracked_threads_.capacity();
-        const size_t doubled = capacity <= tracked_threads_.max_size() / 2
-            ? capacity * 2 : tracked_threads_.max_size();
-        tracked_threads_.reserve(std::max(required, std::max<size_t>(8, doubled)));
+// 普通文件和紧凑对象共用路径所有权。空槽是尚未检查或本地命中的对象，不能视为传输完成。
+const std::string& LoaderDownload::pathAt_(size_t index) const {
+    return cfg_.object_entries.empty() ? files_[index]->localPath() : cfg_.object_entries[index].path;
+}
+
+size_t LoaderDownload::runtimeCount() const {
+    if (!prepared()) return 0;
+    size_t count = 0;
+    for (size_t i = 0; i < file_count_; ++i) if (fileAt_(i)) ++count;
+    return count;
+}
+
+std::vector<NetFilePtr> LoaderDownload::activeFiles() const {
+    std::lock_guard<std::mutex> lk(completion_mu_);
+    std::vector<NetFilePtr> active;
+    active.reserve(active_files_.size());
+    for (auto* f : active_files_) active.push_back(fileAt_(f->ownerIndex()));
+    return active;
+}
+
+bool LoaderDownload::beginFile_(const NetFilePtr& file) {
+    std::lock_guard<std::mutex> lk(completion_mu_);
+    if (isAbortRequested() || state() != LoadState::Loading ||
+        completed_files_.count(file.get()) || (selection_enabled_ && !selected_retry_paths_.count(file->localPath()))) return false;
+    return active_files_.insert(file.get()).second;
+}
+
+// 预检由已登记的启动线程执行。只为缓存缺件分配传输状态，等待时不持有目录或文件描述符。
+NetFilePtr LoaderDownload::prepareObject_(size_t index) {
+    auto& item = cfg_.object_entries[index];
+    // 选择集只在执行完全停止后更换。未选的空槽不能被预检命中、更不能发起 HTTP。
+    if (item.local_size >= 0 || isAbortRequested() ||
+        (selection_enabled_ && !selected_retry_paths_.count(item.path))) return nullptr;
+    FileChecker check;
+    check.expected_sha1 = item.path.substr(item.path.size() - 40);
+    check.expected_size = item.expected_size;
+    const auto& batch = cfg_.objects;
+    const auto local = NetFile::verifiedLocalObject(batch.root, item.path, check);
+    if (local >= 0) {
+        accountCached_(index, local);
+        return nullptr;
     }
-    for (const auto& thread : threads) {
-        if (!thread || !tracked_thread_ids_.insert(thread.get()).second) continue;
-        tracked_threads_.push_back({thread.get(), thread});
+    // 只在待传输量到达高水位时暂停准备，降到低水位再成批补充。每完成一件就唤醒三个
+    // 校验线程会造成明显争用。已运行的 HTTP 仍由原有的连接/主机规则控制。
+    {
+        std::unique_lock<std::mutex> lk(completion_mu_);
+        if (active_files_.size() >= kObjectHighWater) {
+            ready_for_file_.wait(lk, [&] {
+                return active_files_.size() <= kObjectLowWater || isAbortRequested() || state() != LoadState::Loading;
+            });
+        }
+        if (isAbortRequested() || state() != LoadState::Loading) return nullptr;
+    }
+    NetFile::Config spec;
+    spec.task_id = cfg_.task_id;
+    spec.local_path = item.path;
+    spec.allowed_root = batch.root;
+    spec.check = std::move(check);
+    spec.ordered_version_download = batch.ordered;
+    for (const auto& base : batch.bases) spec.urls.push_back(base + item.path.substr(batch.root.size() + 1));
+    auto file = std::make_shared<NetFile>(std::move(spec));
+    file->setOwner(this, index);
+    std::atomic_store(&files_[index], file);
+    return file;
+}
+
+LoadState LoaderDownload::resultLocked_() const {
+    if (settledCountLocked_() != file_count_) return LoadState::Loading;
+    if (isAbortRequested() || skipped_objects_ || files_aborted_count_.load() > 0) return LoadState::Aborted;
+    return files_failed_count_.load() > 0 ? LoadState::Failed : LoadState::Finished;
+}
+
+void LoaderDownload::accountCached_(size_t index, int64_t bytes) {
+    LoadState result;
+    {
+        std::lock_guard<std::mutex> lk(completion_mu_);
+        auto& item = cfg_.object_entries[index];
+        if (item.local_size >= 0) return;
+        item.local_size = bytes;
+        if (item.expected_size < 0) { --unknown_sizes_; plan_bytes_ += bytes; }
+        ++local_objects_;
+        ++verified_files_;
+        cached_bytes_ += bytes;
+        verified_bytes_ += bytes;
+        files_done_count_.store(static_cast<int>(settledCountLocked_()), std::memory_order_release);
+        result = resultLocked_();
+    }
+    if (result != LoadState::Loading) transitTo(result);
+}
+
+void LoaderDownload::accountResultLocked_(const NetFile& file, NetState state, int64_t bytes) {
+    const int64_t actual = file.fileSize();
+    if (file.checker().expected_size <= 0 && actual > 0) { --unknown_sizes_; plan_bytes_ += actual; }
+    if (state == NetState::Finished) {
+        ++verified_files_;
+        const int64_t verified = std::max<int64_t>(0, actual > 0 ? actual : file.checker().expected_size);
+        verified_bytes_ += verified;
+        if (file.cachedLocally()) cached_bytes_ += verified;
+    } else {
+        unverified_bytes_ += std::max<int64_t>(0, bytes);
+        if (state == NetState::Failed) failed_indices_.push_back(file.ownerIndex());
+    }
+}
+
+// 只在准备或新一轮恢复时完整归并一次。保留既有成功件，不将历史接收量重复算到本轮网络。
+void LoaderDownload::resetAccountingLocked_() {
+    active_files_.clear();
+    failed_indices_.clear();
+    verified_bytes_ = cached_bytes_ = unverified_bytes_ = plan_bytes_ = 0;
+    verified_files_ = local_objects_ = skipped_objects_ = unknown_sizes_ = 0;
+    received_bytes_.store(0, std::memory_order_release);
+    for (size_t i = 0; i < files_.size(); ++i) {
+        const auto& file = files_[i];
+        if (!file && !cfg_.object_entries.empty() && cfg_.object_entries[i].local_size >= 0) {
+            const auto size = cfg_.object_entries[i].local_size;
+            plan_bytes_ += size; verified_bytes_ += size; cached_bytes_ += size;
+            ++verified_files_; ++local_objects_;
+            continue;
+        }
+        if (!file && selection_enabled_ && !selected_retry_paths_.count(pathAt_(i))) ++skipped_objects_;
+        const int64_t expected = file ? file->checker().expected_size : cfg_.object_entries[i].expected_size;
+        if (expected > 0) plan_bytes_ += expected;
+        else ++unknown_sizes_;
+        if (file && completed_files_.count(file.get())) accountResultLocked_(*file, file->state(), file->downloadedBytes());
     }
 }
 
@@ -149,9 +260,12 @@ bool LoaderDownload::isExecutionSettled() const {
     // 用户可见终态先发布，随后才同步投递 state/complete/owner 回调；这些回调也可能
     // 反入 Engine。全部退出前不得 purge、复位 epoch 或释放 final-path 所有权。
     if (active_callbacks_.load(std::memory_order_acquire) != 0) return false;
-    return std::all_of(files_.begin(), files_.end(), [](const NetFilePtr& file) {
-        return !file || file->isExecutionSettled();
-    });
+    if (!prepared()) return true;
+    for (size_t i = 0; i < file_count_; ++i) {
+        auto file = fileAt_(i);
+        if (file && !file->isExecutionSettled()) return false;
+    }
+    return true;
 }
 
 bool LoaderDownload::shouldStartFile(const NetFile* file) const {
@@ -179,7 +293,7 @@ void LoaderDownload::reject(DownloadExceptionPtr ex) {
     if (cur == LoadState::Finished || cur == LoadState::Failed || cur == LoadState::Aborted) return;
     infrastructure_failure_.store(true, std::memory_order_release);
     setError(ex ? std::move(ex) : makeException(ErrorKind::InternalError, "download task rejected"));
-    for (auto& f : files_) f->abort();
+    stopFiles_();
     transitTo(LoadState::Failed);
 }
 
@@ -190,9 +304,7 @@ void LoaderDownload::failSchedulingWithoutAllocation() noexcept {
     // 这里不能再次 makeException/string 拼接以“处理”分配失败。先取消所有实际执行，
     // transitTo 在 callback 快照分配前就发布 Failed；即使持续 OOM 导致观察未送达，
     // Native 查询仍读到失败且完整执行屏障仍阻止提前释放。不是全系统 OOM 恢复框架。
-    for (auto& file : files_) {
-        try { file->abort(); } catch (...) { /* 保留 owner，真实执行仍由屏障约束。 */ }
-    }
+    stopFiles_();
     try { transitTo(LoadState::Failed); }
     catch (...) { AMCL_LOG_E(LOG_TAG, "scheduling failure: terminal snapshot unavailable; query retains Failed state"); }
     // Failed 已发布，cancelTask 的 Loader.abort 因终态而幂等，不会改成用户取消；仍沿
@@ -247,6 +359,8 @@ void LoaderDownload::transitTo(LoadState new_state) {
 
     // v5: 终态时记录完成时间戳，durationMs 从此使用 finished_at 而非当前时间
     if (is_terminal) {
+        { std::lock_guard<std::mutex> lk(completion_mu_); }
+        ready_for_file_.notify_all();
         finished_at_ms_.store(nowMs(), std::memory_order_release);
     }
 
@@ -268,6 +382,7 @@ void LoaderDownload::transitTo(LoadState new_state) {
         // 在 C++ 线程里抢先拿一个 final progress 快照。UI 在 onComplete 里
         // 直接从 ev.finalProgress 读完整数据，不再依赖 onProgress 是否触发。
         TaskProgress final_p = computeProgress();
+        rememberProgress_(final_p, true);
         bool success = (new_state == LoadState::Finished);
         bool aborted = (new_state == LoadState::Aborted);
         if (cc) cc(success, aborted, err, final_p);
@@ -284,76 +399,68 @@ int64_t LoaderDownload::durationMs() const {
     return finish - start;
 }
 
+// tick 与终态可能交叠；终态优先，新执行不能读到上一轮的速度和进度。
+void LoaderDownload::rememberProgress_(const TaskProgress& p, bool terminal) {
+    std::lock_guard<std::mutex> lock(snapshot_mu_);
+    if (p.execution_epoch != selectionEpoch() || terminal_snapshot_) return;
+    snapshot_ = p;
+    terminal_snapshot_ = terminal;
+}
+
+TaskProgress LoaderDownload::progressSnapshot() const {
+    {
+        std::lock_guard<std::mutex> lock(snapshot_mu_);
+        if (snapshot_.execution_epoch == selectionEpoch() && (terminal_snapshot_ ||
+                ((state() == LoadState::Loading || state() == LoadState::Waiting) && snapshot_.files_total > 0)))
+            return snapshot_;
+    }
+    // 只有终态 CAS 刚完成而最终快照未发布的极短窗口才回读真实完成事实。
+    const auto current = state();
+    if (current != LoadState::Waiting && current != LoadState::Loading) return computeProgress();
+    TaskProgress p;
+    p.execution_epoch = selectionEpoch();
+    p.files_total = static_cast<int>(file_count_);
+    p.bytes_total = -1;
+    return p;
+}
+
 TaskProgress LoaderDownload::computeProgress() const {
     TaskProgress p;
     p.execution_epoch = selection_epoch_.load(std::memory_order_acquire);
-    p.files_total = static_cast<int>(files_.size());
-    p.files_done = files_done_count_.load(std::memory_order_relaxed);
-
-    int64_t done_bytes = 0;
-    int64_t total_bytes = 0;
-    int64_t speed = 0;
-    bool all_known = true;
-    constexpr size_t kMaxCurrentFiles = 3;
-    p.current_files.reserve(kMaxCurrentFiles);
-
-    for (const auto& f : files_) {
-        NetState st = f->state();
-        int64_t size = f->fileSize();
-        if (size <= 0) size = f->checker().expected_size;
-        // 缓存命中且无 expected size 时用实际 regular-file 大小补齐汇总。
-        if (size <= 0 && st == NetState::Finished) {
-            struct stat sb {};
-            if (::stat(f->localPath().c_str(), &sb) == 0 && S_ISREG(sb.st_mode)) {
-                size = static_cast<int64_t>(sb.st_size);
-            }
-        }
-        if (size > 0) total_bytes += size;
-        else all_known = false;
-
-        if (st == NetState::Finished) {
-            if (size > 0) done_bytes += size;
-            continue;
-        }
-
-        bool active = (st == NetState::Downloading || st == NetState::Connecting ||
-                       st == NetState::Reading || st == NetState::CheckingLocal);
-        bool has_bytes = active || st == NetState::FinalCheck || st == NetState::Failed ||
-                         st == NetState::Aborted;
-        if (has_bytes) done_bytes += std::max<int64_t>(0, f->downloadedBytes());
-
-        if (active) {
-            // 2026-07-31：从 sumRecentSpeedBps()（各段 200ms 瞬时速率求和、过期归零）改为
-            // recentFileSpeedBps()（按本文件累计字节的时间差算，PCL2 NetFile.Speed 同款）。
-            // 前者在任意一段处于 TTFB/重连时就把该段算作 0，真机 TTFB 实测 1~4.4s，于是
-            // UI 速度在 MB/KB/B 之间反复跳 —— 那是度量伪影，不是真实吞吐波动。
-            speed += f->recentFileSpeedBps();
-            if (p.current_file.empty()) p.current_file = f->localPath();
-            if (p.current_files.size() < kMaxCurrentFiles) {
-                p.current_files.push_back(basenameOf(f->localPath()));
-            }
-        }
-    }
-
+    p.files_total = static_cast<int>(file_count_);
+    if (!prepared()) { p.bytes_total = -1; return p; }
+    int64_t done_bytes = 0, total_bytes = 0, speed = 0;
+    size_t unknown = 0;
+    std::vector<NetFilePtr> active;
     {
-        std::lock_guard<std::mutex> lk(progress_threads_mu_);
-        auto it = tracked_threads_.begin();
-        while (it != tracked_threads_.end()) {
-            auto thread = it->second.lock();
-            if (!thread) {
-                tracked_thread_ids_.erase(it->first);
-                it = tracked_threads_.erase(it);
-                continue;
-            }
-            NetState thread_state = thread->state();
-            if (thread_state == NetState::Connecting || thread_state == NetState::Reading ||
-                thread_state == NetState::Downloading) {
-                ++p.active_threads;
-            }
-            ++it;
+        // 只复制活跃引用，释放归集锁后再访问文件和分段。避免与文件收尾反向取锁或重复累计。
+        std::lock_guard<std::mutex> lk(completion_mu_);
+        p.files_done = files_done_count_.load(std::memory_order_acquire);
+        p.verified_bytes = verified_bytes_;
+        p.verified_files = static_cast<int>(verified_files_);
+        p.cached_bytes = cached_bytes_;
+        p.received_bytes = received_bytes_.load(std::memory_order_acquire);
+        total_bytes = plan_bytes_;
+        done_bytes = verified_bytes_ + unverified_bytes_;
+        unknown = unknown_sizes_;
+        active.reserve(active_files_.size());
+        for (auto* f : active_files_) active.push_back(fileAt_(f->ownerIndex()));
+    }
+    constexpr size_t kMaxCurrentFiles = 3;
+    for (const auto& f : active) {
+        const auto st = f->state();
+        const int64_t size = f->fileSize();
+        if (f->checker().expected_size <= 0 && size > 0) { --unknown; total_bytes += size; }
+        done_bytes += st == NetState::Finished && size > 0 ? size : std::max<int64_t>(0, f->downloadedBytes());
+        if (st == NetState::Downloading || st == NetState::Connecting || st == NetState::Reading ||
+            st == NetState::CheckingLocal) {
+            speed += f->recentFileSpeedBps();
+            p.active_threads += f->activeSegmentCount();
+            if (p.current_file.empty()) p.current_file = f->localPath();
+            if (p.current_files.size() < kMaxCurrentFiles) p.current_files.push_back(basenameOf(f->localPath()));
         }
     }
-
+    const bool all_known = unknown == 0;
     p.bytes_total = all_known ? total_bytes : -1;
     p.bytes_done = done_bytes;
     if (all_known && total_bytes > 0) {
@@ -400,19 +507,17 @@ void LoaderDownload::settleFile_(NetFile* f, NetState terminal_state,
     }
     if (isTerminalFileState(observed)) terminal_state = observed;
 
-    bool owned = false;
-    for (const auto& candidate : files_) {
-        if (candidate.get() == f) { owned = true; break; }
-    }
-    if (!owned) {
+    // 原先每次完成从头查找，5404 项会比较一千多万次。下标与指针一起验证，拒绝伪造 owner。
+    if (!prepared() || f->ownerIndex() >= files_.size() || fileAt_(f->ownerIndex()).get() != f) {
         AMCL_LOG_E(LOG_TAG, "settleFile rejected foreign file");
         return;
     }
 
-    LoadState final_state = LoadState::Waiting;
-    bool all_done = false;
+    LoadState final_state = LoadState::Loading;
+    bool refill = false;
     // 文件异常先按 NetFile 自身的锁复制，不能持 Loader.mu_ 反向进入 NetFile；后面
     // 统一按 completion_mu_ -> mu_ 归集。reset 的 mu_/completion 两段从不嵌套。
+    const int64_t partial = terminal_state == NetState::Finished ? 0 : f->downloadedBytes();
     DownloadExceptionPtr file_error = terminal_state == NetState::Failed ? f->error() : nullptr;
     {
         std::lock_guard<std::mutex> lk(completion_mu_);
@@ -431,17 +536,14 @@ void LoaderDownload::settleFile_(NetFile* f, NetState terminal_state,
         } else if (terminal_state == NetState::Aborted) {
             files_aborted_count_.fetch_add(1, std::memory_order_relaxed);
         }
-        const size_t new_done = completed_files_.size();
-        files_done_count_.store(static_cast<int>(new_done), std::memory_order_release);
-        all_done = new_done == files_.size();
-        if (all_done) {
-            if (abort_requested_.load(std::memory_order_acquire) ||
-                files_aborted_count_.load(std::memory_order_relaxed) > 0) final_state = LoadState::Aborted;
-            else if (files_failed_count_.load(std::memory_order_relaxed) > 0) final_state = LoadState::Failed;
-            else final_state = LoadState::Finished;
-        }
+        active_files_.erase(f);
+        refill = object_batch_ && active_files_.size() == kObjectLowWater;
+        accountResultLocked_(*f, terminal_state, partial);
+        files_done_count_.store(static_cast<int>(settledCountLocked_()), std::memory_order_release);
+        final_state = resultLocked_();
     }
-    if (all_done) transitTo(final_state);
+    if (refill) ready_for_file_.notify_all();
+    if (final_state != LoadState::Loading) transitTo(final_state);
 }
 
 void LoaderDownload::reportFileFinished(NetFile* f) {
@@ -454,6 +556,16 @@ void LoaderDownload::reportFileAbortedBeforeStart(NetFile* f) {
     settleFile_(f, NetState::Aborted, false);
 }
 
+void LoaderDownload::stopFiles_() noexcept {
+    ready_for_file_.notify_all();
+    if (!prepared()) return;
+    for (size_t i = 0; i < file_count_; ++i) {
+        if (auto f = fileAt_(i)) {
+            try { f->abort(); } catch (...) { /* 执行屏障保留未完全退出的文件。 */ }
+        }
+    }
+}
+
 void LoaderDownload::abort() {
     LoadState cur = state_.load(std::memory_order_acquire);
     if (cur == LoadState::Finished || cur == LoadState::Failed || cur == LoadState::Aborted) return;
@@ -461,15 +573,28 @@ void LoaderDownload::abort() {
     // 先发布 cancel token，startup 在每个文件 start 前后都检查；再立即让任务收敛，
     // 避免“尚未启动的文件永远不会回调”导致取消 Promise pending。
     abort_requested_.store(true, std::memory_order_release);
-    for (auto& f : files_) f->abort();
+    stopFiles_();
     transitTo(LoadState::Aborted);
 }
 
-std::vector<FailedFileInfo> LoaderDownload::failedFiles() const {
+size_t LoaderDownload::failureCount() const {
+    std::lock_guard<std::mutex> lk(completion_mu_);
+    return failed_indices_.size();
+}
+
+std::vector<FailedFileInfo> LoaderDownload::failedFiles(size_t offset, size_t limit) const {
     std::vector<FailedFileInfo> out;
-    for (const auto& f : files_) {
-        NetState fs = f->state();
-        if (fs != NetState::Failed) continue;
+    if (!prepared() || state() == LoadState::Finished) return out;
+    std::vector<size_t> failures;
+    {
+        std::lock_guard<std::mutex> lk(completion_mu_);
+        if (offset >= failed_indices_.size()) return out;
+        const auto count = std::min(limit, failed_indices_.size() - offset);
+        failures.assign(failed_indices_.begin() + offset, failed_indices_.begin() + offset + count);
+    }
+    for (size_t index : failures) {
+        const auto f = fileAt_(index);
+        if (!f || f->state() != NetState::Failed) continue;
 
         FailedFileInfo info;
         info.local_path = f->localPath();
@@ -496,6 +621,7 @@ std::vector<FailedFileInfo> LoaderDownload::failedFiles() const {
 }
 
 int64_t LoaderDownload::deleteFilesOnDisk() {
+    if (!prepared() || !admitted_) return 0;
     // 必须在 Aborted / Failed 状态才允许清理，避免误删正在写入的文件
     LoadState cur = state_.load(std::memory_order_acquire);
     if (cur != LoadState::Aborted && cur != LoadState::Failed) {
@@ -505,6 +631,7 @@ int64_t LoaderDownload::deleteFilesOnDisk() {
 
     int64_t freed = 0;
     for (auto& f : files_) {
+        if (!f) continue;
         // 只清理非 Finished 的文件（成功的不碰 — 用户可能仍想保留）
         if (f->state() == NetState::Finished) continue;
         freed += f->deleteLocalAndMeta();
@@ -514,6 +641,8 @@ int64_t LoaderDownload::deleteFilesOnDisk() {
 }
 
 bool LoaderDownload::resetToWaiting() {
+    // 无准入资格的失败不得通过 resume 绕过路径检查，重试由上层重建原计划。
+    if (!prepared() || !admitted_) return false;
     // 仅 Aborted / Failed 可 reset
     LoadState cur = state_.load(std::memory_order_acquire);
     if (cur != LoadState::Aborted && cur != LoadState::Failed) {
@@ -541,6 +670,11 @@ bool LoaderDownload::resetToWaiting() {
         last_pushed_bytes_total_ = -2;
         last_push_at_ms_ = 0;
     }
+    {
+        std::lock_guard<std::mutex> lock(snapshot_mu_);
+        snapshot_ = {};
+        terminal_snapshot_ = false;
+    }
     int preserved_finished = 0;
     {
         std::lock_guard<std::mutex> lk(completion_mu_);
@@ -549,12 +683,15 @@ bool LoaderDownload::resetToWaiting() {
         selection_enabled_ = false;
         // resume/retry 不应重新启动已成功文件；它们在新 epoch 中仍是已收敛成功。
         for (const auto& f : files_) {
-            if (f->state() == NetState::Finished) {
+            if (f && f->state() == NetState::Finished) {
                 completed_files_.insert(f.get());
                 ++preserved_finished;
             }
         }
+        resetAccountingLocked_();
+        preserved_finished += static_cast<int>(local_objects_);
     }
+    settled_epoch_.store(UINT64_MAX, std::memory_order_release);
     files_done_count_.store(preserved_finished, std::memory_order_release);
     files_failed_count_.store(0, std::memory_order_release);
     files_aborted_count_.store(0, std::memory_order_release);  // H-4 修复：retry/resume 时也清零
@@ -569,6 +706,7 @@ bool LoaderDownload::resetToWaiting() {
 }
 
 bool LoaderDownload::retryFailedFiles(const std::vector<std::string>& local_paths) {
+    if (!prepared() || !admitted_) return false;
     LoadState cur = state_.load(std::memory_order_acquire);
     if (cur != LoadState::Aborted && cur != LoadState::Failed) {
         AMCL_LOG_W(LOG_TAG, "retryFailedFiles rejected in state=%{public}d", (int)cur);
@@ -578,10 +716,13 @@ bool LoaderDownload::retryFailedFiles(const std::vector<std::string>& local_path
     std::unordered_set<std::string> requested(local_paths.begin(), local_paths.end());
     const bool retry_all = requested.empty();
     std::unordered_set<std::string> selected;
-    for (const auto& f : files_) {
-        NetState fs = f->state();
-        if (fs != NetState::Failed && fs != NetState::Aborted) continue;
-        if (retry_all || requested.count(f->localPath()) > 0) selected.insert(f->localPath());
+    // 准备过程中被取消的条目可能还没有创建传输对象，或已创建却没有进入 start。
+    // 只排除真正交付的文件，按准入时固定的路径匹配，避免永远等不到未领取条目的回调。
+    for (size_t i = 0; i < files_.size(); ++i) {
+        const auto& f = files_[i];
+        if (f ? f->state() == NetState::Finished : cfg_.object_entries[i].local_size >= 0) continue;
+        const auto& path = pathAt_(i);
+        if (retry_all || requested.count(path) > 0) selected.insert(path);
     }
     if (selected.empty()) {
         AMCL_LOG_W(LOG_TAG, "retryFailedFiles: no retryable file selected");
@@ -593,25 +734,24 @@ bool LoaderDownload::retryFailedFiles(const std::vector<std::string>& local_path
     int done_count = 0;
     int failed_count = 0;
     int aborted_count = 0;
-    int retry_count = 0;
+    const int retry_count = static_cast<int>(selected.size());
     {
         std::lock_guard<std::mutex> lk(completion_mu_);
-        selected_retry_paths_ = selected;
-        selection_enabled_ = true;
+        selected_retry_paths_ = std::move(selected);
+        selection_enabled_ = !retry_all;
         for (auto& f : files_) {
-            if (selected.count(f->localPath()) > 0) {
+            if (!f) continue;
+            if (selected_retry_paths_.count(f->localPath()) > 0) {
                 f->resetForRetry();
-                ++retry_count;
                 continue;
             }
             NetState fs = f->state();
-            if (isTerminalFileState(fs)) {
-                completed_files_.insert(f.get());
-                ++done_count;
-                if (fs == NetState::Failed) ++failed_count;
-                else if (fs == NetState::Aborted) ++aborted_count;
-            }
+            completed_files_.insert(f.get());
+            if (fs == NetState::Failed) ++failed_count;
+            else if (fs != NetState::Finished) ++aborted_count;
         }
+        resetAccountingLocked_();
+        done_count = static_cast<int>(settledCountLocked_());
     }
     files_done_count_.store(done_count, std::memory_order_release);
     files_failed_count_.store(failed_count, std::memory_order_release);
@@ -632,9 +772,9 @@ void LoaderDownload::tickProgress() {
         std::lock_guard<std::mutex> lk(mu_);
         cb = on_progress_changed_;
     }
-    if (!cb) return;
-
     TaskProgress p = computeProgress();
+    rememberProgress_(p, false);
+    if (!cb) return;
     constexpr int64_t kMaxSilentMs = 1000;
     int64_t now = nowMs();
     {

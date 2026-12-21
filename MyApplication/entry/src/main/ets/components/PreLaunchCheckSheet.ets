@@ -26,7 +26,13 @@ import { AppIcon } from './AppIcon';
 import { PreLaunchValidator, PreLaunchCheck, PreLaunchInput, LaunchProfileChecks } from 'launch';
 import { JdkRange } from 'launch';
 import { DownloadTaskRegistry } from 'feature_core';
-import { UnifiedTaskState, stateLabel } from 'feature_core';
+import { UnifiedDownloadAdapter, UnifiedTaskState, stateLabel } from 'feature_core';
+
+/** 面板持有本次入队的对象及其结算结果。同名旧任务可能仍在等待 Native 释放。 */
+export interface VersionRepairRequest {
+  owner: UnifiedDownloadAdapter;
+  completion: Promise<void>;
+}
 
 @Component
 export struct PreLaunchCheckSheet {
@@ -63,9 +69,9 @@ export struct PreLaunchCheckSheet {
   /**
    * 在 Sheet 内就地发起"修复/补全"（不跳转下载页、不强制打开下载 sheet）。父组件应
    * enqueue 修复任务（仍走统一下载系统，照常显示在下载 sheet/FAB），本 Sheet 通过轮询
-   * registry 镜像显示进度，补全完成后自动重新校验。
+   * 本次适配器镜像显示进度，入队和写入结果都完成后自动重新校验。
    */
-  onStartRepair: () => void = () => {};
+  onStartRepair: (version: string, root: string) => VersionRepairRequest | null = () => null;
   /**
    * 在 Sheet 内就地发起「JDK 下载安装」（无 JDK 拦截时）。父组件应 enqueue 一个
    * JdkInstallTask（走统一下载系统，registry id = 'jdk:'+jdkVersion），本 Sheet 通过轮询
@@ -335,48 +341,42 @@ export struct PreLaunchCheckSheet {
 
   /**
    * 就地修复流程：发起修复（父组件 enqueue，仍走统一下载系统）→ 在本 Sheet 内镜像显示
-   * registry 里该任务的进度 → 完成后自动重新校验。失败 / 取消则回到 failed 态。
+   * 本次任务的进度 → 完成后自动重新校验。失败 / 取消则回到 failed 态。
    */
   private async startRepairFlow(): Promise<void> {
     this.phase = 'repairing';
     this.repairError = '';
     this.repairProgress = 0;
     this.repairLabel = '正在准备修复…';
-    this.onStartRepair();
-
-    let id = 'repair:' + this.version;
-    let waitedMs = 0;
-    while (!this.aborted) {
+    const request = this.onStartRepair(this.version, this.mcDir);
+    if (request === null) {
+      this.repairError = '实例或存储位置已变化，请返回后重新检查。';
+      this.phase = 'failed';
+      return;
+    }
+    // 只看本次 adapter，等此次 enqueue 交回写入权后再复验。拒绝入队也有独立错误，不能读旧卡片。
+    const view = request.owner.view;
+    let settled: boolean = false;
+    let failure: string = '';
+    let completed: boolean = false;
+    request.completion.then((): void => {
+      completed = view.state === UnifiedTaskState.DONE;
+      if (!completed) failure = view.state === UnifiedTaskState.ABORTED ? '修复已取消' : view.errorMessage || '修复失败';
+      settled = true;
+    }, (error: Error): void => {
+      failure = view.state === UnifiedTaskState.ABORTED ? '修复已取消' : error.message || '未能启动修复任务';
+      settled = true;
+    });
+    while (!this.aborted && !settled) {
+      this.repairProgress = Math.max(0, Math.min(100, Math.round(view.progress)));
+      this.repairLabel = view.currentLabel || stateLabel(view.state);
       await this.sleep(400);
-      if (this.aborted) return;
-      let v = DownloadTaskRegistry.instance().get(id);
-      if (!v) {
-        waitedMs += 400;
-        // 8s 内还没出现修复任务 → 视为启动失败
-        if (waitedMs > 8000) {
-          this.repairError = '未能启动修复任务，请重试或到下载页查看。';
-          this.phase = 'failed';
-          return;
-        }
-        continue;
-      }
-      this.repairProgress = Math.max(0, Math.min(100, Math.round(v.progress)));
-      this.repairLabel = (v.currentLabel && v.currentLabel.length > 0) ? v.currentLabel : stateLabel(v.state);
-      if (v.state === UnifiedTaskState.DONE) {
-        // 补全完成 → 自动重新校验一遍完整性
-        this.runAll();
-        return;
-      }
-      if (v.state === UnifiedTaskState.ERROR) {
-        this.repairError = (v.errorMessage && v.errorMessage.length > 0) ? v.errorMessage : '修复失败';
-        this.phase = 'failed';
-        return;
-      }
-      if (v.state === UnifiedTaskState.ABORTED) {
-        this.repairError = '修复已取消';
-        this.phase = 'failed';
-        return;
-      }
+    }
+    if (this.aborted) return;
+    if (completed) this.runAll();
+    else {
+      this.repairError = failure;
+      this.phase = 'failed';
     }
   }
 

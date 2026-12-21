@@ -19,3 +19,13 @@ assert.equal(failed.waitingCount,1);assert.equal(failed.inProgress[0],second);
 second.state=core.UnifiedTaskState.PAUSED;
 assert.equal(makeDownloadTaskSnapshot(views).activeCount,1);
 console.log('PASS: stable task identities with refreshed summary/filter snapshots, success/error separation, waiting and paused counts');
+
+// 版本的阶段权重已归一化。在途分支结束时，不允许其局部字节分母给整个队列重新分配权重。
+first.state=second.state=core.UnifiedTaskState.DOWNLOADING;
+first.progress=80;second.progress=20;first.bytesTotal=900;second.bytesTotal=100;
+assert.equal(core.aggregateProgress(views),74);
+first.phaseWeighted=true;
+const mixed=core.aggregateProgress(views);assert.equal(mixed,50);
+first.bytesTotal=0;assert.equal(core.aggregateProgress(views),mixed);
+first.progress=90;assert.equal(core.aggregateProgress(views),55);
+console.log('PASS: cumulative job progress survives changing active phase sizes, fixed-size batches retain byte weights');

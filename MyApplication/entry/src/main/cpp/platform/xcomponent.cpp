@@ -210,6 +210,8 @@ struct SurfacePublicationMutationContext {
     void* window;
     int width;
     int height;
+    // 仅同代真实 EGL owner 的有限恢复携带令牌。普通布局、暂停和 Vulkan 均为零。
+    uint64_t renewEglToken = 0;
 };
 
 static uint64_t PublishSurfaceMutation(void* opaque,
@@ -222,6 +224,10 @@ static uint64_t PublishSurfaceMutation(void* opaque,
 static uint64_t UpdateSurfaceMutation(void* opaque,
                                       uint64_t expectedGeneration) {
     auto* context = static_cast<SurfacePublicationMutationContext*>(opaque);
+    if (context->renewEglToken) {
+        return amclWindowHostRenewEglSurface(context->window, expectedGeneration, context->renewEglToken,
+                                             context->width, context->height);
+    }
     return glfwOHOS_UpdateNativeWindowSize(
         context->window, expectedGeneration, context->width, context->height);
 }
@@ -244,11 +250,12 @@ static bool ApplyRenderScaleGeometry(void* window, const amcl::renderscale::Reso
     const int32_t geometry = scaling == 0 ? OH_NativeWindow_NativeWindowHandleOpt(
         native, SET_BUFFER_GEOMETRY, target.width, target.height) : scaling;
     if (scaling != 0 || geometry != 0) {
-        OH_LOG_ERROR(LOG_APP, "[AMCL-RESOLUTION] configure-failed scaling=%{public}d geometry=%{public}d request=%{public}llu",
-            scaling, geometry, static_cast<unsigned long long>(revision));
+        AMCL_LOG_E(LOG_TAG, "[AMCL-RESOLUTION] configure-failed scaling=%{public}d geometry=%{public}d request=%{public}llu display=%{public}dx%{public}d logical=%{public}dx%{public}d",
+            scaling, geometry, static_cast<unsigned long long>(revision), target.displayWidth, target.displayHeight,
+            target.width, target.height);
         return false;
     }
-    OH_LOG_INFO(LOG_APP, "[AMCL-RESOLUTION] configured request=%{public}llu scale=%{public}.4f display=%{public}dx%{public}d logical=%{public}dx%{public}d actual=pending",
+    AMCL_LOG_I(LOG_TAG, "[AMCL-RESOLUTION] configured request=%{public}llu scale=%{public}.4f display=%{public}dx%{public}d logical=%{public}dx%{public}d actual=pending",
         static_cast<unsigned long long>(revision), target.scale, target.displayWidth, target.displayHeight, target.width, target.height);
     return true;
 }
@@ -428,6 +435,9 @@ static void RejectGeometryConfiguration(int displayWidth, int displayHeight) {
         g_resolution.requireRestart("physical-geometry-unconfirmed");
     }
     const bool restartRequired = g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRestartRequired;
+    AMCL_LOG_W(LOG_TAG, "[AMCL-RESOLUTION] rejected request=%{public}llu generation=%{public}llu display=%{public}dx%{public}d reason=%{public}s",
+        static_cast<unsigned long long>(g_resolution.revision()), static_cast<unsigned long long>(g_resolution.generation()),
+        displayWidth, displayHeight, g_resolution.reason());
     if (restartRequired) amcl_cursor_lock_set_surface(false);
     ohos_surface_input_gate_set_geometry_pending(restartRequired);
     PublishResolutionWork();
@@ -444,7 +454,8 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
                                             SurfaceRefreshCause cause,
                                             const char* reason,
                                             int suppliedWidth = -1, int suppliedHeight = -1,
-                                            bool ownerCheckpoint = false, bool alreadyConfigured = false) {
+                                            bool ownerCheckpoint = false, bool alreadyConfigured = false,
+                                            uint64_t renewEglToken = 0) {
     uint64_t w = 0, h = 0;
     // owner线程只消费UI已经采样的物理区域，不能跨线程调用XComponent尺寸接口。
     if (!ownerCheckpoint) OH_NativeXComponent_GetXComponentSize(component, window, &w, &h);
@@ -525,7 +536,7 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
         g_window, g_realWidth, g_realHeight, g_width, g_height};
     const amcl::ohos::SurfacePublicationGeometry next{
         window, newWidth, newHeight, publishWidth, publishHeight};
-    if (amcl::ohos::SurfacePublicationUnchanged(current, next)) {
+    if (!renewEglToken && amcl::ohos::SurfacePublicationUnchanged(current, next)) {
         if (newWidth > 0 && newHeight > 0) g_resolution.configured(expectedGeneration, g_resolution.revision());
         PublishResolutionWork();
         if (cause == SurfaceRefreshCause::kSurfaceChanged && !ownerCheckpoint) {
@@ -545,10 +556,20 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
     }
 
     SurfacePublicationMutationContext mutationContext{
-        window, publishWidth, publishHeight};
+        window, publishWidth, publishHeight, renewEglToken};
     const uint64_t generation = ohos_surface_input_gate_update_transaction(
         component, window, UpdateSurfaceMutation, &mutationContext);
     if (generation == 0) {
+        if (renewEglToken) {
+            // 旧 owner 或失效令牌不能再申请换面。保持输入关闭，避免退回相同尺寸反复重试。
+            g_resolution.requireRestart("egl-surface-renewal-rejected");
+            AMCL_LOG_E(LOG_TAG, "[AMCL-RESOLUTION] reason=egl-surface-renewal-rejected generation=%{public}llu",
+                static_cast<unsigned long long>(expectedGeneration));
+            amcl_cursor_lock_set_surface(false);
+            ohos_surface_input_gate_set_geometry_pending(true);
+            PublishResolutionWork();
+            return;
+        }
         // This callback was already accepted as the current OS surface. Once
         // its geometry mutation fails, preserving the old gate would admit
         // later input under stale bounds/epoch. Reuse the authoritative clear
@@ -569,6 +590,13 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
     g_height = publishHeight;
     g_realWidth = newWidth;
     g_realHeight = newHeight;
+    if (renewEglToken) {
+        // 等下一张真实图像确认，不能沿用旧表面的手动调整资格。
+        g_haveDrawableObservation = false;
+        AMCL_LOG_I(LOG_TAG, "[AMCL-RESOLUTION] renew-egl request=%{public}llu oldGeneration=%{public}llu generation=%{public}llu logical=%{public}dx%{public}d",
+            static_cast<unsigned long long>(g_resolution.revision()), static_cast<unsigned long long>(expectedGeneration),
+            static_cast<unsigned long long>(generation), publishWidth, publishHeight);
+    }
     amcl::renderscale::PublishSnapshot(newWidth, newHeight, publishWidth, publishHeight);
     if (newWidth > 0 && newHeight > 0) g_resolution.configured(generation, g_resolution.revision());
     PublishResolutionWork();
@@ -647,7 +675,8 @@ static int ResolutionCheckpoint(void* window, uint64_t generation, uint64_t toke
         return -1;
     }
     RefreshPublishedSurfaceGeometry(g_component, window, generation, SurfaceRefreshCause::kSurfaceChanged,
-        "render-scale-owner", candidate.displayWidth, candidate.displayHeight, true, true);
+        "render-scale-owner", candidate.displayWidth, candidate.displayHeight, true, true,
+        g_resolution.needsEglRebuild() ? token : 0);
     return g_resolution.phase() == amcl::renderscale::ResolutionPhase::kAwaitingDrawable ||
         g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRestoring ? 1 : -1;
 }
@@ -671,10 +700,16 @@ static void ResolutionDrawableObserved(void* window, uint64_t generation, uint64
         ohos_cancel_all_input(AMCL_INPUT_CANCEL_SURFACE_LOST);
         ohos_surface_input_gate_set_geometry_pending(true);
     }
-    if (!(g_resolution.flags() & 2u)) OH_LOG_INFO(LOG_APP,
-        "[AMCL-RESOLUTION] observed request=%{public}llu generation=%{public}llu source=%{public}u actual=%{public}dx%{public}d phase=%{public}d reason=%{public}s",
-        static_cast<unsigned long long>(g_resolution.revision()), static_cast<unsigned long long>(generation),
-        source, width, height, static_cast<int>(phase), g_resolution.reason());
+    // 每轮只记录首次不匹配与状态变化。分享日志也要能区分目标、实际图像和恢复动作。
+    if (g_resolution.attempts() == 1 || !(g_resolution.flags() & 2u)) {
+        const auto& applied = g_resolution.applied();
+        AMCL_LOG_I(LOG_TAG,
+            "[AMCL-RESOLUTION] observed request=%{public}llu generation=%{public}llu source=%{public}u actual=%{public}dx%{public}d phase=%{public}d reason=%{public}s display=%{public}dx%{public}d logical=%{public}dx%{public}d failures=%{public}u action=%{public}s",
+            static_cast<unsigned long long>(g_resolution.revision()), static_cast<unsigned long long>(generation),
+            source, width, height, static_cast<int>(phase), g_resolution.reason(), applied.displayWidth, applied.displayHeight,
+            applied.width, applied.height, g_resolution.attempts(),
+            g_resolution.needsEglRebuild() ? "renew-egl" : (g_resolution.flags() & 1u) ? "restore-scale" : "none");
+    }
 }
 
 /** 电脑的比例在启动时冻结。只限制手动请求，窗口调整和 Surface 恢复仍走原事务。 */
@@ -706,6 +741,11 @@ extern "C" const char* amclResolutionStatusJson(void) {
     { std::lock_guard<std::mutex> lock(g_inputForegroundGateMutex); foreground = g_inputForegroundGate.abilityForegroundMask != 0; }
     if (g_runtimeResolutionRequest && g_resolution.flags() != 0u && foreground &&
         ResolutionNowNs() - g_resolutionChangedAtNs.load(std::memory_order_acquire) > INT64_C(30000000000)) {
+        const auto& target = g_resolution.target();
+        AMCL_LOG_E(LOG_TAG, "[AMCL-RESOLUTION] reason=geometry-confirmation-timeout request=%{public}llu generation=%{public}llu phase=%{public}d logical=%{public}dx%{public}d actual=%{public}dx%{public}d failures=%{public}u",
+            static_cast<unsigned long long>(g_resolution.revision()), static_cast<unsigned long long>(g_resolution.generation()),
+            static_cast<int>(g_resolution.phase()), target.width, target.height, g_resolution.actualWidth(),
+            g_resolution.actualHeight(), g_resolution.attempts());
         g_resolution.requireRestart("geometry-confirmation-timeout");
         ohos_cancel_all_input(AMCL_INPUT_CANCEL_SURFACE_LOST);
         ohos_surface_input_gate_set_geometry_pending(true);

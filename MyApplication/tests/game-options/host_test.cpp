@@ -102,4 +102,19 @@ int main(int argc, char **argv) {
     std::filesystem::remove(target);
     assert(amcl::updateGameOptions(dir, "unsupported", false) && !std::filesystem::exists(target));
     assert(amcl::updateGameOptions(dir, "zh_cn", true) && contents() == "lang:zh_cn\n");
+    // 同名子表键必须保留，失败不污染原件，第二次启动不重复写入。
+    std::filesystem::create_directory(dir + "/config");
+    target = dir + "/config/fml.toml";
+    const std::string nested = "[other]\ncustomKey = 123\nearlyWindowControl = true\n";
+    save("earlyWindowControl = true\n[fmlClient]\nearlyWindowControl = true\n" + nested);
+    const std::string previous = contents();
+    fault = Fault::writeError;
+    assert(!amcl::updateForgeOptions(dir) && contents() == previous);
+    fault = Fault::none;
+    assert(amcl::updateForgeOptions(dir));
+    const std::string patched = contents();
+    assert(patched == "earlyWindowControl = false\nearlyWindowShowCPU = false\nearlyWindowSquir = false\nearlyWindowLogHelpMessage = false\n" + nested);
+    assert(amcl::updateForgeOptions(dir) && patched == contents());
+    std::filesystem::remove(target);
+    std::filesystem::remove(dir + "/config");
 }

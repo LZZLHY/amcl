@@ -7,7 +7,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const SDL_HOST_FIXTURE_FILES = ['src/SDL.c', 'src/events/SDL_events.c', 'src/video/SDL_video.c', 'LICENSE.txt'];
+// 上下文创建与销毁仅改动函数的一部分，需要同一锁定版本的完整 EGL 与 OHOS 原文。
+export const SDL_HOST_FIXTURE_FILES = ['src/SDL.c', 'src/events/SDL_events.c', 'src/video/SDL_egl.c',
+  'src/video/SDL_video.c', 'src/video/openharmony/SDL_openharmonyopengl.c', 'LICENSE.txt'];
 
 /**
  * 对固定文件白名单做大小、SHA-256 和 Git blob SHA-1 三重检查，并绑定 deps.lock commit。
@@ -18,7 +20,7 @@ export function verifySdlHostFixture(manifest, buffers, pin) {
   assert.equal(manifest.schemaVersion, 1, 'SDL fixture schema 不支持');
   assert.match(pin, /^[a-f0-9]{40}$/, 'SDL pin 必须是完整提交');
   assert.equal(manifest.sourceCommit, pin, 'SDL fixture commit 与 deps.lock 不一致');
-  assert.equal(manifest.sourceRepository, 'https://github.com/icculus/SDL', 'SDL fixture 来源仓库不符');
+  assert.equal(manifest.sourceRepository, 'https://github.com/libsdl-org/SDL', 'SDL fixture 来源仓库不符');
   assert.equal(manifest.license, 'Zlib', 'SDL fixture 许可证不符');
   assert.equal(manifest.licensePath, 'LICENSE.txt', 'SDL fixture 必须保留完整许可证');
   assert.deepEqual(manifest.files.map((entry) => entry.path), SDL_HOST_FIXTURE_FILES, 'SDL fixture 文件集合不符');
@@ -38,7 +40,7 @@ export function verifySdlHostFixture(manifest, buffers, pin) {
 
 /** 读取仓库内的冻结输入；即使选了 --repo，也检查离线 fixture，防止 CI 来源静默失效。 */
 export function loadSdlHostFixture(root, pin) {
-  const directory = path.join(root, 'prebuilt/sdl3/tests/fixtures/e293db30d');
+  const directory = path.join(root, 'prebuilt/sdl3/tests/fixtures', pin.slice(0, 9));
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
   const buffers = new Map(SDL_HOST_FIXTURE_FILES.map((name) => [name, fs.readFileSync(path.join(directory, name))]));
   verifySdlHostFixture(manifest, buffers, pin);

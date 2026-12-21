@@ -133,12 +133,14 @@ export async function runBusinessOwnerReleaseRegression() {
       progress({ taskId: 9, filesDone: 0, filesTotal: 1, bytesDone: 0, bytesTotal: 4, speedBps: 0, etaSeconds: -1 });
       throw new Error('archive transfer failed');
     };
-    const installerBindings = { DownloadManager: { instance: () => port.manager }, ActivityLogger: class { warn() {} },
+    // 新的安装阶段与取消控制器同样执行生产对象，仍只隔离网络和平台文件边界。
+    const installerBindings = { ...production('mods/src/main/ets/ModScanWork.ets'), DownloadManager: { instance: () => port.manager }, ActivityLogger: class { warn() {} },
       LOG_DOMAIN_DOWNLOAD: 0, fs: { lstatSync() { throw new Error('ENOENT'); } }, ensureDirSync() {},
       modpackWorkDir: () => '/fixture/modpack', saveModpackSource() {}, newVersionInstallOwner: () => 'owner-fixture',
       assertModpackRecoveryAvailable: recoveryAdmission, ...production('mods/src/main/ets/ModpackDownloadUrls.ets') };
     const Installer = production('mods/src/main/ets/ModpackInstaller.ets', installerBindings, port.scheduling).ModpackInstaller;
     const Task = production('mods/src/main/ets/ModpackInstallTask.ets', { ...unified, ModpackInstaller: Installer,
+      ...production('mods/src/main/ets/ModpackStages.ets',{...unified,...production('commons/src/main/ets/utils/PathUtils.ets')}),
       AppLogger: log, LOG_DOMAIN_DOWNLOAD: 0, newVersionInstallOwner: () => 'owner-fixture',
       DownloadTaskRegistry: { instance: () => registry }, assertModpackRecoveryAvailable: recoveryAdmission },
     port.scheduling).ModpackInstallTask;

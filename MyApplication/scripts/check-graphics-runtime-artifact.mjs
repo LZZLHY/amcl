@@ -17,7 +17,7 @@ const glfwExports = ['glfwInitVulkanLoader', 'glfwVulkanSupported', 'glfwGetRequ
   'glfwGetInstanceProcAddress', 'glfwGetPhysicalDevicePresentationSupport', 'glfwCreateWindowSurface',
   'glfwOHOS_BindGraphicsRuntimeV1', 'glfwOHOS_GraphicsGlProcV1', 'glfwOHOS_GraphicsEglProcV1',
   'glfwOHOS_PublishGraphicsObserverV1', 'glfwOHOS_GraphicsRuntimeJsonV1', 'glfwOHOS_GraphicsFailureJsonV1'];
-const windowExports = ['amclWindowHostPublish', 'amclWindowHostUpdateSize', 'amclWindowHostClear',
+const windowExports = ['amclWindowHostPublish', 'amclWindowHostUpdateSize', 'amclWindowHostRenewEglSurface', 'amclWindowHostClear',
   'amclWindowHostReadSnapshot', 'amclWindowHostGetBroker', 'amclWindowHostAcquire',
   'amclWindowHostRelease', 'amclWindowHostGetStats'];
 const glHostExports = ['glGetString', 'eglGetProcAddress', 'glXGetProcAddress', 'glXGetProcAddressARB',

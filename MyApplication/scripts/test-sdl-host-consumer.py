@@ -23,7 +23,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     """锁住输入键后复核成功证据；失效或 Fresh 仍执行原完整三门，不放宽断言。"""
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source-repo',default=os.environ.get('AMCL_SDL_TEST_REPO'))
+    parser.add_argument('--source-repo',default=os.environ.get('AMCL_SDL_TEST_REPO') or ROOT/'prebuilt/sdl3/sdl3_src')
     parser.add_argument('--out');parser.add_argument('--build-out')
     parser.add_argument('--cache-root',help='整组合成功结果索引的仓外目录；不接纳旧裸 SDK 树')
     parser.add_argument('--cmake',help='显式选择宿主 CMake，身份及实际工具依赖纳入复用判据')
@@ -31,9 +31,8 @@ def main():
     parser.add_argument('--keep-build',action='store_true',help='成功后保留本轮大树用于排障；失败始终保留')
     args=parser.parse_args()
     fresh=args.fresh or os.environ.get('AMCL_GATE_FRESH','').strip().lower() in ('1','true','yes')
-    if not args.source_repo:raise ValueError('AMCL_SDL_TEST_REPO or --source-repo must name an existing Git repository containing the locked SDL commit; CI must run its exact-source materialization step first')
     repo=Path(args.source_repo).resolve()
-    if not repo.is_dir():raise FileNotFoundError('SDL source repository does not exist: '+str(repo))
+    if not repo.is_dir():raise ValueError('Run setup_deps.sh or supply --source-repo with the locked upstream SDL commit: '+str(repo))
     lock=(ROOT/'deps.lock').read_text(encoding='utf-8');section=re.search(r'^\[sdl3-native\]\s*\n([\s\S]*?)(?=^\[|\Z)',lock,re.M).group(1)
     pin=re.search(r'^commit\s*=\s*([a-f0-9]{40})',section,re.M).group(1)
     checked=subprocess.run(['git','-C',str(repo),'cat-file','-e',pin+'^{commit}'],capture_output=True)

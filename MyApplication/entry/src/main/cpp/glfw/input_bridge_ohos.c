@@ -3431,7 +3431,7 @@ JNIEXPORT void inputBridge_glfwSetTargetV1(uint64_t window, uint64_t generation,
 #define INPUT_BRIDGE_PROTO_VERSION 7
 
 // SDL3 消费端通道（见 inputBridge_publishAddress 末尾）。独立于 v7 演进：
-// 解析方是 prebuilt/sdl3/patches 里的 SDL_openharmonyamcl.c，两侧必须同版本。
+// 解析方是 prebuilt/sdl3/upstream 里的 SDL_openharmonyamcl.c，两侧必须同版本。
 #define INPUT_BRIDGE_SDL_PROTO_MAGIC "AMCLSDLV"
 #define INPUT_BRIDGE_SDL_PROTO_VERSION 3
 

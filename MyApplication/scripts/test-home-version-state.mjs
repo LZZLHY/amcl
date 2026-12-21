@@ -67,10 +67,14 @@ assert.equal(events.length, 2, 'home and version-manager must share the actual s
 const names = ['getJdkManager_', 'getLaunchCoordinator_', 'getPrefManager_', 'savePreferences', 'saveLauncherChange_',
   'updateJdkReadyState', 'selectManagedVersion_', 'launchMC'];
 const callbacks = events.map((body, n) => `invokeSelection${n}(version: string): Promise<boolean> { const callback=${body}; return callback(version); }`);
-function pageClass(text) {
+// 首页现在会在 JDK 规划前检查当前账号。替换账号边界，保留启动入口本身及其拒绝逻辑。
+function pageClass(text, selected = {}, restricted = false) {
   return buildClass([...methods(component(text, 'Index'), names), ...callbacks], {
     AppLogger: logger, TAG: 'test', LOG_DOMAIN_LAUNCH: 1, JDK_AUTO: 'auto', isJdkSlotVersion,
     LaunchCoordinator: Coordinator, GameRunAdmission: { capture: () => '' },
+    getAccountManager: () => ({ getAvailableSelection: () => selected }),
+    // 版本选择使用真实启动入口，消息限用与页面外部生命周期由夹具控制。
+    MessageLifecycle: { limit: () => restricted, internalReturn() {} },
   });
 }
 const Page = pageClass(indexText);
@@ -91,10 +95,30 @@ function fixture(PageType = Page) {
     mcVersion: 'qa-17', selectedJdkVersion: 'auto', effectiveJdkVersion: '17', jdkReady: true,
     versionIsolation: true, startupFinished_: true, versionScanPending_: false, storeHasSession_: false,
     context: { filesDir: '/app' }, mcRoot: () => '/mc', scanInstalledModsCount() { records.mods++; },
+    remoteStop_() {}, announcements_: { setPaused() {}, upgrade: { active: () => ({}) } },
     forceStoreSourceRecheck_() { records.store++; }, showRuntimeUpdateDialog_(manual) { records.requiredPrompts.push(manual); }, safeToast_() { assert.fail('unexpected startup rejection'); } });
   return { page, installed, overrides, records, repairs, imported };
 }
 const results = [];
+// 壁纸已经画好和斧头开始归位都不能提前启动游戏。归位后仍须执行原来的版本限制。
+const opening = fixture(pageClass(indexText, {}, true));
+const blocks = [];
+opening.page.safeToast_ = () => {};
+opening.page.openUpgradeRequirement_ = () => blocks.push('upgrade');
+const attempt = { stop: (state, reason) => blocks.push([state, reason]) };
+Object.assign(opening.page, { startupSceneReady_: true, startupRevealed_: true, startupFinished_: false });
+opening.page.launchMC(attempt);
+assert.deepEqual(blocks, [['blocked', 'version-scan-pending']]);
+opening.page.startupFinished_ = true;
+opening.page.launchMC(attempt);
+assert.deepEqual(blocks.slice(1), [['blocked', 'app-update-required'], 'upgrade']);
+assert.notEqual(opening.page.showPreLaunchSheet, true);
+const missing = fixture(pageClass(indexText, null));
+const prompts = [];
+missing.page.safeToast_ = message => prompts.push(message);
+missing.page.launchMC();
+assert.equal(missing.page.showPreLaunchSheet, undefined);
+assert.match(prompts[0], /登录/);
 for (let callback = 0; callback < events.length; callback++) {
   const f = fixture();
   // 同一实例重复穿过四代，不用每次构造新页面掩盖旧值残留。

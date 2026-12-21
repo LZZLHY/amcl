@@ -134,7 +134,7 @@ console.log('PASS foreground handoff, scoped queries, original outcome and write
 
 // 从真实 JDK 删除路径证明：写出 needsUser 后设备仍持有原授权，直至这个确认及其业务真正结束。
 const DownloadTab = loadActionComponent('entry/src/main/ets/pages/tabs/DownloadTab.ets','DownloadTab',{
-  methods:['runtimeSkill_','manageRuntimeSlot_','runtimeSkillActive_','slotView_'],
+  methods:['runtimeSkill_','manageRuntimeSlot_','runtimeSkillActive_','slotView_','notifyDockCover_'],
   dependencies:{'../../launcherskill/SettingsSkillValues':load('entry/src/main/ets/launcherskill/SettingsSkillValues.ets'),
     '../../launcherskill/LauncherSkillBus':{LauncherSkillBus:bus}}, globals:{AppStorage:{get:()=>true}}
 });
@@ -144,7 +144,9 @@ try {
     const page = new DownloadTab(), changes=[];
     let now=originalNow(), decideSlot, shown=0;
     Date.now=()=>now;
-    Object.assign(page,{hostVisible:true,dlSubTab:5,skillInteractive:()=>true,slotDialogBusy_:false,jdkCatalogStatus:'',
+    const dockCover=[];
+    Object.assign(page,{hostVisible:true,versionMounted_:true,dlSubTab:5,skillInteractive:()=>true,slotDialogBusy_:false,
+      onDockCovered:covered=>dockCover.push(covered),jdkCatalogStatus:'',
       jdkChecking:false,jdkImporting:false,jdkChannel:'stable',jdkActionEpoch_:0,importRef_:'',importOutcome_:{state:'unavailable'},
       jdkVersions:[{version:'17',installed:true,available:true,userImported:false,repairRequired:false,rollback:false,updateAvailable:true,
         installedTag:'A',expectedTag:'B',path:'/memory/demo',stateText:'ok'}],
@@ -165,6 +167,7 @@ try {
     send(1,id(1),'skill.manageJavaRuntime',{major:'17',operation:'remove'});
     await qa.tick();const originalResponse=reply(1);
     assert.equal(originalResponse.data.reason,'awaitingUser');assert.deepEqual(changes,[]);
+    assert.deepEqual(dockCover,[true]);
     if (mode==='expires') now+=2500; else disk.set(root+'/close-'+session+'.txt',session);
     if (mode==='destroy') qa.detach(context);
     await qa.tick();
@@ -175,6 +178,7 @@ try {
     decideSlot({index:mode==='expires'?0:1});
     await new Promise(resolve=>setImmediate(resolve));
     assert.deepEqual(changes,mode==='expires'?[]:['17']);assert.equal(shown,1);
+    assert.deepEqual(dockCover,[true,false]);
     await qa.tick();
     assert.equal(qa.activate(context,otherSignal,false),true);
     assert.equal(JSON.parse(disk.get(dir+'/closed.json')).session,session);

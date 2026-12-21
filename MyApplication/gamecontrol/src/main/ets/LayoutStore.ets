@@ -227,6 +227,8 @@ export interface LayoutEditorStoreSnapshot {
 
 /** 子进程布局导入结果；deferred 不代表已保存，调用方必须保留原始 journal。 */
 export interface GameLayoutImportResult {
+  /** 已提交记录的重放不能证明上次没有冲突，外部回执会保留对应原件。 */
+  replayed?: boolean;
   deferred: boolean;
   changed: boolean;
   conflicts: string[];
@@ -1691,7 +1693,7 @@ export class LayoutStore {
     return this.runMutation<GameLayoutImportResult>(async (): Promise<GameLayoutImportResult> => {
       if (ProcessPreferences.isGameProcess() || this.pref === null) throw new Error('Only initialized owner may import V2 layouts')
       if (this.isEditorActive()) return { deferred: true, changed: false, conflicts: [] }
-      if (await this.pref.get(markerKey, '') === digest) return { deferred: false, changed: false, conflicts: [] }
+      if (await this.pref.get(markerKey, '') === digest) return { deferred: false, changed: false, conflicts: [], replayed: true }
       if (this.ownerSourceRepository !== null) {
         const merged = mergeGameSessionLayouts(catalog, changes, this.profiles, this.activeName,
           baseActiveId, proposedActiveId, sessionId, readBase, {
@@ -1775,7 +1777,16 @@ export class LayoutStore {
     if (copy === null) throw new Error('Invalid layout cannot be exported for an older reader')
     const model = this.currentDeviceModel()
     if (model.length > 0) copy.deviceModel = model
-    return JSON.stringify(copy, null, 2)
+    // 原样导回也必须满足文件预算。优先保留易读格式，只在必要时改用紧凑编码。
+    const pretty = JSON.stringify(copy, null, 2)
+    if (utf8ByteLength(pretty) <= MAX_LAYOUT_PROFILE_BYTES) return pretty
+    const compact = JSON.stringify(copy)
+    if (utf8ByteLength(compact) <= MAX_LAYOUT_PROFILE_BYTES) return compact
+    // 设备型号仅是导出说明。达到阈值时保留原方案上的值，不丢任何控制或来源政策。
+    if (model.length > 0) copy.deviceModel = p.deviceModel
+    const original = JSON.stringify(copy)
+    if (utf8ByteLength(original) > MAX_LAYOUT_PROFILE_BYTES) throw new Error('布局超过 256 KiB，无法安全导出')
+    return original
   }
 
   /** 当前设备型号（deviceInfo.marketName 优先，回退 productModel）。失败返回空串。 */

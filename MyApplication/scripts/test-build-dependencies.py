@@ -71,7 +71,7 @@ class DependencyTests(unittest.TestCase):
         self.assertFalse(self.config.exists())
         with mock.patch.object(dependencies, "PROJECT_ROOT", self.root), mock.patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(dependencies.dependency_path("gameCompatInputs"))
-            with mock.patch.object(inputs, "workspace_path", return_value=self.directory / "legacy-inputs") as fallback:
+            with mock.patch.object(inputs, "shared_workspace_path", return_value=self.directory / "legacy-inputs") as fallback:
                 self.assertEqual(inputs.input_directory(), self.directory / "legacy-inputs")
                 fallback.assert_called_once_with("build", "game-compat-inputs")
             with mock.patch.object(sessions, "workspace_path", return_value=self.directory / "legacy-run") as fallback:
@@ -138,7 +138,7 @@ class DependencyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, self.local_environment(), clear=True):
             self.assertEqual(inputs.input_directory(), local)
         self.config.write_text("bad JSON", encoding="utf-8")
-        with mock.patch.dict(os.environ, self.local_environment(), clear=True), mock.patch.object(inputs, "workspace_path") as fallback:
+        with mock.patch.dict(os.environ, self.local_environment(), clear=True), mock.patch.object(inputs, "shared_workspace_path") as fallback:
             with self.assertRaises(RuntimeError):
                 inputs.input_directory()
             fallback.assert_not_called()
@@ -277,6 +277,61 @@ class DependencyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, self.local_environment(), clear=True), self.assertRaises(ValueError):
             sessions.new_compat_session("compat-tests")
         self.assertFalse((repository / "compat-tests").exists())
+
+    def test_independent_compat_fingerprints_and_output_recheck(self):
+        """实际指纹和复用条件覆盖同大小换件、依赖顺序、生成常量、JDK 与显式重编译。"""
+        compiler = self.root / "jdk/bin/javac"
+        files = [compiler, self.root / "jdk/release", self.root / "jdk/lib/modules", self.root / "jdk/lib/ct.sym"]
+        recipe = [self.root / "src/Plugin.java", self.root / "src/resource.json", self.root / "src/builder.py"]
+        outputs = [self.root / "raw/mod.jar", self.root / "launch/Artifact.ets", self.root / "raw/artifact.json"]
+        for index, item in enumerate(files + recipe + outputs):
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes(bytes([index]) * 8)
+        def key(order=("first", "second")):
+            return sessions.compile_key(self.root, recipe, order, compiler, "javac 25")
+        initial = key()
+        scope = self.directory / "private-output"
+        (scope / "classes").mkdir(parents=True)
+        (scope / "classes/Plugin.class").write_bytes(b"generated")
+        (scope / "mod.jar").write_bytes(outputs[0].read_bytes())
+        sessions.finish_build(self.root, "mod", initial, outputs, scope, "receipt.json", {}, False)
+        self.assertTrue(sessions.cached_build(self.root, "mod", initial, outputs))
+        self.assertFalse(sessions.cached_build(self.root, "mod", initial, outputs, force=True))
+        self.assertFalse(sessions.cached_build(self.root, "other", initial, outputs))
+        self.assertEqual([p.name for p in scope.iterdir()], ["receipt.json"])
+        self.assertNotEqual(key(("second", "first")), initial)
+        for item in files + recipe + outputs:
+            saved = item.read_bytes()
+            item.write_bytes(b"changed!")
+            self.assertFalse(sessions.cached_build(self.root, "mod", key(), outputs), str(item))
+            item.write_bytes(saved)
+        self.assertTrue(sessions.cached_build(self.root, "mod", key(), outputs))
+        files[-1].unlink()
+        self.assertIsNone(key())
+
+    def test_clean_and_warm_snapshot_input(self):
+        """运行统一入口，模拟源仅返回锁定字节。冷缓存、暖缓存及坏快照均走真实验证器。"""
+        producer = load_script("prepare_compile_inputs", "scripts/prepare-game-compat-inputs.py")
+        cache = self.directory / "input"
+        payload = b"snapshot-locked-fixture"
+        entry = dict(inputs.vulkan_client(), size=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+        def prepare(_directory, _download, _tests, include_controlify):
+            self.assertTrue(include_controlify)
+            return {"paths": {}, "directory": cache, "libraries": []}
+        with mock.patch.object(producer, "prepare", side_effect=prepare), \
+             mock.patch.object(producer, "vulkan_client", return_value=entry), \
+             mock.patch.object(inputs.urllib.request, "urlopen", return_value=io.BytesIO(payload)) as network, \
+             mock.patch.object(sys, "argv", ["prepare", "--output", str(cache), "--download"]):
+            producer.main()
+            producer.main()
+            self.assertEqual(network.call_count, 1)
+            actual = json.loads((cache / "verified-inputs.json").read_text(encoding="utf-8"))
+            self.assertEqual(actual["files"][0]["sha256"], entry["sha256"])
+            (cache / entry["file"]).write_bytes(b"broken")
+            with self.assertRaisesRegex(RuntimeError, "Unverified"):
+                producer.main()
+            self.assertEqual((cache / entry["file"]).read_bytes(), b"broken")
+            self.assertEqual(network.call_count, 1)
 
     def recipe_fixture(self):
         """建立最小生产源码树；配方包含真实脚本副本，但永远只写本项 fixture。"""

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from './lib/ets-compiler.mjs';
+import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const read = file => fs.readFileSync(path.join(root, 'entry/src/main/ets', file), 'utf8');
@@ -108,8 +109,11 @@ test('opening share is local only and closing AI reading does not start or cance
   // 隔离为平板分支以免把缺失设备绑定误报为页面业务失败。
   const Workspace = methods('pages/ActivityLogPage.ets', ['openShareComposer_', 'aiSheetOptions_'], {
     SheetType: { BOTTOM: 0 }, DeviceProfile: { form: () => 'tablet' }, DeviceForm: { PHONE: 'phone' },
+    fitPhoneSheet: makePureEtsLoader({ '@ohos.deviceInfo': {}, '@ohos.display': {},
+      '@kit.PerformanceAnalysisKit': {} })('commons/src/main/ets/common/SheetSizes.ets').fitPhoneSheet,
   });
-  const workspace = new Workspace(); Object.assign(workspace, { loading: false, sharing: false, exportingEvidence: false,
+  const workspace = new Workspace(); Object.assign(workspace, { phoneCard_: () => undefined,
+    loading: false, sharing: false, exportingEvidence: false,
     theme: {}, sharedLog: { id: 'old' }, showShareOptions: false, showAiResult: true, analyzeAfterReading: false,
     requestAnalysis_: () => { analysis++; } });
   workspace.openShareComposer_(); assert.equal(workspace.showShareOptions, true); assert.equal(workspace.sharedLog.id, 'old');
@@ -122,9 +126,17 @@ test('opening share is local only and closing AI reading does not start or cance
 });
 
 test('viewport keeps its height; local ZIP is directly available and AI empty state stays compact', () => {
-  const settings = read('pages/tabs/SettingsTab.ets'), home = read('pages/tabs/HomeTab.ets');
+  const settings = read('pages/tabs/SettingsTab.ets');
   assert.doesNotMatch(settings, /\.margin\(\{\s*bottom:\s*floatingDockReserveHeight/);
-  assert.match(home, /bottom:\s*this\.isLandscape\s*\?\s*floatingDockReserveHeight\(this\.bottomSafeHeight\)\s*:\s*0/);
+  // 首页概览独占原浮栏区域。主屏直接测试布局避让，不再要求旧活动卡的滚动尾距。
+  const { ShoreLayout } = makePureEtsLoader()('entry/src/main/ets/components/shore/ShorePolicy.ets');
+  for (const [w,h,top,bottom] of [[390,844,32,23],[844,390,0,16],[1138,754,30,26],[640,560,30,17],[360,720,20,32]]) {
+    const l = new ShoreLayout(w,h,top,bottom);
+    assert.ok(l.navBottom >= bottom && l.navLeft >= 0 && l.panel + l.panelEnd <= w);
+    if (l.portrait) assert.ok(l.panelBottom > l.navBottom + l.navHeight);
+    else if (l.compact) assert.ok(l.top + l.header + l.panelMax < h - l.navBottom - l.navHeight);
+    else assert.ok(l.navLeft + l.navWidth < w - l.panelEnd - l.panel || l.panelBottom > l.navBottom + l.navHeight);
+  }
   const workspace = read('pages/ActivityLogPage.ets');
   assert.doesNotMatch(workspace, /ShareActions_|WorkspaceTab_\('share'/);
   assert.equal((workspace.match(/\.onClick\(\(\) => \{ this\.exportAllEvidence_\(\) \}\)/g) || []).length, 0);
@@ -140,22 +152,29 @@ test('viewport keeps its height; local ZIP is directly available and AI empty st
 /** 执行真实导航方法，覆盖概览底部进入二级、二级互切及搜索结果跳转，不改动设置值。 */
 test('every settings section and search change resets content without committing a JVM draft', () => {
   const offsets = []; let saves = 0, cancellations = 0;
-  const Settings = methods('pages/tabs/SettingsTab.ets', ['selectSection_', 'changeSearch_']);
+  const Settings = methods('pages/tabs/SettingsTab.ets', ['selectSection_', 'changeSearch_', 'cancelLocation_']);
   // 只隔离目录、弹层取消和返回订阅边缘；滚动/清查询/内存草稿仍执行真实生产方法。
-  const sections = ['logs', 'performance', 'controls', 'appearance', 'download'];
+  const sections = ['logs', 'performance', 'display', 'controls', 'appearance', 'download'];
   const page = new Settings(); Object.assign(page, { canRunGame: true, mcXmx: 4096, settingsQuery: '日志',
+    mounted_: true, highlightedItem: 'memory', pendingLocation_: 'memory', focusGeneration_: 1,
+    locateTimer_: -1, highlightTimer_: -1,
     availableSections_: () => sections.map(id => ({ id })), cancelSheet_: () => { cancellations++; },
     syncSectionBack_: () => {}, saveCustomJvmArgs: () => { saves++; },
     contentScroller: { scrollTo: options => offsets.push(options) } });
-  for (const section of ['logs', 'performance', 'controls', 'download', 'overview']) {
+  const targets = [...sections, 'overview'];
+  for (const section of targets) {
     page.selectSection_(section);
+    assert.equal(page.pendingLocation_, ''); assert.equal(page.highlightedItem, '');
     assert.equal(page.activeSection, section); assert.equal(page.settingsQuery, '');
     assert.equal(page.xmxDraft, '4096'); assert.equal(page.memoryError, '');
   }
   assert.equal(saves, 0, '分区切换不能提交本轮已批准的显式保存草稿');
-  assert.equal(cancellations, 5); assert.equal(page.mcXmx, 4096);
+  assert.equal(cancellations, targets.length); assert.equal(page.mcXmx, 4096);
+  // 搜索接管时，上一分区延迟到达的内存布局不能再拿回滚动权。
+  page.pendingLocation_ = 'memory'; page.highlightedItem = 'memory';
   page.changeSearch_('Java'); assert.equal(page.settingsQuery, 'Java');
-  page.changeSearch_(''); assert.equal(offsets.length, 7);
+  assert.equal(page.pendingLocation_, ''); assert.equal(page.highlightedItem, '');
+  page.changeSearch_(''); assert.equal(offsets.length, targets.length + 2);
   assert(offsets.every(options => options.xOffset === 0 && options.yOffset === 0 && options.animation === false));
 });
 

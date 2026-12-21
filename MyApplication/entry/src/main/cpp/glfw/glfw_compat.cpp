@@ -629,7 +629,11 @@ static int bridgeLookPrefixCallback(void* window,uint64_t prefix) {
 #if AMCL_INPUT_TRACE
     bindResult=bound;
 #endif
-    if(bound<0)return finish(0,"bind");
+    if(bound<0){
+        // 没有写入游戏缓存。只放弃当前票，不能让一次绑定失败阻塞后面的实体或触屏视角。
+        (void)look->abandonPrefix(facts.consumer,prefix);
+        return finish(0,"bind");
+    }
     AmclLookEmissionV1 emission{};bool ready=false;
     // 一次源退休可撤原未cache票并重新取仍有效兄弟贡献；最多两次准备，不在游戏线程无界循环。
     for(unsigned attempt=0;attempt<2;++attempt){
@@ -1437,6 +1441,17 @@ static void typedRelativeSink(
     const bool grabActive = inputBridge_isGrabbing();
     if (!window || !amcl::input::GlfwShouldDispatchRelative(
             window->inputCapture, grabActive, event.hardwareRaw)) {
+        // 已从 Core 领走这条记录。即使窗口未就绪或捕获暂挂，也必须撤销 GLFW
+        // 自己的接收位，否则未交付记录会占满与触控共用的视角容量。不能回灌旧位移。
+        if (getenv(AMCL_LOOK_EXECUTION_ENV)) {
+            const auto* look = g_sourcePlaneAggregate.LookPort();
+            uint64_t token = 0;
+            AmclControlSnapshotV1 control{};
+            if (look && look->physicalPrefix(event.sequence, &token) == AMCL_LOOK_PREFIX_READY &&
+                g_sourcePlaneAggregate.Snapshot(control)) {
+                (void)look->abandonPrefix(control.consumer, token);
+            }
+        }
         const uint64_t count = g_typedRelativeDroppedCount.fetch_add(
                                    1u, std::memory_order_relaxed) + 1u;
         if ((count & (count - 1u)) == 0u) {

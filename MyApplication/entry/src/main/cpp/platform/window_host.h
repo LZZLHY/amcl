@@ -60,6 +60,9 @@ AMCL_WINDOW_EXPORT uint64_t amclWindowHostNextGeneration(uint64_t current);
 AMCL_WINDOW_EXPORT uint64_t amclWindowHostPublish(void* nativeWindow, int width, int height,
     AmclWindowHostCommitFn beforeCommit, void* context);
 AMCL_WINDOW_EXPORT uint64_t amclWindowHostUpdateSize(void* expectedWindow, uint64_t expectedGeneration, int width, int height);
+// 只供现任 EGL owner 在安全点使用。新代次令旧表面失去复用资格，不在这里执行 EGL。
+AMCL_WINDOW_EXPORT uint64_t amclWindowHostRenewEglSurface(void* window, uint64_t generation,
+                                                        uint64_t token, int width, int height);
 AMCL_WINDOW_EXPORT uint64_t amclWindowHostClear(void* expectedWindow, uint64_t expectedGeneration);
 AMCL_WINDOW_EXPORT int amclWindowHostReadSnapshot(AmclWindowHostSnapshot* snapshot);
 AMCL_WINDOW_EXPORT uint64_t amclWindowHostPeekGeneration(void);

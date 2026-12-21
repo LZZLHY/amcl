@@ -3,6 +3,7 @@
 只读 git archive，输出必须为全新外置目录。SDL 标准 API 与 cache/ADD/Poll 均来自 SDK，
 只抽取 OHOS pump/窗口边缘供宿主运行。负控必须编译通过并命中行为 CHECK 才算有效。
 """
+from lib.sdl_recipe import materialize_headers, source_copies
 from pathlib import Path
 import argparse
 import hashlib
@@ -77,7 +78,10 @@ def verify(output,cmake,production_only=False,latency_negative=None):
             ('fake-add',consumer,'complete(&emission, receipt.posted ? AMCL_CONTROL_PULL_COMMITTED','complete(&emission, true ? AMCL_CONTROL_PULL_COMMITTED'),
             ('no-motion-reentry',consumer,'context->port->validate(&context->emission) != AMCL_LOOK_PREFIX_READY','false'),
             ('poll-without-read',source/'src/events/SDL_mouse.c','if (x || y) SDL_AMCL_ObserveLookPoll(mouse->x, mouse->y);','SDL_AMCL_ObserveLookPoll(mouse->x, mouse->y);'),
-            ('sdk-skips-motion-guard',source/'src/events/SDL_inputdelivery_c.h','return !receipt || (receipt->target && receipt->current && receipt->cacheApplied && receipt->current(receipt->context));','return true;'),
+            # 只移除运动回执的重入校验，保留目标和文本请求这两道独立条件。
+            ('sdk-skips-motion-guard',source/'src/events/SDL_inputdelivery_c.h',
+                'if (receipt->current && receipt->cacheApplied) return receipt->current(receipt->context);',
+                'if (receipt->current && receipt->cacheApplied) return true;'),
             ('sdk-look-marker-wrong',source/'src/SDL.c','return SDL_AMCL_INPUT_LOOK_PROTOCOL_V1;','return 2u;'),
             ('owner-target-replay',owner/'input/delivery/look_execution.cpp','if(replacing)for(auto& prefix:r.prefixes)prefix.second.receivers&=~(1u<<(facts.backend-1));','/* 负控：故意让旧 prefix 跨入新 target。 */')]
         # 新 physical 回归必须打断真实 ordered/编码/设备/时钟接缝，避免只靠虚拟 prefix 过关。
@@ -95,13 +99,61 @@ def verify(output,cmake,production_only=False,latency_negative=None):
         for mode,target,before,after in mutations:
             original=target.read_bytes()
             if original.count(before.encode())!=1:raise ValueError('Mutation missing/ambiguous: '+mode)
-            target.write_bytes(original.replace(before.encode(),after.encode(),1))
-            control.run([cmake,'--build',output/'build','--config','Release','--parallel','8'],output,output/(mode+'-compile.log'))
-            results.append({'mode':mode,'exit':control.run([binary],output,output/(mode+'.log'),negative=True)})
-            target.write_bytes(original)
+            try:
+                target.write_bytes(original.replace(before.encode(),after.encode(),1))
+                control.run([cmake,'--build',output/'build','--config','Release','--parallel','8'],output,output/(mode+'-compile.log'))
+                results.append({'mode':mode,'exit':control.run([binary],output,output/(mode+'.log'),negative=True)})
+            finally:
+                target.write_bytes(original)
         control.run([cmake,'--build',output/'build','--config','Release','--parallel','8'],output,output/'restored-compile.log')
-        control.run([binary],output,output/'restored-production.log')
+        results.append({'mode':'restored-production','exit':control.run([binary],output,output/'restored-production.log')})
     return results
+
+
+def check_window_headers(output, source, owner):
+    """逐字核对共享头。窗口补丁独立维护的 V1 事件需与新版 owner 保持相同的公开布局。"""
+    window = source/'src/video/openharmony/input'
+    for name in ['delivery/look_execution.h', 'delivery/look_execution_client.h',
+                 'delivery/control_delivery.h', 'delivery/control_delivery_client.h', 'input_latency_client.h']:
+        if (window/name).read_bytes() != (owner/'input'/name).read_bytes().replace(b'\r\n', b'\n'):
+            raise ValueError('SDL mirror mismatch: '+name)
+    # 诊断端口的共享声明截至 V2 表尾，后面的 owner 私有函数不由窗口直接调用。
+    def latency_port(folder):
+        text = (folder/'input_latency_observation.h').read_text(encoding='utf-8')
+        end = '} AmclInputLatencyPortV2;'
+        return text[:text.index(end)+len(end)]
+    if latency_port(window) != latency_port(owner/'input'):
+        raise ValueError('SDL latency port mismatch')
+
+    # 窗口仍用保留尾，输入核心用其前八字节记录文本请求身份。分别编译真实头，核对
+    # 两侧尾部起点和结构大小；其余字段、事件编号及所有共享声明仍要求一致。
+    def event_contract(folder, role):
+        header = folder/'amcl_input_event.h'
+        text = header.read_text(encoding='utf-8')
+        checks = ['#include "'+header.relative_to(output).as_posix()+'"']
+        for payload, last, offset, size in [('PhysicalKey', 'lockState', 24, 32),
+                ('TextCommit', 'textSessionId', 24, 48), ('TextEditing', 'textSessionId', 32, 48),
+                ('TextSession', 'reason', 16, 48)]:
+            name = 'AmclInput'+payload+'Payload'
+            start = text.index('typedef struct '+name+' {')
+            end = text.index('} '+name+';', start)
+            tail = text.index(' '+last+';', start, end)+len(last)+2
+            field = 'textDemandIdentity' if role == 'owner' else 'reserved'
+            checks.append(f'static_assert(sizeof({name}) == {size} && offsetof({name}, {field}) == {offset});')
+            if role == 'owner':
+                checks.append(f'static_assert(sizeof((({name}*)0)->textDemandIdentity) == 8);')
+                if size > offset+8:
+                    checks.append(f'static_assert(offsetof({name}, reserved) == {offset+8} && '
+                                  f'sizeof((({name}*)0)->reserved) == {size-offset-8});')
+            else:
+                checks.append(f'static_assert(sizeof((({name}*)0)->reserved) == {size-offset});')
+            text = text[:tail]+text[end:]
+        (output/(role+'_event_abi.cpp')).write_text('\n'.join(checks)+'\n', encoding='utf-8')
+        return text
+    if event_contract(window, 'window') != event_contract(owner/'input', 'owner'):
+        raise ValueError('SDL public event contract mismatch')
+
+
 def build(args):
     """封存生产输入后前台编译完整 SDK；独立路径保存日志和源码摘要，不污染现役制品。"""
     started=datetime.now().astimezone().isoformat();output=external_output_path(args.out)
@@ -120,12 +172,15 @@ def build(args):
             tar.extract(member,source,filter='data')
     frozen={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in [Path(__file__).resolve(),
         ROOT/'scripts/test-sdl-control-delivery.py',ROOT/'scripts/fixtures/input-consumer/sdl_control_production.c.in',
-        ROOT/'scripts/fixtures/input-consumer/sdl_look_production.c.in',ROOT/'scripts/test-sdl-look-owner-init.py']};patches=ROOT/'prebuilt/sdl3/patches'
+        ROOT/'scripts/fixtures/input-consumer/sdl_look_production.c.in',ROOT/'scripts/test-sdl-look-owner-init.py']};patches=ROOT/'prebuilt/sdl3/upstream'
     for line in (patches/'series').read_text(encoding='utf-8').splitlines():
         if not line.strip() or line.startswith('#'):continue
         patch=patches/line.strip();frozen[str(patch)]=hashlib.sha256(patch.read_bytes()).hexdigest()
         control.run(['git','-c','core.autocrlf=false','apply','--check',patch],source,output/(patch.name+'.check.log'))
         control.run(['git','-c','core.autocrlf=false','apply',patch],source,output/(patch.name+'.apply.log'))
+    for entry in [patches/'series', patches/'source-headers.json', *source_copies(ROOT).values()]:
+        frozen[str(entry)] = hashlib.sha256(entry.read_bytes()).hexdigest()
+    materialize_headers(ROOT, source)
     cpp=ROOT/'entry/src/main/cpp';owner=output/'owner';shutil.copytree(cpp/'input',owner/'input');shutil.copytree(cpp/'tests/host/stubs',owner/'stubs')
     (owner/'platform').mkdir()
     for name in ['input_source.h','look_delta_math.h','look_delta_math.cpp','look_pipeline_stats.h','look_pipeline_stats.cpp','physical_wheel_quantizer.h','physical_wheel_quantizer.cpp']:
@@ -134,10 +189,7 @@ def build(args):
         if path.is_file():
             relative=path.relative_to(owner);original=cpp/'tests/host'/relative if relative.parts[0]=='stubs' else cpp/relative
             frozen[str(original)]=hashlib.sha256(path.read_bytes()).hexdigest()
-    for name in ['delivery/look_execution.h','delivery/look_execution_client.h','delivery/control_delivery.h','delivery/control_delivery_client.h','amcl_input_event.h','input_latency_observation.h','input_latency_client.h']:
-        actual=(source/'src/video/openharmony/input'/name).read_bytes();expected=(owner/'input'/name).read_bytes()
-        # 现有 Core event 源为 CRLF；git patch 规范为 LF，仅规范行尾，不改变任何声明正文。
-        if actual!=expected.replace(b'\r\n',b'\n'):raise ValueError('SDL mirror mismatch: '+name)
+    check_window_headers(output, source, owner)
     master=source/'src/dynapi/SDL_dynapi.h';raw=master.read_bytes();needle=b'#if defined(SDL_PLATFORM_PRIVATE)'
     if raw.count(needle)!=1:raise ValueError('SDK master switch changed')
     master.write_bytes(raw.replace(needle,'#if 1 /* 宿主验证选择 OHOS 实际使用的 SDL_DYNAMIC_API=0 分支。 */'.encode(),1))
@@ -165,6 +217,9 @@ void SDL_AMCL_ObserveLookPoll(double x,double y){(void)x;(void)y;}
     text='''cmake_minimum_required(VERSION 3.20)
 project(sdl_look_production C CXX)
 set(CMAKE_CXX_STANDARD 17)
+# 两份声明分开编译，不把同名私有类型链接到同一个程序里。
+add_library(window_event_abi OBJECT window_event_abi.cpp)
+add_library(owner_event_abi OBJECT owner_event_abi.cpp)
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
@@ -197,7 +252,9 @@ target_include_directories(sdl_look PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/source/
     # 单一真实collector与Core/look同映像；仅测试构建的getter提供原函数，正式bridge另验。
     text+='target_compile_definitions(sdl_look PRIVATE AMCL_INPUT_TRACE='+('0' if args.latency_mode=='off' else '1')+' AMCL_INPUT_LATENCY_SAMPLE_INTERVAL=1 AMCL_INPUT_HOST_EXPORTS)\n'
     if args.latency_mode=='foreign':text+='target_compile_definitions(sdl_look PRIVATE AMCL_SDL_LATENCY_FOREIGN)\n'
-    if os.name=='nt':text+='target_compile_options(sdl_look PRIVATE /utf-8)\ntarget_compile_options(amcl_look_owner PRIVATE /utf-8)\nset_source_files_properties(consumer.c PROPERTIES COMPILE_OPTIONS "/experimental:c11atomics")\n'
+    if os.name=='nt':
+        text+=control.windows_sdk_includes(output)
+        text+='target_compile_options(sdl_look PRIVATE /utf-8)\ntarget_compile_options(amcl_look_owner PRIVATE /utf-8)\nset_source_files_properties(consumer.c PROPERTIES COMPILE_OPTIONS "/experimental:c11atomics")\n'
     else:text+='target_compile_definitions(sdl_look PRIVATE _GNU_SOURCE)\ntarget_link_libraries(sdl_look PRIVATE ${CMAKE_DL_LIBS} pthread)\ntarget_link_options(sdl_look PRIVATE -rdynamic)\ntarget_link_libraries(amcl_look_owner PRIVATE ${CMAKE_DL_LIBS} pthread)\n'
     (output/'CMakeLists.txt').write_text(text,encoding='utf-8');cmake=find_host_cmake(args.cmake);configure_host_cmake(cmake,output,output/'build')
     control.run([cmake,'--build',output/'build','--config','Release','--parallel','8'],output,output/'compile.log')

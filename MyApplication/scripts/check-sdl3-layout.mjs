@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Authoritative SDL3 ABI layout guard for LWJGL 3.4.2 on OHOS arm64.
+// Authoritative SDL3 ABI layout guard for LWJGL 3.4.3 on OHOS arm64.
 //
 // The text-level check-sdl3-abi.mjs catches source declaration changes. This
 // guard closes the remaining gap: it evaluates LWJGL's generated SIZEOF and
@@ -7,6 +7,7 @@
 // compiles them with the real HarmonyOS aarch64 clang and the pinned SDL headers.
 
 // 临时夹具及其清理边界统一使用外部宿主测试区，不修改系统 TEMP，也不回退到源码目录。
+import { lwjglJdkHome } from './lib/lwjgl-postprocess-jdk.mjs';
 import { sharedWorkspacePath, workspaceTempRoot } from './lib/workspace-paths.mjs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -21,15 +22,15 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDir, '..');
 const coreJar = join(root, 'prebuilt/lwjgl3/jars/lwjgl.jar');
 const sdlJar = join(root, 'prebuilt/lwjgl3/jars/lwjgl-sdl.jar');
-const lwjglVersion = '3.4.2';
+const lwjglVersion = '3.4.3';
 const hostNatives = {
   win32: {
     classifier: 'natives-windows',
-    sha256: '8e48cf335d308a84d7e782f001a5a89fdc9a30766e82a9056f30300bdff70d01',
+    sha256: '19949bca7b780f55e5d2db12ac061a7657a4c1b7c860c30607f5406e7017aa2b',
   },
   linux: {
     classifier: 'natives-linux',
-    sha256: 'eb88f7341461174ec2084c41c0e1bfeeed957158e59ed55d9c34a13efcbe2665',
+    sha256: 'd719e545a6db4ea87eb64d55630ba628755572bb5b56d51a1548347b5354cadb',
   },
 };
 
@@ -142,10 +143,27 @@ public class LwjglSdlLayoutDump {
     return value.replace("_", "").toLowerCase(Locale.ROOT);
   }
 
+  // 旧 set 须覆盖复用内存中的 device_type，Buffer 与结构体必须指向同一项。
+  private static void checkPenFields() {
+    try (var motion = org.lwjgl.sdl.SDL_PenMotionEvent.malloc(2);
+         var axis = org.lwjgl.sdl.SDL_PenAxisEvent.malloc(2)) {
+      motion.position(1).device_type(7);
+      axis.position(1).device_type(9);
+      if (motion.get(1).device_type() != 7 || axis.get(1).device_type() != 9) throw new AssertionError("pen buffer offset");
+      motion.get(1).set(1, 2L, 3, 4, 5, 6f, 7f);
+      axis.get(1).set(1, 2L, 3, 4, 5, 6f, 7f, 8, 9f);
+      if (motion.device_type() != 0 || axis.device_type() != 0) throw new AssertionError("legacy pen setter");
+      motion.get(1).set(1, 2L, 3, 4, 5, 6f, 7f, 2);
+      axis.get(1).set(1, 2L, 3, 4, 5, 6f, 7f, 8, 9f, 3);
+      if (motion.device_type() != 2 || axis.device_type() != 3 ||
+          motion.get(0).device_type() != 0 || axis.get(0).device_type() != 0) throw new AssertionError("pen array stride");
+    }
+  }
   public static void main(String[] args) throws Exception {
     if (!"64".equals(System.getProperty("sun.arch.data.model"))) {
       throw new IllegalStateException("64-bit JVM required");
     }
+    checkPenFields();
     String[] names = {
 ${names}
     };
@@ -187,7 +205,8 @@ try {
   const cp = [coreJar, sdlJar, hostNativeJar].join(sep);
   // LWJGL反射会按JAR提取宿主JNI库；编译源码启动模式也可能创建临时文件。
   // 这些都是本次探针输出，固定到已验证的仓外work，不能回流系统盘TEMP或工程根。
-  const java = spawnSync('java', ['-Djava.io.tmpdir=' + work,
+  const executable = join(lwjglJdkHome(), 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
+  const java = spawnSync(executable, ['-Djava.io.tmpdir=' + work,
     '-Dorg.lwjgl.system.SharedLibraryExtractPath=' + join(work, 'native'),
     '-cp', cp, javaFile], { cwd: root, encoding: 'utf8' });
   if (java.error) fail(`java unavailable: ${java.error.message}`);

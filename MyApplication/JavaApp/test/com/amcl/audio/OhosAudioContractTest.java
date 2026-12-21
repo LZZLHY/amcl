@@ -214,8 +214,37 @@ public final class OhosAudioContractTest {
         clip.start(); waitFor(new Callable<Boolean>() { public Boolean call() { return !clip.isRunning(); } }, "reopened Clip owns its pump lifecycle");
         check(driver.bytes(reopened).length == 160 * 4, "reopened Clip delivers its own PCM exactly once"); clip.close();
     }
+    /** 控制平台已收旧内容、尚未通知 Java 的时刻，重开后的通道数不能改变返回单位。 */
+    private static void testReopenAndIdleFailure() throws Exception {
+        final FakeBackend driver = new FakeBackend();
+        OhosMixer mixer = new OhosMixer(driver);
+        final SourceDataLine line = source(mixer, MONO);
+        line.open(MONO, 32);
+        FakeBackend.FinishGate gate = new FakeBackend.FinishGate(false);
+        driver.writeGate = gate;
+        Future<Integer> pending = TASKS.submit(() -> line.write(new byte[4], 0, 4));
+        try {
+            check(gate.entered.await(3, TimeUnit.SECONDS), "old stream accepted bytes");
+            line.close();
+            line.open(new AudioFormat(16000, 16, 2, true, false), 32);
+            gate.release.countDown();
+            check(pending.get(3, TimeUnit.SECONDS) == 4, "mono input counted with original format");
+        } finally { gate.release.countDown(); line.close(); }
+        final Clip clip = (Clip)mixer.getLine(new DataLine.Info(Clip.class, MONO));
+        Set<Thread> before = Thread.getAllStackTraces().keySet();
+        clip.open(MONO, new byte[65536], 0, 65536);
+        try {
+            Thread pump = Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> !before.contains(t) && t.getName().equals("AMCL clip playback")).findFirst().get();
+            waitFor(() -> pump.getState() == Thread.State.WAITING, "idle clip waiting");
+            driver.fail(driver.last);
+            waitFor(() -> !clip.isOpen() && !pump.isAlive() && clip.getFrameLength() == AudioSystem.NOT_SPECIFIED,
+                "idle stream failure releases both media and pump");
+        } finally { clip.close(); }
+    }
+
     public static void main(String[] args) throws Exception {
-        try { testDiscovery(); testPlayback(); testBlocking(); testCaptureAndFailure(); testClipAndEvents(); testClipFinishCancellation();
+        try { testDiscovery(); testPlayback(); testBlocking(); testCaptureAndFailure(); testClipAndEvents(); testClipFinishCancellation(); testReopenAndIdleFailure();
             System.out.println("PASS Java Sound production semantics checks=" + checks + " runtime=" + System.getProperty("java.version"));
         } finally { TASKS.shutdownNow(); }
     }
@@ -227,7 +256,7 @@ public final class OhosAudioContractTest {
     private static final class FakeBackend implements AudioBackend {
         private final Map<Long, Stream> streams = new ConcurrentHashMap<Long, Stream>();
         private long sequence; volatile long last; volatile boolean permission = true;
-        volatile FinishGate finishGate;
+        volatile FinishGate finishGate, writeGate;
         /** 仅测试使用的入口屏障；模拟调用被调度器挂起后，控制线程仍须能取消或重开流。 */
         private static final class FinishGate {
             final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
@@ -282,7 +311,17 @@ public final class OhosAudioContractTest {
             while (s.open && !s.failed && !s.queue.isEmpty()) waitOn(s);
         } }
         public int read(long id, byte[] bytes, int off, int len) { return transfer(id, bytes, off, len, true); }
-        public int write(long id, byte[] bytes, int off, int len) { return transfer(id, bytes, off, len, false); }
+        public int write(long id, byte[] bytes, int off, int len) {
+            int n = transfer(id, bytes, off, len, false);
+            FinishGate gate = writeGate;
+            if (gate != null) {
+                writeGate = null;
+                gate.entered.countDown();
+                try { if (!gate.release.await(5, TimeUnit.SECONDS)) throw new AssertionError("write timeout"); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new AssertionError(e); }
+            }
+            return n;
+        }
         private int transfer(long id, byte[] bytes, int off, int len, boolean read) {
             Stream s = stream(id); synchronized (s) {
                 long epoch = s.interrupt; int total = 0;

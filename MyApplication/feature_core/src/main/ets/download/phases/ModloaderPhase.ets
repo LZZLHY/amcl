@@ -118,12 +118,11 @@ export class ModloaderPhase implements IDownloadPhase {
       let tempJarPath = this.state_.tempVersionDir + '/' + safeGameVersion + '.jar';
 
       AppLogger.info(TAG, loaderLabel + ' sandbox install: dir=' + installSandboxDir);
-      // 2026-05-23 ArkTS 严格模式：fs.copyFileSync 会报 'Function may throw'。
-      // 包 try-catch + hilog + rethrow 保留原"沙箱准备失败让上层中止"的行为，
-      // 仅多一行可观测性日志。详见 docs/guides/api-migration-2026-05.md。
+      // 外部目录上的大 JAR 复制也必须让出 UI；两个文件都成功后才允许处理器使用沙箱。
       try {
-        fs.copyFileSync(this.state_.tempJsonPath, sandboxJsonPath);
-        fs.copyFileSync(tempJarPath, sandboxJarPath);
+        await fs.copyFile(this.state_.tempJsonPath, sandboxJsonPath);
+        if (this.state_.cancelled) throw new CancelledError();
+        await fs.copyFile(tempJarPath, sandboxJarPath);
       } catch (e) {
         AppLogger.error(TAG, 'Forge sandbox copy failed: ' + (e as Error).message);
         throw e as Error;
@@ -172,6 +171,8 @@ export class ModloaderPhase implements IDownloadPhase {
         });
       },
       this.state_.filesDir,
+      // 加载器仍写本次独占沙箱。真实游戏库目录只用于按配置摘要寻找可复用的文件。
+      this.state_.mcDir + '/libraries',
     );
 
     if (this.state_.cancelled) throw new CancelledError();
@@ -197,6 +198,9 @@ export class ModloaderPhase implements IDownloadPhase {
     });
     AppLogger.info(TAG, 'ModloaderPhase done: versionId=' + safeVersionId + ' json=' + loaderJsonPath);
   }
+
+  /** 并行下载失败时同样要通知安装器停止，原安装 Promise 负责等待文件和处理器归还。 */
+  async cancel(_cleanup: boolean): Promise<void> { this.state_.cancelled = true; }
 
   /** 在 baseMcDir/versions/ 下查找 loader 生成的 version.json */
   private findLoaderJson(versionId: string, baseMcDir: string): string | null {

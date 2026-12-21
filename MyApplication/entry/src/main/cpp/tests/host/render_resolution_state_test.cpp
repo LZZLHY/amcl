@@ -1,6 +1,7 @@
 // 验证生产几何事务的反例：旧请求/旧代次、实际尺寸不匹配、有限恢复、零面积与新资源。
 // 不模拟GPU成功；configured与observe分别调用，保证请求数字不能自行获得图像资格。
 #include "render_resolution_state.h"
+#include <cstring>
 #include <iostream>
 #include <limits>
 
@@ -54,14 +55,33 @@ int main() {
     state.configured(8, state.revision());
     for (uint32_t n = 0; n < ResolutionState::kMaxObservationAttempts; ++n) state.observe(8, 0, 0, 0);
     check(state.phase() == ResolutionPhase::kRestartRequired && state.flags() == 0, "failed restore is terminal and bounded");
+    // 原反例会在新的显示区域直接重新进入 pending，甚至接受新的 configured/observe。
+    const auto failedRevision = state.revision();
+    state.displayChanged(1216, 2688);
+    check(!state.request(1.0, 1216, 2688) && !state.configured(9, failedRevision) &&
+          !state.observe(9, 1216, 2688, 1), "cannot revive a fatal resolution failure within the same launch");
+    state.rejected("late");
+    state.nativeFallback(1216, 2688, "late");
+    state.displayChanged(0, 0);
     state.suspend();
     check(state.hasConfirmedDuringLaunch(), "Home/surface suspension preserves runtime timeout eligibility only");
     check(state.generation() == 0 && state.actualWidth() == 0 && state.flags() == 0, "surface loss retires actual evidence");
     state.displayChanged(1216, 2688);
+    check(state.phase() == ResolutionPhase::kRestartRequired && state.revision() == failedRevision &&
+          !state.hasConfirmedDrawable(), "suspend and resize preserve fatal state");
+    // 同样的旋转和恢复在下一局继续受支持。
+    state.beginLaunch(0.75);
+    state.displayChanged(1216, 2688);
     check(state.target().width == 912 && state.target().height == 2016, "new physical region recalculates the user policy");
     state.configured(9, state.revision());
     for (uint32_t n = 0; n < ResolutionState::kMaxObservationAttempts; ++n) state.observe(9, 1216, 2688, 1);
-    check(state.phase() == ResolutionPhase::kRestartRequired, "old resource cannot be borrowed for new resource rollback");
+    check(!state.restoring() && state.needsEglRebuild() && state.target().width == 912 && state.target().height == 2016,
+          "a new resource cannot borrow the old scale or surface; rebuild only its own current target");
+    check(!state.configured(9, state.revision()) && state.configured(10, state.revision()),
+          "same generation cannot certify a new surface");
+    check(!state.observe(9, 912, 2016, 1), "retired drawable cannot complete the replacement");
+    for (uint32_t n = 0; n < ResolutionState::kMaxObservationAttempts; ++n) state.observe(10, 1216, 2688, 1);
+    check(state.phase() == ResolutionPhase::kRestartRequired && !state.flags(), "one failed rebuild is terminal");
     const auto revision = state.revision();
     check(!state.request(std::numeric_limits<double>::quiet_NaN(), 1216, 2688) && state.revision() == revision, "invalid request cannot change policy identity");
     state.beginLaunch(0.75);
@@ -76,6 +96,50 @@ int main() {
     check(state.virtualWindowManaged(), "100 percent does not reinterpret old saved windowed game dimensions as physical");
     state.beginLaunch(1.0);
     check(!state.virtualWindowManaged(), "fresh native-only session releases the virtual window policy");
+    // 桌面窗口到全屏，保持 100% 和 75% 两种比例。瞬时落后只等待，持续旧尺寸才换面。
+    for (const double scale : {1.0, 0.75}) {
+        state.beginLaunch(scale);
+        state.displayChanged(1600, 900);
+        check(state.configured(1, state.revision()), "windowed publication");
+        const auto old = state.applied();
+        state.observe(1, old.width, old.height, 1);
+        state.displayChanged(2560, 1600);
+        check(state.configured(2, state.revision()), "fullscreen publication");
+        const auto target = state.applied();
+        for (uint32_t n = 1; n < ResolutionState::kMaxObservationAttempts; ++n)
+            state.observe(2, old.width, old.height, 1);
+        check(!state.needsEglRebuild() && state.flags() == 2 && state.attempts() == 29, "resize has a grace period");
+        auto caughtUp = state;
+        caughtUp.observe(2, target.width, target.height, 1);
+        check(caughtUp.phase() == ResolutionPhase::kConfirmed && !caughtUp.flags(), "late resize avoids surgery");
+        state.observe(2, old.width, old.height, 1);
+        check(state.needsEglRebuild() && !state.restoring() && state.target().scale == scale &&
+              state.target().width == target.width && state.target().height == target.height, "retry the actual new area");
+        const auto pendingRevision = state.revision();
+        state.displayChanged(2560, 1600);
+        check(state.revision() == pendingRevision && state.needsEglRebuild(), "duplicate rect keeps one recovery");
+        auto superseded = state;
+        superseded.displayChanged(1920, 1080);
+        check(!superseded.needsEglRebuild() && !superseded.configured(3, pendingRevision),
+              "new geometry supersedes a pending rebuild");
+        check(state.configured(3, pendingRevision) && !state.hasConfirmedDrawable(), "rebind alone is not success");
+        check(!state.observe(2, target.width, target.height, 1), "old generation cannot unlock input");
+        check(state.observe(3, target.width, target.height, 1) && state.phase() == ResolutionPhase::kConfirmed &&
+              state.hasConfirmedDrawable() && !std::strlen(state.reason()), "new surface confirms the requested scale");
+    }
+    // 首次窗口直达全屏也可能遇到旧尺寸。查询失败和 Vulkan 创建事件分别处理。
+    state.beginLaunch(1.0);
+    state.displayChanged(2688, 1216);
+    state.configured(1, state.revision());
+    auto vk = state;
+    for (uint32_t i = 0; i < ResolutionState::kMaxObservationAttempts; ++i) {
+        state.observe(1, 0, 0, 0);
+        vk.observe(1, 1216, 2688, 2);
+    }
+    check(state.needsEglRebuild() && !state.hasConfirmedDuringLaunch(), "cold EGL failure requests one new surface");
+    check(!vk.needsEglRebuild() && vk.phase() == ResolutionPhase::kRestartRequired, "never replace a game Vulkan surface");
+    state.rejected("renewal-denied");
+    check(!state.flags() && state.phase() == ResolutionPhase::kRestartRequired, "rejected renewal cannot loop");
     if (!failures) std::cout << "render_resolution_state_test: OK\n";
     return failures ? 1 : 0;
 }

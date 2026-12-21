@@ -117,14 +117,15 @@ expectKinds('retired name cannot be allowlisted in first-party code', [site({ na
   [entry({ name: '"AMCL_CURSOR_MODE"' })], ['retired-name']);
 expectKinds('retired placeholder constant cannot be written raw', [site({ name: 'amcl::envslot::kCursorModePlaceholderEnv' })],
   [entry({ name: 'amcl::envslot::kCursorModePlaceholderEnv' })], ['retired-name']);
-expectKinds('prebuilt pending slot writer is allowed', [site({ file: 'prebuilt/sdl3/patches/p.patch', target: 's.c', name: '"AMCL_RENDERER_REQUIRES_PROCESS_RESTART"' })],
-  [entry({ file: 'prebuilt/sdl3/patches/p.patch', target: 's.c', name: '"AMCL_RENDERER_REQUIRES_PROCESS_RESTART"', phase: 'pending-prebuilt-rebuild' })], []);
+expectKinds('prebuilt pending slot writer is allowed', [site({ file: 'prebuilt/sdl3/upstream/p.patch', target: 's.c', name: '"AMCL_RENDERER_REQUIRES_PROCESS_RESTART"' })],
+  [entry({ file: 'prebuilt/sdl3/upstream/p.patch', target: 's.c', name: '"AMCL_RENDERER_REQUIRES_PROCESS_RESTART"', phase: 'pending-prebuilt-rebuild' })], []);
 
 // ---------------- 3. 真实树与生产变异 ----------------
 const baseline = runGate({ read: readReal });
 assert.equal(baseline.ok, true, baseline.problems.map((p) => `[${p.kind}] ${p.detail}`).join('\n'));
 const phases = new Set(ALLOWLIST.map((e) => e.phase));
-assert.deepEqual([...phases].sort(), ['pending-prebuilt-rebuild', 'pre-thread', 'slot-registry']);
+// 现役 SDL 已通过宿主槽记录重启，不再有运行期环境变量写入豁免。
+assert.deepEqual([...phases].sort(), ['pre-thread', 'slot-registry']);
 assert.ok(baseline.sites.length > 50, 'real tree positive control: the scanner must see the known call sites');
 checks++;
 // 负对照：空清单下真实树必须大面积失败——证明“通过”来自清单核对，而不是什么都没扫到。
@@ -244,9 +245,14 @@ mutate('graphics plan grows an unreviewed wrapper write', 'entry/src/main/cpp/pl
   ['count-mismatch']);
 mutate('allowlisted launch write deleted', 'entry/src/main/cpp/jvm/mc_launcher.cpp',
   '        setenv("LIBGL_NOBANNER", "0", 1);', '', ['stale']);
-mutate('SDL patch adds a new env writer', 'prebuilt/sdl3/patches/0012-openharmony-presentation-session.patch',
-  '+    SDL_setenv_unsafe("AMCL_RENDERER_REQUIRES_PROCESS_RESTART", "1", 1);',
-  '+    SDL_setenv_unsafe("AMCL_WINDOW_FOREGROUND", "0", 1);', ['unlisted', 'stale']);
+const failureFunction = 'static bool OPENHARMONY_AMCL_PresentationFailure(SDL_WindowData *data, const char *operation)\n{';
+mutate('SDL patch adds a new env writer', 'prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c',
+  failureFunction, failureFunction + '\n    SDL_setenv_unsafe("AMCL_WINDOW_FOREGROUND", "0", 1);', ['unlisted']);
+mutate('SDL renderer failure no longer signals the owning process slot', 'prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c',
+  'wire->store(AMCL_RENDERER_RESTART_NAME, "1")', 'wire->store(AMCL_RENDERER_RESTART_NAME, "0")', ['order-pin']);
+mutate('SDL presentation failure stops notifying the owner', 'prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c',
+  failureFunction + '\n    OPENHARMONY_AMCL_RequestRendererRestart();',
+  failureFunction + '\n    /* notification removed */', ['order-pin']);
 mutate('callback bridge revoke unsets its slot again', 'entry/src/main/cpp/jvm/jni_registry.cpp',
   'void revokeCallbackBridgeHostV1(void) {',
   'void revokeCallbackBridgeHostV1(void) {\n    unsetenv(AMCL_CALLBACK_BRIDGE_HOST_ENV);', ['slot-name', 'unlisted']);

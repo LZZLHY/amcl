@@ -102,8 +102,10 @@ const cryptoFramework = {
 /** 固定Git旧源码只用于行为负控；生产类的所有方法都原样装载，平台边缘保持完全相同。 */
 function loadVerifier(source) {
   return environment({
-    imports: { '@kit.CoreFileKit': { fileIo }, '@kit.CryptoArchitectureKit': { cryptoFramework } },
-    commons: { formatError: error => error?.message ?? String(error) },
+    // 新的下载/预检共用路径和容器校验。平台网络与调度不参与离线完整性检查。
+    imports: { '@kit.CoreFileKit': { fileIo }, '@kit.CryptoArchitectureKit': { cryptoFramework },
+      '@kit.NetworkKit':{}, '../download/DownloadManager':{}, '../download/SourceProber':{}, './MavenSpecBuilder':{} },
+    commons: { LogTags: { MOD_MAVEN: "MavenUtils" }, formatError: error => error?.message ?? String(error) },
     sourceOverrides: source === undefined ? {} : { [verifierPath]: () => source },
   }).load(verifierPath).VersionFileVerifier;
 }

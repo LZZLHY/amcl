@@ -1,3 +1,14 @@
+/** 首页场景为独立 Texture 创建有界的后台渲染通道。标识只在所属 NAPI 环境有效。 */
+export const shoreOpen: (surface: string, data: Uint8Array, width: number, height: number, compact: number,
+  lake: Uint8Array) => number;
+export const shoreUpdate: (id: number, width: number, height: number, flags: number, light: number,
+  yaw: number, pitch: number, zoom: number, gesture: number, x: number, y: number) => number;
+/** 预乘状态按本次 PixelMap 传入，未提供时按独立 RGBA 处理。 */
+export const shoreSkin: (id: number, data: Uint8Array, size: number, slim: number, premultiplied?: number) => number;
+/** 仅反映当前输入及尺寸已提交的帧。0 准备中，1 含人物，2 仅景物，负数为通道失效。 */
+export const shoreStatus: (id: number) => number;
+export const shoreClose: (id: number) => number;
+
 // JVM 模块
 /** 原生游戏对话框快照；身份使用字符串，正文只作为普通文本显示。 */
 export interface GameDialogRequest {
@@ -168,7 +179,7 @@ export const isCursorLockSupported: () => boolean;
  *
  * 钉住是"鼠标飘出窗口 / 视角到屏幕边缘就停"的正确修复：指针不动就永远碰不到边缘，
  * `rawDelta` 可以无限持续。但若某台设备钉住后连相对量也停了，视角会完全消失。
- * 本函数在"钉住后 2s 内一个相对样本都没来"时一次性降级回跟随模式。
+ * 窗口有足够 MOVE 且连续 2s 没有接收非零位移时才切到跟随模式。点击和滚轮不计入。
  *
  * 返回 true 表示**刚刚降级**，调用方必须重新调用 `setCursorLocked` 加锁一次，
  * 新模式才会生效（窗口管理器只在 lock 时读该参数）。
@@ -757,6 +768,8 @@ export interface DownloadFileSpec {
     check?: {
         /** 预期 SHA-1，40 字符 hex；空 = 不校验 */
         sha1?: string;
+        /** 无摘要旧 Java 库在复用和发布前验证 ZIP 结构。 */
+        requireJar?: boolean;
         /** 预期文件大小（字节）；-1 = 不校验 */
         size?: number;
     };
@@ -777,8 +790,9 @@ export interface DownloadFileSpec {
 export interface DownloadTaskSpec {
     /** UI 显示名（任务卡片标题），例如 "1.20.4 Vanilla" */
     name: string;
-    /** 任务包含的文件列表 */
+    /** 两种批次互斥；对象资源由启动线程展开，普通文件沿用原参数约束。 */
     files: DownloadFileSpec[];
+    objectBatch?: { root: string; rows: string; count: number; bases: string[]; ordered: boolean };
 }
 
 /** onProgress 回调参数 */
@@ -794,6 +808,11 @@ export interface DownloadProgressEvent {
     currentFile: string;       // 当前正在下载的文件 localPath
     filesDone: number;
     filesTotal: number;
+    verifiedBytes?: number;
+    verifiedFiles?: number;
+    receivedBytes?: number;
+    cachedBytes?: number;
+    executionSettled?: boolean;
     bytesDone: number;
     bytesTotal: number;        // -1 表示部分文件 size 未知
     // v5: 剩余秒数，-1 = 未知（速度为 0 或 bytesTotal=-1）
@@ -859,6 +878,8 @@ export interface DownloadCompleteEvent {
     /** 失败时提供详细错误信息（aborted=true 且无底层错误时可能缺省） */
     error?: DownloadError;
     // v5: 失败文件列表（每个 Failed 文件的 basename + 错误 + 试过的源）
+    /** 首屏与总数分开，后续页绑定同一物理任务和执行代次。 */
+    failedCount?: number;
     failedFiles: DownloadFailedFile[];
     /**
      * 最终进度快照。Engine 在转终态前 computeProgress 一次填好。
@@ -871,6 +892,10 @@ export interface DownloadCompleteEvent {
         currentFile: string;
         filesDone: number;
         filesTotal: number;
+        verifiedBytes?: number;
+        verifiedFiles?: number;
+        receivedBytes?: number;
+        cachedBytes?: number;
         bytesDone: number;
         bytesTotal: number;
         // v5: 剩余秒数（-1 = 未知）
@@ -894,6 +919,10 @@ export interface DownloadTaskInfo {
     activeThreads: number;
     currentFile: string;
     currentFiles: string[];
+    verifiedBytes?: number;
+    verifiedFiles?: number;
+    receivedBytes?: number;
+    cachedBytes?: number;
     bytesDone: number;
     bytesTotal: number;
     etaSeconds: number;
@@ -902,6 +931,8 @@ export interface DownloadTaskInfo {
     /** Engine startup/callback/file/transport 均已收敛；不等价于成功，也不代替 purge。 */
     executionSettled?: boolean;
     error?: DownloadError;
+    /** 首屏与总数分开，后续页绑定同一物理任务和执行代次。 */
+    failedCount?: number;
     failedFiles: DownloadFailedFile[];
 }
 
@@ -933,6 +964,14 @@ export const downloadListActive: () => DownloadTaskInfo[];
 
 /** 查询单个任务终态/进度快照；任务不存在时返回 null */
 export const downloadQueryTask: (taskId: number) => DownloadTaskInfo | null;
+/** 观察身份、终态与执行释放，不封装失败文件详情。 */
+export interface DownloadExecutionStatus {
+    executionEpoch: number;
+    terminal: boolean;
+    executionSettled: boolean;
+}
+export const downloadQueryStatus: (taskId: number) => DownloadExecutionStatus | null;
+export const downloadFailurePage: (taskId: number, executionEpoch: number, offset: number) => DownloadFailedFile[];
 
 /** 撤销当前 napi_env 的本轮观察者；同 env 可重绑，不停止进程级任务。真正 env cleanup 永久关闭。 */
 export const downloadDetachCallbacks: () => void;
@@ -949,6 +988,9 @@ export const downloadShutdown: () => void;
 export const downloadSetCaBundle: (path: string) => void;
 /** 对普通文件做 no-follow SHA-1；失败抛异常。 */
 export const downloadComputeFileSha1: (path: string) => string;
+/** 版本安装专用。工作线程复用原来的安全摘要与同目录不覆盖发布。 */
+export const downloadHashLibrary: (path: string) => Promise<string>;
+export const downloadPublishLibrary: (source: string, target: string) => Promise<boolean>;
 
 /**
  * 注入加速网关配置（由 RelayClient 握手成功后调用）。
@@ -1095,7 +1137,7 @@ export const runLwjglTest: (filesDir?: string) => string;
  */
 export const runSdl3C2Test: (sdl3Path?: string) => string;
 /**
- * SDL3 窗口创建探针：验证 prebuilt/sdl3/patches/0001（宿主注入 native window）。
+ * SDL3 窗口创建探针：验证 prebuilt/sdl3/upstream/series（宿主注入 native window）。
  * 走通 SDL_CreateWindow → SDL_GL_CreateContext → SDL_GL_MakeCurrent → glGetString。
  *
  * ⚠️ 必须从**带 XComponent 的页面**调用（RenderPage / VulkanPage）：它经窗口宿主快照取
@@ -1183,6 +1225,13 @@ declare const testNapi: {
   audioSetPolicy: typeof audioSetPolicy;
   audioConfigurePolicyRoot: typeof audioConfigurePolicyRoot;
   getDiagnosticCapabilities: typeof getDiagnosticCapabilities;
+  // 场景绑定沿用上方唯一签名，默认导入与具名导入共享接口。
+  shoreOpen: typeof shoreOpen;
+  shoreUpdate: typeof shoreUpdate;
+  shoreSkin: typeof shoreSkin;
+  shoreStatus: typeof shoreStatus;
+  shoreClose: typeof shoreClose;
+
   // JVM 模块
   jvmInit: typeof jvmInit;
   runJvmEmbedTest: typeof runJvmEmbedTest;
@@ -1407,10 +1456,14 @@ declare const testNapi: {
   downloadOnComplete: typeof downloadOnComplete;
   downloadListActive: typeof downloadListActive;
   downloadQueryTask: typeof downloadQueryTask;
+  downloadQueryStatus: typeof downloadQueryStatus;
+  downloadFailurePage: typeof downloadFailurePage;
   downloadDetachCallbacks: typeof downloadDetachCallbacks;
   downloadShutdown: typeof downloadShutdown;
   downloadSetCaBundle: typeof downloadSetCaBundle;
   downloadComputeFileSha1: typeof downloadComputeFileSha1;
+  downloadHashLibrary: typeof downloadHashLibrary;
+  downloadPublishLibrary: typeof downloadPublishLibrary;
   archiveMutateConfirmedEntry: typeof archiveMutateConfirmedEntry;
   downloadPublishNoReplace: typeof downloadPublishNoReplace;
   downloadSetRelay: typeof downloadSetRelay;

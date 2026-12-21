@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { readWindowImplementation } from './sdl3-patchset-digest.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extractPresentationHeader } from './extract-sdl3-presentation-header.mjs';
@@ -81,7 +82,7 @@ export function analyzePresentationSources(files) {
     return { ok: failures.length === 0, passed, failures };
   } catch (error) { return { ok: false, passed, failures: [...failures, error.message] }; }
 }
-export function analyzePresentationPatch(patch) {
+export function analyzePresentationPatch(patch, implementation = readWindowImplementation(repoRoot)) {
   const passed = [], failures = [];
   const check = (name, condition) => (condition ? passed : failures).push(name);
   try {
@@ -92,7 +93,7 @@ export function analyzePresentationPatch(patch) {
     const release = functionBody(files, 'AMCL_PresentationRelease');
     const valid = functionBody(files, 'AMCL_PresentationBrokerValid');
     const added = stripComments(patch.split(/\r?\n/).filter((line) => line.startsWith('+') && !line.startsWith('+++'))
-      .map((line) => line.slice(1)).join('\n'), { lang: 'c' });
+      .map((line) => line.slice(1)).join('\n') + '\n' + implementation, { lang: 'c' });
     check('tail-size-check', valid.includes('structSize >= AMCL_PRESENTATION_BROKER_SIZE'));
     check('claim-before-create', create.indexOf('claimPresentation(') >= 0
       && create.indexOf('claimPresentation(') < create.indexOf('create(context, native_window)'));
@@ -113,7 +114,7 @@ export function analyzePresentationPatch(patch) {
     return { ok: failures.length === 0, passed, failures };
   } catch (error) { return { ok: false, passed, failures: [...failures, error.message] }; }
 }
-export function loadPresentationPatch(seriesPath = path.join(repoRoot, 'prebuilt/sdl3/patches/series')) {
+export function loadPresentationPatch(seriesPath = path.join(repoRoot, 'prebuilt/sdl3/upstream/series')) {
   const names = fs.readFileSync(seriesPath, 'utf8').split(/\r?\n/).map((name) => name.trim())
     .filter((name) => name && !name.startsWith('#'));
   const selected = [];

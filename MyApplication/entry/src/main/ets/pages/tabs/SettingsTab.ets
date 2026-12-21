@@ -3,11 +3,15 @@
  *
  * 本组件只消费 Index 发布的确认态并发送业务请求；偏好事务、存储迁移、JDK 更新、
  * 运行准入和设备能力继续归原服务所有。V1 状态范式与共同 HDS 标题宿主保持一致。
- * 手机使用单列，840 vp 起展示分类侧栏；1120 vp 起性能正文按可用宽度分成两列。
+ * 手机横屏按安全宽度展示紧凑分栏；平板和电脑延续原有侧栏与宽屏双列。
  */
+import { fitPhoneSheet, phoneSheetCard } from 'commons';
+import { LauncherSheetLink, trackLauncherSheet } from '../../components/LauncherSheetMotion';
+import { launcherSheetBody } from '../../components/LauncherSheetSurface';
 import { LauncherSkillBus } from '../../launcherskill/LauncherSkillBus';
 import { SettingsSkillData, settingFailure, settingKeys, settingText, nextSettingsReceipt } from '../../launcherskill/SettingsSkillValues';
-import { themeAccentOptions, normalizePhoneSheetHeightPercent, DockLightMode, normalizeDockLightMode, copyImmersiveLightPreferences } from 'commons';
+import { themeAccentOptions, normalizePhoneSheetHeightPercent, DockLightMode, normalizeDockLightMode,
+  copyImmersiveLightPreferences, changeDockBehavior } from 'commons';
 import { promptAction } from '@kit.ArkUI';
 import { ThemeColors, ThemeMode, ThemeSelection, themeAccentLabel, ImmersiveLightPreferences, dockLightModeLabel,
   APP_VERSION, DOCS_INSTALL_URL, DOCS_INSTALL_FALLBACK_URL, DOCS_NO_JIT_URL,
@@ -26,18 +30,22 @@ import { AppIcon } from '../../components/AppIcon';
 import { LogRetentionSettings } from '../../components/LogRetentionSettings';
 import { AnimatedPillBar } from '../../components/AnimatedPillBar';
 import { ThemeSettings } from '../../components/ThemeSettings';
+import { ShoreGallery } from '../../components/shore/ShoreGallery';
 import { PhoneSheetHeightSettings } from '../../components/PhoneSheetHeightSettings';
 import { ImmersiveLightSettings } from '../../components/ImmersiveLightSettings';
+import { LayerRetreatPolicy } from '../../components/LayerRetreatPolicy';
 import { ModAudioSettings } from '../../components/ModAudioSettings';
 import { BluetoothMidiPermissionSettings } from '../../components/BluetoothMidiPermissionSettings';
 import { ImmersiveTitleScaffold } from '../../components/ImmersiveTitleScaffold';
 import { SettingsGroup, SettingsDivider, SettingsValueRow, SettingsToggleRow, SettingsHint } from '../../components/SettingsPrimitives';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { SettingsCapabilities, SettingsSection, SettingsItem, SettingsChoice,
-  SETTINGS_WIDE_WIDTH, settingsSections, settingsItems, searchSettings } from './SettingsCatalog';
+  SETTINGS_WIDE_WIDTH, SettingsPanes, settingsPanes, settingsSections, settingsItems, searchSettings } from './SettingsCatalog';
 
 @Component
 export struct SettingsTab {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private settingsSheetMotion_: LauncherSheetLink = {};
   /** 父页面统一发布有效运行能力；商店管理态保留主题、文件归属和下载配置。 */
   @Prop @Watch('onRunCapabilityChanged_') canRunGame: boolean = true
   @Prop mcDir: string = ''
@@ -54,8 +62,18 @@ export struct SettingsTab {
   @Prop themeMode: ThemeMode = ThemeMode.SYSTEM
   @Prop themeSelection: ThemeSelection = new ThemeSelection()
   @Prop themeSaving: boolean = false
-  /** 设备形态与已确认高度由父层发布；窗口变宽不会把手机误判为居中面板。 */
+  // 背景只展示父层已确认的快照，不自行加载首页或访问偏好。
+  @Prop scenePlain: boolean = false
+  @Prop sceneBoat: boolean = false
+  @Prop sceneLight: number = 0
+  @Prop sceneAutomatic: boolean = true
+  @Prop sceneSaving: boolean = false
+  onSceneChoice: (choice: string) => Promise<SettingsSkillData> =
+    async (): Promise<SettingsSkillData> => settingFailure('sceneUnavailable')
+  /** 设备形态与已确认高度由父层发布。窗口实际宽高独立于当前分栏或输入法占用的视口。 */
   @Prop deviceForm: DeviceForm = DeviceForm.PHONE
+  @StorageProp('screenWidthVp') private sheetWindowWidth_: number = 0;
+  @StorageProp('screenHeightVp') private sheetWindowHeight_: number = 0;
   @Prop phoneSheetHeightPercent: number = DEFAULT_PHONE_SHEET_HEIGHT_PERCENT
   /** 光感详情只消费父层的完整确认态；保存、回退和设备查询均留在父层。 */
   @Prop immersiveLight: ImmersiveLightPreferences = new ImmersiveLightPreferences()
@@ -171,11 +189,47 @@ export struct SettingsTab {
   /** 当前分区、搜索和编辑草稿只属于本次挂载；确认值始终来自父层 Prop。 */
   @State @Watch('syncSectionBack_') private activeSection: string = 'overview';
   @State private viewportWidth: number = 0;
+  @StorageProp('leftRectWidth') private safeLeft_: number = 0;
+  @StorageProp('rightRectWidth') private safeRight_: number = 0;
   @State private settingsQuery: string = '';
   @State private xmxDraft: string = '';
   @State private memoryError: string = '';
   @State private highlightedItem: string = '';
-  @State private showSettingsSheet: boolean = false;
+  @State @Watch('notifyDockCover_') private showSettingsSheet: boolean = false;
+  @Prop @Watch('stopDockBrowse_') isLandscape: boolean = false;
+  onBrowse?: () => void;
+  // 正文与分类栏各自拥有一次手势，不能拼接两段不足阈值的位移。
+  private readonly contentBrowse_: LayerRetreatPolicy = new LayerRetreatPolicy();
+  private readonly sidebarBrowse_: LayerRetreatPolicy = new LayerRetreatPolicy();
+  onDockCovered?: (covered: boolean) => void;
+  onDockDialog?: (open: boolean) => void;
+  private dockEditing_: boolean = false;
+
+  /** 设置搜索、数字输入和设置面板都独占交互，退场才恢复无操作计时。 */
+  private notifyDockCover_(): void {
+    if (!this.visible || this.dockEditing_ || this.showSettingsSheet) this.stopDockBrowse_();
+    this.onDockCovered?.(this.visible && (this.dockEditing_ || this.showSettingsSheet));
+  }
+
+  /** 切页、转屏和输入接管时丢弃旧手势，避免展开后被惯性收回。 */
+  private stopDockBrowse_(): void {
+    this.contentBrowse_.endBrowse();
+    this.sidebarBrowse_.endBrowse();
+  }
+
+  /** 只接受直接操作。搜索定位、惯性和边缘回弹均会触发 Scroll 回调，不能视为上滑。 */
+  private willBrowse_(policy: LayerRetreatPolicy, source: ScrollSource): void {
+    if (source !== ScrollSource.DRAG && source !== ScrollSource.OTHER_USER_INPUT &&
+      source !== ScrollSource.SCROLL_BAR) policy.endBrowse();
+    else policy.beginBrowse();
+  }
+
+  /** 只累计实际滚动的纵向位移，沿用下载页同一阈值，不改变列表收到的滚动量。 */
+  private didBrowse_(policy: LayerRetreatPolicy, offset: number, state: ScrollState): void {
+    if (policy.didBrowse(offset, state === ScrollState.Scroll && this.mounted_ && this.visible &&
+      this.isLandscape && this.immersiveLight.collapseOnScroll && !this.showSettingsSheet &&
+      !this.sheetClosing_ && !this.dockEditing_)) this.onBrowse?.();
+  }
   @State private sheetKind: string = '';
   @State private choiceDraft: string = '';
   @State private jvmArgsDraft: string = '';
@@ -188,6 +242,14 @@ export struct SettingsTab {
   private mounted_: boolean = false;
   private sheetClosing_: boolean = false;
   private sheetGeneration_: number = 0;
+  /** 待定位请求只消费一次。高亮可继续显示，但不能再取得滚动控制权。 */
+  private pendingLocation_: string = '';
+  private locateTimer_: number = -1;
+  private highlightTimer_: number = -1;
+  /** 搜索直达后的布局可能经历一次旧矩形回读，保留有限确认轮次再结束定位。 */
+  private locationConfirmAttempts_: number = 0;
+  private locationNeedsLayoutConfirm_: boolean = false;
+  private locationRetryId_: string = '';
   private focusGeneration_: number = 0;
   private pendingStorage_: string = '';
   private pendingMigration_: boolean = false;
@@ -203,7 +265,7 @@ export struct SettingsTab {
     if (this.showSettingsSheet) { this.cancelSheet_(); return true; }
     if (this.settingsQuery.trim().length > 0) { this.changeSearch_(''); return true; }
     if (this.activeSection === 'graphics' || this.activeSection === 'resolution') {
-      this.selectSection_('controls'); return true;
+      this.selectSection_('display'); return true;
     }
     if (this.activeSection !== 'overview') { this.selectSection_('overview'); return true; }
     return false;
@@ -228,11 +290,13 @@ export struct SettingsTab {
 
   /** 退出仅撤销显示权；已经交给父层的耐久保存继续由原 owner 完成。 */
   aboutToDisappear(): void {
+    this.stopDockBrowse_();
+    this.onDockCovered?.(false);
     this.skillChildTargets_.forEach((_item: string,domain: string): void => { LauncherSkillBus.unbindOpener(domain,this); });
     LauncherSkillBus.unbind('settings', this);
     this.mounted_ = false;
     this.sheetGeneration_++;
-    this.focusGeneration_++;
+    this.cancelLocation_();
     this.withdrawStorageIntent_();
     this.onSectionBackReady(undefined);
   }
@@ -245,7 +309,8 @@ export struct SettingsTab {
       chooseInteraction: ProductInputProfile.canChooseInteraction(),
       mobileInput: ProductInputProfile.canChooseMobileInput(),
       tabletProcess: ProductInputProfile.canChooseTabletProcess(),
-      developer: DiagnosticPolicy.hasTestHooks(), fixedRefreshRate: deviceInfo.sdkApiVersion >= 20 };
+      developer: DiagnosticPolicy.hasTestHooks(), fixedRefreshRate: deviceInfo.sdkApiVersion >= 20,
+      dockDelays: this.immersiveLightHasPresets };
   }
 
   private availableSections_(): SettingsSection[] { return settingsSections(this.capabilities_()); }
@@ -269,30 +334,32 @@ export struct SettingsTab {
     }
     if (!this.visible) {
       this.sheetGeneration_++;
-      this.focusGeneration_++;
+      this.cancelLocation_();
       this.withdrawStorageIntent_();
       if (this.showSettingsSheet) this.sheetClosing_ = true;
       this.showSettingsSheet = false;
       this.jvmSaving = false;
     }
     const ready: boolean = this.visible && (this.showSettingsSheet || this.settingsQuery.trim().length > 0 || this.activeSection !== 'overview');
+    if (!this.visible) this.dockEditing_ = false;
+    this.notifyDockCover_();
     this.onSectionBackReady(ready ? this.sectionBackHandler_ : undefined);
   }
 
   /** 准入被撤回后重建目录并退出失效分区；不提交被关闭的 Java/JVM 等运行草稿。 */
   private onRunCapabilityChanged_(): void {
+    this.cancelLocation_();
     this.cancelSheet_();
     this.settingsQuery = '';
     if (!this.availableSections_().some((section: SettingsSection): boolean => section.id === this.activeSection)) {
       this.activeSection = 'overview';
     }
-    this.highlightedItem = '';
-    this.focusGeneration_++;
     this.syncSectionBack_();
   }
 
   /** 分区切换永远不保存编辑草稿，并显式停止上一分区的惯性滚动。 */
   private selectSection_(section: string): void {
+    this.cancelLocation_();
     if (section === 'immersive') section = 'appearance';
     if (section !== 'overview' && !((section === 'graphics' || section === 'resolution') && this.canRunGame)
       && !this.availableSections_().some((item: SettingsSection): boolean => item.id === section)) section = 'overview';
@@ -303,8 +370,6 @@ export struct SettingsTab {
     this.settingsQuery = '';
     this.xmxDraft = String(this.mcXmx);
     this.memoryError = '';
-    this.highlightedItem = '';
-    this.focusGeneration_++;
     this.contentScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
     this.syncSectionBack_();
   }
@@ -313,24 +378,30 @@ export struct SettingsTab {
   private changeSearch_(value: string): void {
     // TextInput可能回送父层已发布的清空值；同值通知不能撤销刚建立的目标高亮和定位。
     if (value === this.settingsQuery) return;
+    this.cancelLocation_();
     this.settingsQuery = value;
-    this.highlightedItem = '';
-    this.focusGeneration_++;
     this.contentScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
     this.syncSectionBack_();
   }
 
   private sectionTitle_(): string {
+    if (this.phoneLandscape_() && this.settingsQuery.trim().length > 0) return '搜索结果';
+    if (this.activeSection === 'overview' && this.phoneLandscape_() && this.panes_().sidebar > 0) return '常用设置';
     if (this.activeSection === 'graphics' && this.canRunGame) return '图形后端';
     if (this.activeSection === 'resolution' && this.canRunGame) return '游戏分辨率';
     return this.availableSections_().find((section: SettingsSection): boolean => section.id === this.activeSection)?.title ?? '设置';
   }
   private sectionIcon_(id: string): AppIconName {
     if (id === 'performance') return AppIconName.Memory;
+    if (id === 'display') return AppIconName.Layers;
     if (id === 'controls') return AppIconName.GameController;
     if (id === 'appearance') return AppIconName.Appearance;
     if (id === 'download') return AppIconName.Download;
     if (id === 'files') return AppIconName.Folder;
+    if (id === 'overview') return AppIconName.Notification;
+    if (id === 'ledger') return AppIconName.History;
+    if (id === 'about') return AppIconName.Info;
+    if (id === 'software-update') return AppIconName.Refresh;
     return AppIconName.Help;
   }
 
@@ -346,8 +417,55 @@ export struct SettingsTab {
     // 首次布局/键盘收起时对尚未稳定的长卡片坐标重复补偿而滚过目标。
     if (id === 'resolution') { this.selectSection_('resolution'); return true; }
     this.selectSection_(item.section);
+    this.pendingLocation_ = item.id;
+    this.locationNeedsLayoutConfirm_ = true;
     this.highlightedItem = item.id;
+    // 同一分区的目标可能已完成布局，不一定会再触发 onAreaChange。旧请求不能推动新页面。
+    const generation: number = this.focusGeneration_;
+    this.locateTimer_ = setTimeout((): void => {
+      if (generation !== this.focusGeneration_) return;
+      this.locateTimer_ = -1;
+      this.locatePending_();
+    }, 0);
+    this.expireHighlight_();
     return true;
+  }
+
+  /** 离页、切换目标或用户接管后，撤销尚未执行的布局补偿和高亮。析构期不写显示状态。 */
+  private cancelLocation_(): void {
+    this.focusGeneration_++;
+    if (this.locateTimer_ >= 0) clearTimeout(this.locateTimer_);
+    if (this.highlightTimer_ >= 0) clearTimeout(this.highlightTimer_);
+    this.locateTimer_ = -1;
+    this.highlightTimer_ = -1;
+    this.locationConfirmAttempts_ = 0;
+    this.locationNeedsLayoutConfirm_ = false;
+    this.locationRetryId_ = '';
+    this.pendingLocation_ = '';
+    if (this.mounted_ && this.highlightedItem.length > 0) this.highlightedItem = '';
+  }
+
+  /** 限制未布局请求的生存时间；成功定位后重新计时，提示淡出不触发第二次滚动。 */
+  private expireHighlight_(): void {
+    if (this.highlightTimer_ >= 0) clearTimeout(this.highlightTimer_);
+    const generation: number = this.focusGeneration_;
+    this.highlightTimer_ = setTimeout((): void => {
+      if (!this.mounted_ || generation !== this.focusGeneration_) return;
+      this.highlightTimer_ = -1;
+      this.pendingLocation_ = '';
+      try {
+        this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, (): void => {
+          if (this.mounted_ && generation === this.focusGeneration_) this.highlightedItem = '';
+        });
+      } catch (_) { this.highlightedItem = ''; }
+    }, 1200);
+  }
+
+  /** 仅接管真实拖动、滚轮、按键和滚动条输入。初始 scrollTo 和边缘回弹不应误清提示。 */
+  private userScroll_(source: ScrollSource): void {
+    if (!this.pendingLocation_ && !this.highlightedItem) return;
+    if (source === ScrollSource.DRAG || source === ScrollSource.FLING || source === ScrollSource.OTHER_USER_INPUT ||
+      source === ScrollSource.SCROLL_BAR || source === ScrollSource.SCROLL_BAR_FLING) this.cancelLocation_();
   }
 
   /**
@@ -355,20 +473,71 @@ export struct SettingsTab {
    * 由布局回调触发，不猜测父子 onAreaChange 顺序，也不把局部 Area.position 当整页偏移。
    */
   private locateItem_(id: string): void {
-    if (!this.mounted_ || !this.visible || this.highlightedItem !== id) return;
+    if (!this.mounted_ || !this.visible ||
+      (this.pendingLocation_ !== id && this.locationRetryId_ !== id)) return;
+    const generation: number = this.focusGeneration_;
     try {
       const context = this.getUIContext();
       const target = context.getComponentUtils().getRectangleById('settings-item-' + id);
       const viewport = context.getComponentUtils().getRectangleById('settings-content-scroll');
-      if (target.size.width <= 0 || target.size.height <= 0 || viewport.size.height <= 0) return;
+      if (!(target.size.width > 0 && target.size.height > 0 && viewport.size.width > 0 && viewport.size.height > 0)) {
+        if (this.locationNeedsLayoutConfirm_ && this.locationRetryId_ === id && this.locationConfirmAttempts_ < 4) {
+          const retryGeneration: number = generation;
+          this.locationConfirmAttempts_++;
+          this.locateTimer_ = setTimeout((): void => {
+            this.locateTimer_ = -1;
+            if (this.mounted_ && this.visible && retryGeneration === this.focusGeneration_ &&
+              this.locationRetryId_ === id) this.locateItem_(id);
+          }, 32);
+        }
+        return;
+      }
       const offset: number = Math.max(0, this.contentScroller.currentOffset().yOffset
         + context.px2vp(target.windowOffset.y - viewport.windowOffset.y) - 12);
-      this.contentScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: false });
-    } catch (_) { /* 未完成布局时保持目标标记，后续目标/视口布局回调会再次尝试。 */ }
+      if (!Number.isFinite(offset) || generation !== this.focusGeneration_ || this.pendingLocation_ !== id) return;
+      if (!this.locationNeedsLayoutConfirm_) {
+        this.pendingLocation_ = '';
+        this.contentScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: false });
+        if (generation === this.focusGeneration_) this.expireHighlight_();
+        return;
+      }
+      if (this.locationRetryId_ !== id) {
+        this.locationRetryId_ = id;
+        this.pendingLocation_ = '';
+      }
+      const current: number = this.contentScroller.currentOffset().yOffset;
+      const moved: boolean = Math.abs(offset - current) > 2;
+      if (moved) this.contentScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: false });
+      // 先消费一次旧帧后仍保留请求。真实滚动产生的布局回调会重新取矩形，最多确认四轮，
+      // 避免背景画廊等前一帧节点把目标设置项留在屏幕外。手动滚动仍由 userScroll_ 立即撤销。
+      if (this.locationConfirmAttempts_ < 4) {
+        this.locationConfirmAttempts_++;
+        if (this.locateTimer_ < 0) {
+          const retryGeneration: number = generation;
+          this.locateTimer_ = setTimeout((): void => {
+            if (this.locateTimer_ < 0) return;
+            this.locateTimer_ = -1;
+            if (this.mounted_ && this.visible && retryGeneration === this.focusGeneration_ &&
+              this.pendingLocation_ === id) this.locateItem_(id);
+          }, 32);
+        }
+        return;
+      }
+      this.pendingLocation_ = '';
+      this.locationConfirmAttempts_ = 0;
+      this.locationNeedsLayoutConfirm_ = false;
+      this.locationRetryId_ = '';
+      if (generation === this.focusGeneration_) this.expireHighlight_();
+    } catch (_) {
+      // 尚未挂载或滚动器暂不可用时，只有原请求可以等下一次真实布局。
+      if (this.mounted_ && this.visible && generation === this.focusGeneration_ && this.highlightedItem === id) {
+        this.pendingLocation_ = id;
+      }
+    }
   }
 
   /** 视口后完成布局时再核对一次目标，解决目标先于视口就绪的合法顺序。 */
-  private locatePending_(): void { if (this.highlightedItem.length > 0) this.locateItem_(this.highlightedItem); }
+  private locatePending_(): void { if (this.pendingLocation_.length > 0) this.locateItem_(this.pendingLocation_); }
   private onXmxChanged_(): void { this.xmxDraft = String(this.mcXmx); }
   private xmxRiskThreshold(): number { return Math.max(512, Math.floor(this.xmxMax * 0.8 / 256) * 256); }
   private quickMemoryValues_(): number[] { return [2048, 4096, 6144].filter((value: number): boolean => value <= this.xmxMax); }
@@ -397,7 +566,9 @@ export struct SettingsTab {
   private async confirmHighXmx(value: number, threshold: number): Promise<boolean> {
     let desired: number = threshold;
     try {
-      const answer = await this.getUIContext().getPromptAction().showDialog({title:'内存分配过高',
+      const answer = await this.getUIContext().getPromptAction().showDialog({
+        onWillAppear: (): void => { this.onDockDialog?.(true) }, onDidDisappear: (): void => { this.onDockDialog?.(false) },
+        title:'内存分配过高',
         message:'选择了 '+value+' MB，超过建议的 '+threshold+' MB，游戏还需要图形和其他内存。',
         buttons:[{text:'使用建议值',color:this.theme.actionText as string},{text:'仍要使用',color:this.theme.errorText as string}]});
       if (!this.mounted_ || !this.visible) return false;
@@ -447,6 +618,12 @@ export struct SettingsTab {
     if (method === 'readLauncherSetting') {
       if (!settingKeys(args, ['item'])) return settingFailure('invalidArguments');
       const id = settingText(args, 'item');
+      // 与首页的具名查询共用确认读屏障，不从设置组件可能尚未刷新的 Prop 推测结果。
+      if (id === 'background-gallery' && this.hasItem_(id)) {
+        const scene = await this.onSceneChoice('read');
+        if (scene['state'] !== 'ready') return { 'state':'unknown', 'item':id, 'reason':'sceneUnconfirmed' };
+        return { 'state':'ready', 'item':id, 'value':scene['theme'], 'light':scene['light'], 'automatic':scene['automatic'] };
+      }
       return this.hasItem_(id) ? this.readSkillSetting_(id) : settingFailure('settingUnavailable');
     }
     if (this.showSettingsSheet || this.sheetClosing_) return settingFailure('editorAlreadyOpen');
@@ -494,7 +671,9 @@ export struct SettingsTab {
     if (method === 'copyLauncherDiagnostic' && settingKeys(args,[])) {
       if (!this.hasItem_('diagnostics')) return settingFailure('notAvailable');
       LauncherSkillBus.awaitingUser(method);
-      const confirm = await this.getUIContext().getPromptAction().showDialog({ title:'复制本机诊断摘要？',
+      const confirm = await this.getUIContext().getPromptAction().showDialog({
+        onWillAppear: (): void => { this.onDockDialog?.(true) }, onDidDisappear: (): void => { this.onDockDialog?.(false) },
+        title:'复制本机诊断摘要？',
         message:'将脱敏后的启动器日志摘要写入系统剪贴板，系统智能体只收到复制结果。',
         buttons:[{text:'取消',color:this.theme.textSecondary as string},{text:'复制',color:this.theme.actionText as string}]});
       if (confirm.index !== 1) return {'state':'cancelled'};
@@ -546,7 +725,7 @@ export struct SettingsTab {
   /** 子组件的视觉开关、存储事务与系统权限由其当前所有者执行。 */
   private skillChildTargets_: Map<string,string> = new Map<string,string>([
     ['settingsGraphics','graphics'],['settingsResolution','resolution'],['settingsRetention','retention'],
-    ['settingsMic','mod-audio'],['settingsMidi','mod-audio'],['settingsInteraction','interaction'],
+    ['settingsMic','mod-audio'],['settingsMidi','bluetooth-midi'],['settingsInteraction','interaction'],
     ['settingsMobileInput','mobile-input']
   ]);
   private skillChildMethods_: Map<string,string> = new Map<string,string>([
@@ -580,6 +759,8 @@ export struct SettingsTab {
       case 'immersive':
         result['enabled'] = stored['enabled']; result['navigation'] = stored['navigation'];
         result['bottomBar'] = stored['bottomBar']; result['titleButtons'] = stored['titleButtons'];
+        result['collapseOnScroll'] = stored['collapseOnScroll']; result['autoHide'] = stored['autoHide'];
+        result['autoHideSeconds'] = stored['autoHideSeconds'];
         result['manualMaterial'] = this.immersiveLightHasPresets; result['saving'] = this.immersiveLightSaving;
         result['saveFailed'] = this.immersiveLightSaveError.length > 0;
         break;
@@ -591,6 +772,7 @@ export struct SettingsTab {
       case 'window': result['independent'] = ProductInputProfile.selection().desktopWindow; break;
       case 'remote-cache': result['enabled'] = stored['remote-cache']; break;
       case 'acceleration': result['enabled'] = stored['acceleration']; result['relay'] = this.onReadRelayStatus(); break;
+      case 'jdk-web': result['enabled'] = stored['jdk-web']; break;
       case 'download-concurrency': result['policy'] = 'automatic'; break;
       case 'jdk-source': result['publisherEnabled'] = stored['jdk-web']; break;
       case 'jdk-update': result['autoCheck'] = stored['jdk-auto']; result['checking'] = this.jdkChecking; result['available'] = this.jdkHasUpdate; break;
@@ -627,6 +809,7 @@ export struct SettingsTab {
       if (!enabled || fromSkill) {
         if (fromSkill) LauncherSkillBus.awaitingUser('setLauncherSwitch');
         const answer: promptAction.ShowDialogSuccessResponse | undefined = await this.getUIContext().getPromptAction().showDialog({
+          onWillAppear: (): void => { this.onDockDialog?.(true) }, onDidDisappear: (): void => { this.onDockDialog?.(false) },
           title: enabled ? '开启版本隔离？' : '关闭版本隔离？',
           message: enabled ? '普通版本将重新使用各自目录里的存档和模组。共享目录里的内容会留在原处。' :
             '关闭后，普通版本将共用存档和模组。原先独立的存档和模组会保留，重新开启隔离后可以继续使用。关闭期间新增的共享存档和模组会留在共享目录。整合包继续独立使用自己的目录。',
@@ -660,7 +843,9 @@ export struct SettingsTab {
       const baseline = this.tabletIndependentGameProcess;
       if (baseline === enabled && this.readCommittedSettings(key)[key] === enabled) return this.readSkillSetting_(id);
       LauncherSkillBus.awaitingUser('setLauncherSwitch');
-      const answer = await this.getUIContext().getPromptAction().showDialog({title:'更改启动器设置？', message:(enabled?'开启':'关闭')+'下次启动的独立游戏进程',
+      const answer = await this.getUIContext().getPromptAction().showDialog({
+        onWillAppear: (): void => { this.onDockDialog?.(true) }, onDidDisappear: (): void => { this.onDockDialog?.(false) },
+        title:'更改启动器设置？', message:(enabled?'开启':'关闭')+'下次启动的独立游戏进程',
         buttons:[{text:'取消',color:this.theme.textSecondary as string},{text:'确认',color:this.theme.actionText as string}]});
       if (answer.index !== 1) return { 'state':'cancelled','item':id };
       if (!this.mounted_ || !this.visible || !this.skillInteractive() || !this.hasItem_(id) ||
@@ -689,12 +874,17 @@ export struct SettingsTab {
   private async skillLight_(args: SettingsSkillData): Promise<SettingsSkillData> {
     if (!settingKeys(args,['part','value']) || !this.hasItem_('immersive') || this.immersiveLightSaving) return settingFailure('notAvailable');
     const part = settingText(args,'part'), value = settingText(args,'value');
-    const next = copyImmersiveLightPreferences(this.immersiveLight);
+    let next = copyImmersiveLightPreferences(this.immersiveLight);
     if (part === 'material') {
       const mode = normalizeDockLightMode(value);
       if (value !== mode || mode === DockLightMode.OFF || !next.enabled ||
         (!this.immersiveLightHasPresets && mode !== DockLightMode.AUTO)) return settingFailure('invalidMaterial');
       next.navigationMode = mode;
+    } else if (part === 'collapseOnScroll' || part === 'autoHide' || part === 'autoHideSeconds') {
+      // 与页面共用系统能力和候选校验，不允许传任意秒数或更改已隐藏的时间选项。
+      const updated = changeDockBehavior(next, part, value, this.immersiveLightHasPresets);
+      if (!updated) return settingFailure('invalidDockBehavior');
+      next = updated;
     } else {
       if (value !== 'on' && value !== 'off') return settingFailure('invalidValue');
       if (part === 'enabled') next.enabled = value === 'on';
@@ -703,7 +893,16 @@ export struct SettingsTab {
       else return settingFailure('invalidPart');
     }
     if (!await this.onImmersiveLightChange(next)) return settingFailure('settingNotSaved');
-    return {'state':'ready','item':'immersive','enabled':next.enabled,'navigation':next.navigationMode,'bottomBar':next.bottomBar,'titleButtons':next.titleButtons};
+    // 提交后回读权威记录，防止把保存请求本身当成已持久的设置。
+    let saved: SettingsSkillData;
+    try { saved = this.readCommittedSettings('immersive'); } catch (_) { return settingFailure('settingUnreadable'); }
+    if (saved['confirmed'] !== true || saved['enabled'] !== next.enabled || saved['navigation'] !== next.navigationMode ||
+      saved['bottomBar'] !== next.bottomBar || saved['titleButtons'] !== next.titleButtons ||
+      saved['collapseOnScroll'] !== next.collapseOnScroll || saved['autoHide'] !== next.autoHide ||
+      saved['autoHideSeconds'] !== next.autoHideSeconds) return settingFailure('settingChanged');
+    return {'state':'ready','item':'immersive','enabled':next.enabled,'navigation':next.navigationMode,
+      'bottomBar':next.bottomBar,'titleButtons':next.titleButtons,'collapseOnScroll':next.collapseOnScroll,
+      'autoHide':next.autoHide,'autoHideSeconds':next.autoHideSeconds};
   }
 
   /** 留在应用的编辑、授权与分享按实际设置目录进入原页面，不接受自由 URL。 */
@@ -717,13 +916,15 @@ export struct SettingsTab {
       return this.beginSkillEditor_(id,'openLauncherSetting');
     }
     else if (id === 'graphics') this.selectSection_('graphics');
-    else if (id === 'input') await this.getUIContext().getRouter().pushUrl({url:'pages/LayoutEditorPage', params:{settingsOnly:true}});
-    else if (id === 'layouts') await this.getUIContext().getRouter().pushUrl({url:'pages/LayoutListPage'});
+    else if (id === 'input' || id === 'layouts' || id === 'edit-layout') {
+      if (!await this.openControlPage_(id)) return settingFailure('destinationUnavailable');
+    }
     else if (id === 'network') {
       // 面板亲自确认挂载；首次探测可以仍在进行中，结果另由 inspectNetwork 查询。
       const opened = await LauncherSkillBus.forward(this,'settingsNetwork','observeNetworkPanel',{});
       if (opened['surface'] !== 'network') return settingFailure('diagnosticsUnavailable');
     }
+    else if (id === 'message-reminders') await this.openMessagePreferences_();
     else if (id === 'launcher-log') this.onOpenLog();
     else if (id === 'game-log' && !await this.onOpenGameLog()) return settingFailure('destinationUnavailable');
     else if (id === 'feedback' || id === 'sponsor') await this.getUIContext().getRouter().pushUrl({url:id === 'feedback'?'pages/FeedbackPage':'pages/SponsorPage'});
@@ -791,7 +992,7 @@ export struct SettingsTab {
       { value: 'preview', title: '预览', description: '较新的修复，仍需更多设备与模组验证', enabled: true }];
     if (kind === 'storage') return [
       { value: 'sandbox', title: '应用私有', description: '卸载应用时删除', enabled: true },
-      { value: 'external', title: '外部存储', description: this.externalAvailable ? 'Download/AMCL · 卸载后保留' : '当前设备不支持外部存储', enabled: this.externalAvailable }];
+      { value: 'external', title: '外部存储', description: this.externalAvailable ? '卸载应用后保留' : '当前设备不支持外部存储', enabled: this.externalAvailable }];
     return [];
   }
 
@@ -925,7 +1126,8 @@ export struct SettingsTab {
       onWillDismiss: (action: DismissSheetAction): void => { this.cancelSheet_(); action.dismiss(); },
       onDisappear: (): void => { this.sheetDisappeared_(); } };
     if (center) options.width = 480;
-    return options;
+    return fitPhoneSheet(options, phoneSheetCard(this.deviceForm, this.sheetWindowWidth_, this.sheetWindowHeight_,
+      this.topSafeHeight, this.bottomSafeHeight, this.phoneSheetHeightPercent));
   }
 
   /** 既有独立页面继续由原 router 所有；失败始终给出可见反馈。 */
@@ -935,6 +1137,17 @@ export struct SettingsTab {
     catch (_) { this.navigationError_(); return false; }
   }
   private openLedger_(): Promise<boolean> { return this.openPage_('pages/DownloadHistoryPage'); }
+
+  /** 列表、手感设置和当前布局三个入口共享路由，进入编辑器之前重新检查产品能力。 */
+  private async openControlPage_(id: string): Promise<boolean> {
+    if (!this.hasItem_(id) || !this.visible || !this.mounted_) return false;
+    if (id === 'layouts') return this.openPage_('pages/LayoutListPage');
+    if (id !== 'input' && id !== 'edit-layout') return false;
+    try {
+      await this.getUIContext().getRouter().pushUrl({ url: 'pages/LayoutEditorPage', params: { settingsOnly: id === 'input' } });
+      return true;
+    } catch (_) { this.navigationError_(); return false; }
+  }
   private navigationError_(): void {
     try { this.getUIContext().getPromptAction().showToast({ message: '无法打开页面，请重试' }); } catch (_) { /* 页面可能已退出。 */ }
   }
@@ -985,85 +1198,139 @@ export struct SettingsTab {
     return dockLightModeLabel(this.immersiveLight.navigationMode);
   }
   private accelHint_(): string {
-    if (!this.accelDownload) return '关闭时按保存的来源偏好下载';
+    if (!this.accelDownload) return '当前按下方选择的来源下载';
     if (this.accelStatus === 'ok') return '已就绪 · 官方源经加速网关';
     if (this.accelStatus.length === 0) return '正在连接加速服务…';
     // 开关意图仍为开启时，路由故障只允许源站直连，不能把保存的镜像偏好重新放进来。
     return '加速不可用，仍按源站下载：' + this.accelStatus;
   }
 
+  /** 只修改显示尺寸，不重新选分类或取消正在编辑的草稿。 */
+  private phoneLandscape_(): boolean {
+    return this.deviceForm === DeviceForm.PHONE && this.sheetWindowHeight_ > 0 &&
+      this.sheetWindowWidth_ > this.sheetWindowHeight_;
+  }
+
+  private panes_(): SettingsPanes {
+    return settingsPanes(this.viewportWidth, this.phoneLandscape_(), this.safeLeft_, this.safeRight_);
+  }
+
+  /** 图形与分辨率是二级内容，左侧继续标记所属分类；搜索时不误标上一个分类。 */
+  private selectedCategory_(id: string): boolean {
+    const child: boolean = this.activeSection === 'graphics' || this.activeSection === 'resolution';
+    return !this.settingsQuery.trim() && (this.activeSection === id || (id === 'display' && child));
+  }
+
   /** 固定搜索不进入正文 Scroll；宽屏挪到分类侧栏，两个位置共享同一个查询状态。 */
   @Builder
   private SettingsHeaderAccessory_() {
-    Row({ space: 12 }) {
+    Row({ space: this.phoneLandscape_() ? 8 : 12 }) {
       AppIcon({ name: AppIconName.Search, iconSize: 20, color: this.theme.textSecondary });
-      TextInput({ placeholder: '搜索设置或功能', text: this.settingsQuery })
+      TextInput({ placeholder: this.phoneLandscape_() ? '搜索设置' : '搜索设置或功能', text: this.settingsQuery })
+        .onFocus((): void => { this.dockEditing_ = true; this.notifyDockCover_(); })
+        .onBlur((): void => { this.dockEditing_ = false; this.notifyDockCover_(); })
         .fontSize(16).fontColor(this.theme.textPrimary).placeholderColor(this.theme.textSecondary)
-        .height(48).layoutWeight(1).padding(0).backgroundColor(Color.Transparent)
+        .height(this.phoneLandscape_() ? 44 : 48).layoutWeight(1).padding(0).backgroundColor(Color.Transparent)
         .onChange((value: string): void => { this.changeSearch_(value); });
-    }.width('100%').height(48).padding({ left: 16, right: 12 })
+    }.width('100%').height(this.phoneLandscape_() ? 44 : 48).padding({ left: this.phoneLandscape_() ? 12 : 16, right: 12 })
       .backgroundColor(this.theme.bgCard).borderRadius(24).id('settings-fixed-search');
   }
 
-  /** 分类侧栏只改变布局，不建立独立的配置状态或绕过原运行准入。 */
+  /** 短横屏缩减行间距和边距，保留图标、选中底色和至少 44vp 的整行触点。 */
+  @Builder
+  private SidebarCategory_(section: SettingsSection) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: this.phoneLandscape_() ? 10 : 12 }) {
+        AppIcon({ name: section.id === 'overview' ? AppIconName.Settings : this.sectionIcon_(section.id),
+          iconSize: this.phoneLandscape_() ? 20 : 22,
+          color: this.selectedCategory_(section.id) ? this.theme.actionText : this.theme.textSecondary });
+        Text(section.title).fontSize(16).layoutWeight(1)
+          .fontColor(this.selectedCategory_(section.id) ? this.theme.actionText : this.theme.textPrimary);
+      }.width('100%').padding(this.phoneLandscape_() ? 12 : 16);
+    }.width('100%').constraintSize({ minHeight: this.phoneLandscape_() ? 44 : 56 }).padding(0).borderRadius(16)
+      .backgroundColor(this.selectedCategory_(section.id) ? this.theme.primaryLight : Color.Transparent)
+      .id('settings-sidebar-' + section.id).accessibilitySelected(this.selectedCategory_(section.id))
+      .onClick((): void => { this.selectSection_(section.id); });
+  }
+
+  @Builder
+  private LedgerButton_() {
+    Button('活动账本').width('100%').height(48).fontSize(16).fontColor(this.theme.actionText)
+      .backgroundColor(this.theme.bgCard).id('settings-sidebar-ledger')
+      .onClick((): void => { this.openLedger_(); });
+  }
+
+  /** 横屏手机将标识与标题并排，账本随分类滚动。固定区只保留标题和搜索，列表独立滚到末尾。 */
   @Builder
   private Sidebar_() {
-    Column({ space: 20 }) {
-      Text('AMCL').fontSize(14).fontWeight(600).fontColor(this.theme.actionText).width('100%').padding({ left: 12 });
-      Text('设置').fontSize(28).fontWeight(600).fontColor(this.theme.textPrimary).width('100%').padding({ left: 12 });
+    Column({ space: this.phoneLandscape_() ? 8 : 20 }) {
+      if (this.phoneLandscape_()) {
+        Row({ space: 10 }) {
+          Text('设置').fontSize(22).fontWeight(600).fontColor(this.theme.textPrimary);
+          Text('AMCL').fontSize(13).fontWeight(600).fontColor(this.theme.actionText);
+        }.width('100%').constraintSize({ minHeight: 36 }).padding({ left: 12 });
+      } else {
+        Text('AMCL').fontSize(14).fontWeight(600).fontColor(this.theme.actionText).width('100%').padding({ left: 12 });
+        Text('设置').fontSize(28).fontWeight(600).fontColor(this.theme.textPrimary).width('100%').padding({ left: 12 });
+      }
       this.SettingsHeaderAccessory_();
       Scroll() {
-        Column({ space: 8 }) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 12 }) {
-              AppIcon({ name: AppIconName.Settings, iconSize: 22, color: this.activeSection === 'overview' ? this.theme.actionText : this.theme.textSecondary });
-              Text('常用设置').fontSize(16).fontColor(this.activeSection === 'overview' ? this.theme.actionText : this.theme.textPrimary).layoutWeight(1);
-            }.width('100%').padding(16);
-          }.width('100%').constraintSize({ minHeight: 56 }).padding(0).borderRadius(16)
-            .backgroundColor(this.activeSection === 'overview' ? this.theme.primaryLight : Color.Transparent)
-            .onClick((): void => { this.selectSection_('overview'); });
+        Column({ space: this.phoneLandscape_() ? 4 : 8 }) {
+          this.SidebarCategory_({ id: 'overview', title: '常用设置', description: '' });
           ForEach(this.availableSections_(), (section: SettingsSection) => {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 12 }) {
-                AppIcon({ name: this.sectionIcon_(section.id), iconSize: 22,
-                  color: this.activeSection === section.id ? this.theme.actionText : this.theme.textSecondary });
-                Text(section.title).fontSize(16).fontColor(this.activeSection === section.id ? this.theme.actionText : this.theme.textPrimary).layoutWeight(1);
-              }.width('100%').padding(16);
-            }.width('100%').constraintSize({ minHeight: 56 }).padding(0).borderRadius(16)
-              .backgroundColor(this.activeSection === section.id ? this.theme.primaryLight : Color.Transparent)
-              .onClick((): void => { this.selectSection_(section.id); });
+            this.SidebarCategory_(section);
           }, (section: SettingsSection): string => section.id);
+          SettingsValueRow({ title: '消息与提醒', showIcon: true, icon: AppIconName.Notification, theme: this.theme,
+            controlId: 'settings-sidebar-message-reminders', onAction: (): void => { this.openMessagePreferences_().catch((): void => {}); } });
           SettingsValueRow({ title: '软件更新', showIcon: true, icon: AppIconName.Refresh, theme: this.theme,
             controlId: 'settings-sidebar-software-update', onAction: (): void => { this.openPage_('pages/SoftwareUpdatePage'); } });
           SettingsValueRow({ title: '关于 AMCL', showIcon: true, icon: AppIconName.Info, theme: this.theme,
-            value: this.hasUpdate && !DistributionPolicy.isStore() ? '有更新' : '', actionValue: true,
+            value: !this.phoneLandscape_() && this.hasUpdate && !DistributionPolicy.isStore() ? '有更新' : '', actionValue: true,
             onAction: (): void => { this.openPage_('pages/AboutPage'); } });
-        }.width('100%');
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto).id('settings-sidebar-scroll');
-      Button('活动账本').width('100%').height(48).fontSize(16).fontColor(this.theme.actionText)
-        .backgroundColor(this.theme.bgCard).onClick((): void => { this.openLedger_(); });
-    }.width(280).height('100%').padding({ left: 16, right: 16, top: this.topSafeHeight + 28,
-      bottom: floatingDockReserveHeight(this.bottomSafeHeight) });
+          if (this.phoneLandscape_()) this.LedgerButton_();
+        }.width('100%').padding({ bottom: this.phoneLandscape_() ? floatingDockReserveHeight(this.bottomSafeHeight) : 0 });
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto).id('settings-sidebar-scroll')
+        .onScrollStart((): void => { this.sidebarBrowse_.beginBrowse(); })
+        .onWillScroll((_x: number, _y: number, _state: ScrollState, source: ScrollSource): void => {
+          this.willBrowse_(this.sidebarBrowse_, source);
+        })
+        .onDidScroll((_x: number, y: number, state: ScrollState): void => { this.didBrowse_(this.sidebarBrowse_, y, state); })
+        .onScrollStop((): void => { this.sidebarBrowse_.endBrowse(); });
+      if (!this.phoneLandscape_()) this.LedgerButton_();
+    }.width(this.panes_().sidebar).height('100%')
+      .padding({ left: this.phoneLandscape_() ? 12 : 16, right: this.phoneLandscape_() ? 4 : 16,
+        top: this.topSafeHeight + (this.phoneLandscape_() ? 8 : 28),
+        bottom: this.phoneLandscape_() ? 0 : floatingDockReserveHeight(this.bottomSafeHeight) });
   }
 
   build() {
-    Row({ space: 24 }) {
-      if (this.viewportWidth >= SETTINGS_WIDE_WIDTH) this.Sidebar_();
-      ImmersiveTitleScaffold({ title: this.sectionTitle_(), emphasizedTitle: true, theme: this.theme,
+    Row({ space: this.panes_().gap }) {
+      if (this.panes_().sidebar > 0) this.Sidebar_();
+      ImmersiveTitleScaffold({ title: this.sectionTitle_(), emphasizedTitle: !this.phoneLandscape_(), theme: this.theme,
         titleId: 'settings-section-title', topSafeHeight: this.topSafeHeight, surfaceColor: this.theme.bgPrimary,
-        showBack: (this.activeSection !== 'overview' || this.settingsQuery.trim().length > 0) && this.viewportWidth < SETTINGS_WIDE_WIDTH,
-        backLabel: '返回设置', backId: 'settings-section-back',
+        showBack: this.showSectionBack_(), backLabel: '返回设置', backId: 'settings-section-back',
         onBack: (): void => { this.sectionBackHandler_(); },
-        accessoryHeight: this.viewportWidth >= SETTINGS_WIDE_WIDTH ? 0 : 60,
+        accessoryHeight: this.panes_().sidebar > 0 ? 0 : (this.phoneLandscape_() ? 52 : 60),
         headerAccessory: (): void => { this.SettingsHeaderAccessory_(); },
         content: (): void => { this.ImmersiveTitleContent1_(); },
       }).layoutWeight(1).height('100%');
     }.width('100%').height('100%').backgroundColor(this.theme.bgPrimary)
+      .padding({ left: this.panes_().left, right: this.panes_().right })
       .onAreaChange((_old: Area, current: Area): void => { this.viewportWidth = Number(current.width); })
-      .bindSheet($$this.showSettingsSheet, this.SettingsSheet_(), this.sheetOptions_());
+      .bindSheet($$this.showSettingsSheet,
+        launcherSheetBody({ motion: this.settingsSheetMotion_, surface: this.theme.bgPrimary,
+          content: (): void => { this.SettingsSheet_() } }),
+        trackLauncherSheet(this.settingsSheetMotion_, this.sheetOptions_()));
   }
 
-  /** 正文视口保持满高，只有滚动尾部预留主导航空间；不以 bottom margin 截短整页。 */
+  /** 双栏时一级分类可从左侧直接切换；二级编辑页面仍提供返回上一级的明确入口。 */
+  private showSectionBack_(): boolean {
+    if (this.panes_().sidebar === 0) return this.activeSection !== 'overview' || this.settingsQuery.trim().length > 0;
+    return this.phoneLandscape_() && (this.activeSection === 'graphics' || this.activeSection === 'resolution' ||
+      this.settingsQuery.trim().length > 0);
+  }
+
+  /** 让设置内容在底栏后方连续滚动。仅末项之后预留可滚动的余量，不能用固定空行截短右栏。 */
   @Builder
   private ImmersiveTitleContent1_() {
     Scroll(this.contentScroller) {
@@ -1071,21 +1338,30 @@ export struct SettingsTab {
         if (this.settingsQuery.trim().length > 0) this.SearchResults_();
         else if (this.activeSection === 'overview') this.Overview_();
         else if (this.activeSection === 'performance') this.Performance_();
+        else if (this.activeSection === 'display') this.Display_();
         else if (this.activeSection === 'controls') this.Controls_();
         else if (this.activeSection === 'appearance') this.Appearance_();
         else if (this.activeSection === 'download') this.Downloads_();
         else if (this.activeSection === 'files') this.Isolation_();
         else if (this.activeSection === 'graphics' && this.canRunGame) {
           MobileglRendererSettings({ theme: this.theme, mcDir: this.mcDir, mcVersion: this.mcVersion,
-            onConfirmed: (): void => { this.selectSection_('controls'); } });
+            onConfirmed: (): void => { this.selectSection_('display'); } });
         } else if (this.activeSection === 'resolution' && this.canRunGame) {
           // 设置页只提供全局政策；每版本覆盖由该版本详情固定绑定身份后编辑。
           GameResolutionSettings({ theme: this.theme, visible: this.visible });
         } else this.Support_();
         Text('AMCL ' + APP_VERSION).fontSize(14).fontColor(this.theme.textSecondary)
           .width('100%').textAlign(TextAlign.Center).padding({ top: 8 });
-      }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: floatingDockReserveHeight(this.bottomSafeHeight) + 24 });
-    }.width('100%').layoutWeight(1).scrollBar(BarState.Auto).id('settings-content-scroll')
+      }.width('100%').padding({ left: this.phoneLandscape_() ? 8 : 16, right: 16,
+        top: this.phoneLandscape_() ? 4 : 12, bottom: floatingDockReserveHeight(this.bottomSafeHeight) + 24 });
+    }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto).id('settings-content-scroll')
+      .onScrollStart((): void => { this.contentBrowse_.beginBrowse(); })
+      .onWillScroll((_x: number, _y: number, _state: ScrollState, source: ScrollSource): void => {
+        this.userScroll_(source);
+        this.willBrowse_(this.contentBrowse_, source);
+      })
+      .onDidScroll((_x: number, y: number, state: ScrollState): void => { this.didBrowse_(this.contentBrowse_, y, state); })
+      .onScrollStop((): void => { this.contentBrowse_.endBrowse(); })
       .onAreaChange((): void => { this.locatePending_(); });
   }
 
@@ -1096,11 +1372,12 @@ export struct SettingsTab {
       if (this.searchResults_().length > 0) {
         Text('找到 ' + this.searchResults_().length + ' 项设置').fontSize(14).fontColor(this.theme.textSecondary).width('100%');
         Column() {
-          ForEach(this.searchResults_(), (item: SettingsItem) => {
-            SettingsValueRow({ title: item.title, description: this.availableSections_().find((section: SettingsSection): boolean => section.id === item.section)?.title ?? item.description,
+          ForEach(this.searchResults_(), (item: SettingsItem, index: number) => {
+            if (index > 0) SettingsDivider({ theme: this.theme });
+            SettingsValueRow({ title: item.title, description: item.section === 'overview' ? '通用' :
+              (this.availableSections_().find((section: SettingsSection): boolean => section.id === item.section)?.title ?? item.description),
               showIcon: true, icon: this.sectionIcon_(item.section), theme: this.theme,
               controlId: 'settings-search-' + item.id, onAction: (): void => { this.openSearchItem_(item.id); } });
-            SettingsDivider({ theme: this.theme });
           }, (item: SettingsItem): string => item.id);
         }.width('100%').backgroundColor(this.theme.bgCard).borderRadius(20).clip(true);
       } else {
@@ -1118,25 +1395,25 @@ export struct SettingsTab {
   /** 首页仅保留紧凑的当前值摘要，完整配置均进入有明确归属的设置组。 */
   @Builder
   private Overview_() {
-    Column({ space: 24 }) {
+    Column({ space: this.phoneLandscape_() ? 16 : 24 }) {
       if (this.canRunGame) {
         Row({ space: 16 }) {
           Button({ type: ButtonType.Normal }) {
-            Column({ space: 8 }) {
+            Column({ space: this.phoneLandscape_() ? 4 : 8 }) {
               Text('游戏内存').fontSize(14).fontColor(this.theme.textSecondary);
-              Text(this.memoryLabel_()).fontSize(28).fontWeight(600).fontColor(this.theme.textPrimary);
+              Text(this.memoryLabel_()).fontSize(this.phoneLandscape_() ? 23 : 28).fontWeight(600).fontColor(this.theme.textPrimary);
               Text('点击调整').fontSize(14).fontColor(this.theme.actionText);
-            }.width('100%').padding(20).alignItems(HorizontalAlign.Start);
-          }.layoutWeight(1).constraintSize({ minHeight: 124 }).padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+            }.width('100%').padding(this.phoneLandscape_() ? 14 : 20).alignItems(HorizontalAlign.Start);
+          }.layoutWeight(1).constraintSize({ minHeight: this.phoneLandscape_() ? 96 : 124 }).padding(0).borderRadius(0).backgroundColor(Color.Transparent)
             .onClick((): void => { this.openSearchItem_('memory'); });
           Button({ type: ButtonType.Normal }) {
-            Column({ space: 8 }) {
+            Column({ space: this.phoneLandscape_() ? 4 : 8 }) {
               Text('Java 运行环境').fontSize(14).fontColor(this.theme.textSecondary);
               Text(this.selectedJdkVersion === JDK_AUTO ? '自动' : 'JDK ' + this.selectedJdkVersion)
-                .fontSize(28).fontWeight(600).fontColor(this.theme.textPrimary);
+                .fontSize(this.phoneLandscape_() ? 23 : 28).fontWeight(600).fontColor(this.theme.textPrimary);
               Text(this.selectedJdkVersion === JDK_AUTO ? '按游戏版本匹配' : '固定版本').fontSize(14).fontColor(this.theme.actionText);
-            }.width('100%').padding(20).alignItems(HorizontalAlign.Start);
-          }.layoutWeight(1).constraintSize({ minHeight: 124 }).padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+            }.width('100%').padding(this.phoneLandscape_() ? 14 : 20).alignItems(HorizontalAlign.Start);
+          }.layoutWeight(1).constraintSize({ minHeight: this.phoneLandscape_() ? 96 : 124 }).padding(0).borderRadius(0).backgroundColor(Color.Transparent)
             .onClick((): void => { this.openSheet_('java'); });
         }.width('100%').backgroundColor(this.theme.bgCard).borderRadius(20).clip(true);
         SettingsGroup({ title: '游戏', theme: this.theme, content: (): void => { this.OverviewGame_(); } });
@@ -1148,11 +1425,13 @@ export struct SettingsTab {
   }
   @Builder
   private OverviewGame_() {
-    SettingsValueRow({ title: '游戏与性能', description: '内存、Java 与启动方式', showIcon: true, icon: AppIconName.Memory,
-      theme: this.theme, onAction: (): void => { this.selectSection_('performance'); } });
-    SettingsDivider({ theme: this.theme });
-    SettingsValueRow({ title: '显示与操控', description: '图形、语言、触控与手柄', showIcon: true, icon: AppIconName.GameController,
-      theme: this.theme, onAction: (): void => { this.selectSection_('controls'); } });
+    // 单栏总览与宽屏侧栏共用同一目录和能力判断，二级详情只在所属分区内打开。
+    ForEach(this.availableSections_().filter((item: SettingsSection): boolean =>
+      item.id === 'performance' || item.id === 'display' || item.id === 'controls'), (item: SettingsSection, index: number) => {
+      if (index > 0) SettingsDivider({ theme: this.theme });
+      SettingsValueRow({ title: item.title, description: item.description, showIcon: true, icon: this.sectionIcon_(item.id),
+        theme: this.theme, controlId: 'settings-section-' + item.id, onAction: (): void => { this.selectSection_(item.id); } });
+    }, (item: SettingsSection): string => item.id);
   }
   @Builder
   private OverviewCommon_() {
@@ -1160,8 +1439,17 @@ export struct SettingsTab {
       showIcon: true, icon: AppIconName.Appearance, theme: this.theme, controlId: 'settings-quick-immersive',
       onAction: (): void => { this.selectSection_('appearance'); } });
     SettingsDivider({ theme: this.theme });
-    SettingsValueRow({ title: '下载与存储', description: '下载源与游戏数据位置', showIcon: true, icon: AppIconName.Download,
+    SettingsValueRow({ title: '背景画廊', description: this.scenePlain ? '无背景 · 主题底色' :
+      (this.sceneBoat ? '湖上小舟' : '花岸垂钓') + ' · ' + ['晴日', '夕照', '朝雾', '月夜'][this.sceneLight],
+      showIcon: true, icon: AppIconName.Scene, theme: this.theme, controlId: 'settings-quick-gallery',
+      onAction: (): void => { this.openSearchItem_('background-gallery'); } });
+    SettingsDivider({ theme: this.theme });
+    SettingsValueRow({ title: '下载与存储', description: this.canRunGame ? '下载源、游戏数据与版本隔离' : '下载源与游戏数据位置', showIcon: true, icon: AppIconName.Download,
       theme: this.theme, onAction: (): void => { this.selectSection_('download'); } });
+    SettingsDivider({ theme: this.theme });
+    SettingsValueRow({ title: '消息与提醒', description: '官方公告、首页提示与通知设置', showIcon: true, icon: AppIconName.Notification,
+      theme: this.theme, controlId: 'settings-item-message-reminders', highlighted: this.highlightedItem === 'message-reminders',
+      onLayout: (): void => { this.locateItem_('message-reminders'); }, onAction: (): void => { this.openMessagePreferences_().catch((): void => {}); } });
   }
   @Builder
   private OverviewSupport_() {
@@ -1181,27 +1469,37 @@ export struct SettingsTab {
       theme: this.theme, onAction: (): void => { this.openPage_('pages/AboutPage'); } });
   }
 
-  /** 1120 vp 起才在正文内并排内存/运行环境，840–1119 的双栏窗口仍保持内容单列。 */
+  /** 手机横屏右栏始终单列；更大的平板或桌面窗口从 1120 vp 起并排内存与运行环境。 */
   @Builder
   private Performance_() {
-    Column({ space: 24 }) {
-      SettingsGroup({ theme: this.theme, content: (): void => { this.GameKeepScreenOn_(); } });
-      SettingsHint({ text: '作为全局默认值；单个版本可在版本详情中覆盖。', theme: this.theme });
-      if (this.viewportWidth >= 1120) {
+    // 横屏的首屏收紧分组间隙，保持原来的滑杆触摸高度。
+    Column({ space: this.phoneLandscape_() ? 12 : 24 }) {
+      SettingsGroup({ title: '游戏常规', theme: this.theme, content: (): void => { this.GameDefaults_(); } });
+      if (!this.phoneLandscape_() && this.viewportWidth >= 1120) {
         Row({ space: 24 }) {
-          Column({ space: 24 }) { this.Memory_(); this.Isolation_(); }.layoutWeight(1.1);
+          Column() { this.Memory_(); }.layoutWeight(1.1);
           Column({ space: 24 }) { this.Runtime_(); this.Process_(); }.layoutWeight(1);
         }.width('100%').alignItems(VerticalAlign.Top);
-      } else { this.Memory_(); this.Runtime_(); this.Process_(); this.Isolation_(); }
+      } else { this.Memory_(); this.Runtime_(); this.Process_(); }
     }.width('100%');
   }
   @Builder
-  private GameKeepScreenOn_() {
-    SettingsToggleRow({ title: '游戏中保持屏幕常亮', description: '游戏在前台时防止自动息屏。修改后在下次启动游戏时生效。',
+  private GameDefaults_() {
+    SettingsValueRow({ title: '游戏语言', value: gameLanguageLabel(this.gameLanguage),
+      theme: this.theme, controlId: 'settings-item-language', highlighted: this.highlightedItem === 'language',
+      onLayout: (): void => { this.locateItem_('language'); }, onAction: (): void => { this.openSheet_('language'); } });
+    SettingsDivider({ theme: this.theme });
+    SettingsToggleRow({ title: '游戏中保持屏幕常亮', description: '防止前台游戏自动息屏，下次启动游戏生效。',
       value: this.gameKeepScreenOn, saving: this.gameKeepScreenOnSaving, theme: this.theme,
       controlId: 'settings-item-game-keep-screen-on', highlighted: this.highlightedItem === 'game-keep-screen-on',
       onLayout: (): void => { this.locateItem_('game-keep-screen-on'); },
       onChange: (value: boolean): void => { this.onGameKeepScreenOnChange(value); } });
+    if (!ProductInputProfile.canChooseTabletProcess()) {
+      SettingsDivider({ theme: this.theme });
+      SettingsValueRow({ title: '游戏窗口', value: ProductInputProfile.selection().desktopWindow ? '独立窗口' : '启动器窗口',
+        theme: this.theme, interactive: false, highlighted: this.highlightedItem === 'window',
+        controlId: 'settings-item-window', onLayout: (): void => { this.locateItem_('window'); } });
+    }
   }
   @Builder
   private Memory_() {
@@ -1209,13 +1507,13 @@ export struct SettingsTab {
   }
   @Builder
   private MemoryContent_() {
-    Column({ space: 16 }) {
+    Column({ space: this.phoneLandscape_() ? 8 : 16 }) {
       Row({ space: 12 }) {
         Text('JVM 最大内存').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1);
-        Text(this.memoryLabel_()).fontSize(28).fontWeight(600)
+        Text(this.memoryLabel_()).fontSize(this.phoneLandscape_() ? 23 : 28).fontWeight(600)
           .fontColor(this.mcXmx > this.xmxRiskThreshold() ? this.theme.errorText : this.theme.actionText);
       }.width('100%');
-      Slider({ value: this.mcXmx, min: 512, max: this.xmxMax, step: 256 }).width('100%')
+      Slider({ value: this.mcXmx, min: 512, max: this.xmxMax, step: 256 }).width('100%').id('settings-memory-slider')
         .trackColor(this.theme.bgInput).selectedColor(this.mcXmx > this.xmxRiskThreshold() ? this.theme.errorText : this.theme.actionText)
         .onChange((value: number, mode: SliderChangeMode): void => { this.onXmxSliderChange(value, mode); });
       Row() {
@@ -1231,15 +1529,19 @@ export struct SettingsTab {
         }, (value: number): string => String(value));
       }.width('100%');
       Row({ space: 12 }) {
-        TextInput({ text: this.xmxDraft, placeholder: '内存 MB' }).type(InputType.Number).height(48).layoutWeight(1)
+        TextInput({ text: this.xmxDraft, placeholder: '内存' }).type(InputType.Number).height(48).layoutWeight(1)
+          .onFocus((): void => { this.dockEditing_ = true; this.notifyDockCover_(); })
+          .onBlur((): void => { this.dockEditing_ = false; this.notifyDockCover_(); })
           .fontSize(16).fontColor(this.theme.textPrimary).backgroundColor(this.theme.bgInput)
           .onChange((value: string): void => { this.xmxDraft = value; this.memoryError = ''; });
+        Text('MB').fontSize(14).fontColor(this.theme.textSecondary);
         Button('应用').height(48).fontSize(16).fontColor(this.theme.actionText).backgroundColor(this.theme.primaryLight)
           .onClick((): void => { this.applyPreciseMemory_(); });
       }.width('100%');
-      SettingsHint({ text: '以 256 MB 递增；建议不超过 ' + this.xmxRiskThreshold() + ' MB。', theme: this.theme });
+      SettingsHint({ text: '每档 256 MB，建议不超过 ' + this.xmxRiskThreshold() + ' MB。可在版本详情单独设置。', theme: this.theme });
       if (this.memoryError.length > 0) SettingsHint({ text: this.memoryError, theme: this.theme, isError: true });
-    }.width('100%').padding(20).backgroundColor(this.highlightedItem === 'memory' ? this.theme.primaryLight : Color.Transparent)
+    }.width('100%').padding(this.phoneLandscape_() ? 12 : 20)
+      .backgroundColor(this.highlightedItem === 'memory' ? this.theme.primaryLight : Color.Transparent)
       .id('settings-item-memory').onAreaChange((): void => { this.locateItem_('memory'); });
     SettingsDivider({ theme: this.theme });
     SettingsToggleRow({ title: '虚拟内存（堆文件）', description: '适合低内存设备；加载与世界生成会变慢',
@@ -1251,7 +1553,7 @@ export struct SettingsTab {
   private Runtime_() {
     Column({ space: 12 }) {
       SettingsGroup({ title: '运行环境', theme: this.theme, content: (): void => { this.RuntimeContent_(); } });
-      SettingsHint({ text: 'Java 与 JVM 参数修改后，在下次启动游戏时生效。', theme: this.theme });
+      SettingsHint({ text: '下次启动游戏生效。可在版本详情单独设置 Java 和 JVM 参数。', theme: this.theme });
     }.width('100%');
   }
   @Builder
@@ -1263,10 +1565,6 @@ export struct SettingsTab {
     SettingsValueRow({ title: '自定义 JVM 参数', value: this.customJvmArgs.trim().length > 0 ? '已设置' : '未设置',
       theme: this.theme, controlId: 'settings-item-jvm', highlighted: this.highlightedItem === 'jvm',
       onLayout: (): void => { this.locateItem_('jvm'); }, onAction: (): void => { this.openSheet_('jvm'); } });
-    SettingsDivider({ theme: this.theme });
-    ModAudioSettings({ theme: this.theme, onLayout: (): void => { this.locateItem_('mod-audio'); } });
-    // MIDI 仅提供显式授权入口；PCM 录音继续复用唯一 ModAudioSettings 政策。
-    BluetoothMidiPermissionSettings({ theme: this.theme });
   }
   @Builder
   private Process_() {
@@ -1292,7 +1590,7 @@ export struct SettingsTab {
   }
   @Builder
   private Isolation_() {
-    SettingsGroup({ title: this.canRunGame ? '版本管理' : '文件归属', theme: this.theme, content: (): void => { this.IsolationContent_(); } });
+    SettingsGroup({ title: '文件归属', theme: this.theme, content: (): void => { this.IsolationContent_(); } });
   }
   @Builder
   private IsolationContent_() {
@@ -1301,97 +1599,104 @@ export struct SettingsTab {
       onLayout: (): void => { this.locateItem_('isolation'); }, onChange: (value: boolean): void => { this.requestIsolation_(value); } });
   }
 
-  /** 输入、渲染等子域继续使用其原产品组件，UI 不复制冻结设置或图形能力库存。 */
+  /** 画面设置使用真实运行窗口的确认值，详情页仍独立管理草稿。 */
   @Builder
-  private Controls_() {
+  private Display_() {
     Column({ space: 24 }) {
-      SettingsGroup({ title: '显示', theme: this.theme, content: (): void => { this.DisplayContent_(); } });
-      SettingsHint({ text: '调度帧率只影响 HarmonyOS 渲染调度提示，不更改 Minecraft 的最大帧率。', theme: this.theme });
-      MobileglRendererSettings({ theme: this.theme, mcDir: this.mcDir, mcVersion: this.mcVersion, compact: true,
-        onOpen: (): void => { this.selectSection_('graphics'); } })
-        .onAreaChange((): void => { this.locateItem_('graphics'); });
-      // 与图形后端同为详情入口；实际比例和保存状态由原组件管理，入口不维护第二份偏好。
-      Column() {
-        SettingsValueRow({ title: '游戏分辨率', description: '调整全局默认，单版本请在版本详情设置',
-          theme: this.theme, controlId: 'settings-item-resolution',
-          onAction: (): void => { this.selectSection_('resolution'); } });
-      }.width('100%').backgroundColor(this.theme.bgCard).borderRadius(20);
-      if (ProductInputProfile.supportsTouchLayouts()) {
-        SettingsGroup({ title: '触控与输入', theme: this.theme, content: (): void => { this.InputContent_(); } });
-        SettingsGroup({ title: '操作帮助', theme: this.theme, content: (): void => { this.TouchHelp_(); } });
-      }
-      if (!ProductInputProfile.canChooseTabletProcess()) {
-        SettingsGroup({ title: '游戏窗口', theme: this.theme, content: (): void => { this.WindowContent_(); } });
-      }
-      if (DiagnosticPolicy.hasTestHooks()) {
-        Column() { ProductDeveloperSettings({ theme: this.theme }); }
-          .width('100%').padding({ left: 16, right: 16 }).backgroundColor(this.theme.bgCard).borderRadius(20)
-          .id('settings-item-developer').onAreaChange((): void => { this.locateItem_('developer'); });
-      }
+      SettingsGroup({ title: '帧率与刷新率', theme: this.theme, content: (): void => { this.DisplayContent_(); } });
+      SettingsGroup({ title: '图形与画面', theme: this.theme, content: (): void => { this.GraphicsContent_(); } });
     }.width('100%');
   }
   @Builder
   private DisplayContent_() {
-    SettingsValueRow({ title: '系统调度帧率上限', value: this.ohosFrameRateCap === 0 ? '自动' : this.ohosFrameRateCap + ' Hz',
+    SettingsValueRow({ title: '系统调度帧率上限', description: '仅调整系统调度，不改变游戏内的最大帧率',
+      value: this.ohosFrameRateCap === 0 ? '自动' : this.ohosFrameRateCap + ' Hz',
       theme: this.theme, controlId: 'settings-item-frame-rate', highlighted: this.highlightedItem === 'frame-rate',
       onLayout: (): void => { this.locateItem_('frame-rate'); }, onAction: (): void => { this.openSheet_('frame'); } });
     if (this.hasItem_('fixed-refresh-rate')) {
       SettingsDivider({ theme: this.theme });
-      SettingsValueRow({ title: '游戏屏幕刷新率',
+      SettingsValueRow({ title: '游戏屏幕刷新率', description: '游戏在前台时请求的屏幕刷新率',
         value: this.ohosFixedRefreshRate === 0 ? '不固定' : this.ohosFixedRefreshRate + ' Hz',
         theme: this.theme, controlId: 'settings-item-fixed-refresh-rate',
         highlighted: this.highlightedItem === 'fixed-refresh-rate',
         onLayout: (): void => { this.locateItem_('fixed-refresh-rate'); },
         onAction: (): void => { this.openSheet_('fixed-refresh-rate'); } });
     }
+  }
+  /** 每次回到分区都从偏好所有者读取全局值，不能拿当前游戏版本的覆盖值做摘要。 */
+  private resolutionLabel_(): string {
+    try {
+      const settings = this.readCommittedSettings('resolution');
+      if (settings['confirmed'] === true && typeof settings['effective'] === 'number') {
+        // 旧参数可能含小数，隐藏二进制浮点尾差，保留有意义的小数位。
+        return String(Math.round((settings['effective'] as number) * 100) / 100) + '%';
+      }
+    } catch (_) { /* 查询失败时仍允许进入详情重试，不把未知值显示成 100%。 */ }
+    return '查看';
+  }
+  @Builder
+  private GraphicsContent_() {
+    MobileglRendererSettings({ theme: this.theme, mcDir: this.mcDir, mcVersion: this.mcVersion, compact: true,
+      highlighted: this.highlightedItem === 'graphics', onOpen: (): void => { this.selectSection_('graphics'); } })
+      .onAreaChange((): void => { this.locateItem_('graphics'); });
     SettingsDivider({ theme: this.theme });
-    SettingsValueRow({ title: '游戏语言', value: gameLanguageLabel(this.gameLanguage),
-      theme: this.theme, controlId: 'settings-item-language', highlighted: this.highlightedItem === 'language',
-      onLayout: (): void => { this.locateItem_('language'); }, onAction: (): void => { this.openSheet_('language'); } });
+    SettingsValueRow({ title: '游戏分辨率', description: '全局渲染比例，可在版本详情单独设置', value: this.resolutionLabel_(),
+      theme: this.theme, controlId: 'settings-item-resolution',
+      onAction: (): void => { this.selectSection_('resolution'); } });
   }
+
+  /** 移动布局与输入设备保持原产品准入；蓝牙和麦克风使用各自的系统授权流程。 */
   @Builder
-  private InputContent_() {
-    SettingsValueRow({ title: '手感与输入', description: '视角与触觉反馈', showIcon: true, icon: AppIconName.GameController,
-      theme: this.theme, controlId: 'settings-item-input', highlighted: this.highlightedItem === 'input',
-      onLayout: (): void => { this.locateItem_('input'); }, onAction: (): void => {
-        this.getUIContext().getRouter().pushUrl({ url: 'pages/LayoutEditorPage', params: { settingsOnly: true } })
-          .catch((): void => { this.navigationError_(); });
-      } });
+  private Controls_() {
+    Column({ space: 24 }) {
+      if (ProductInputProfile.supportsTouchLayouts()) {
+        ProductTouchSettings({ theme: this.theme, highlightedItem: this.highlightedItem,
+          onLocate: (id: string): void => { this.locateItem_(id); },
+          onOpen: (id: string): void => { this.openControlPage_(id); },
+          onGuide: (): void => { this.requestTouchGuide_(); } });
+      }
+      SettingsGroup({ title: '模组与设备权限', theme: this.theme, content: (): void => { this.Permissions_(); } });
+    }.width('100%');
+  }
+
+  @Builder
+  private Permissions_() {
+    ModAudioSettings({ theme: this.theme, highlighted: this.highlightedItem === 'mod-audio',
+      onLayout: (): void => { this.locateItem_('mod-audio'); } });
     SettingsDivider({ theme: this.theme });
-    Column() { ProductTouchSettings({ theme: this.theme }); }.width('100%')
-      .onAreaChange((): void => { this.locatePending_(); });
-  }
-  @Builder
-  private TouchHelp_() {
-    Column({ space: 16 }) {
-      Text('触控操作帮助').fontSize(16).fontColor(this.theme.textPrimary).width('100%');
-      SettingsHint({ text: '进入游戏世界后，使用真正的摇杆、物品栏和菜单学习操作。', theme: this.theme });
-      Button('进入游戏后开始引导').width('100%').height(48).fontSize(16).fontColor(this.theme.actionText)
-        .backgroundColor(this.theme.primaryLight).onClick((): void => { this.requestTouchGuide_(); });
-    }.width('100%').padding(20).backgroundColor(this.highlightedItem === 'touch-help' ? this.theme.primaryLight : Color.Transparent)
-      .id('settings-item-touch-help').onAreaChange((): void => { this.locateItem_('touch-help'); });
-  }
-  @Builder
-  private WindowContent_() {
-    SettingsValueRow({ title: ProductInputProfile.selection().desktopWindow ? '独立游戏窗口' : '游戏窗口',
-      description: ProductInputProfile.selection().desktopWindow ? '游戏在独立进程和窗口运行，可调整大小、最小化或全屏' : '游戏在启动器窗口内运行',
-      value: ProductInputProfile.selection().desktopWindow ? '独立窗口' : '启动器窗口', theme: this.theme, interactive: false,
-      controlId: 'settings-item-window', onLayout: (): void => { this.locateItem_('window'); } });
+    BluetoothMidiPermissionSettings({ theme: this.theme, highlighted: this.highlightedItem === 'bluetooth-midi' })
+      .id('settings-item-bluetooth-midi').onAreaChange((): void => { this.locateItem_('bluetooth-midi'); });
   }
 
   @Builder
   private Appearance_() {
     Column({ space: 24 }) {
       SettingsGroup({ title: '外观', theme: this.theme, content: (): void => { this.ThemeContent_(); } });
+      // 快捷入口和搜索都要从分组标题开始定位，不能让标题被固定搜索栏裁掉。
+      Column() {
+        SettingsGroup({ title: '背景画廊', theme: this.theme, content: (): void => { this.GalleryContent_(); } });
+      }.width('100%').id('settings-item-background-gallery')
+        .onAreaChange((): void => { this.locateItem_('background-gallery'); });
       SettingsGroup({ title: '手机面板', theme: this.theme, content: (): void => { this.PhoneSheetHeightContent_(); } });
       Column() {
         ImmersiveLightSettings({ theme: this.theme, preferences: this.immersiveLight,
           saving: this.immersiveLightSaving, hasPresets: this.immersiveLightHasPresets,
           status: this.immersiveLightStatus, saveError: this.immersiveLightSaveError,
+          highlightedItem: this.highlightedItem, onLocate: (id: string): void => { this.locateItem_(id); },
           onChange: (next: ImmersiveLightPreferences): void => { this.onImmersiveLightChange(next); } });
       }.width('100%').id('settings-item-immersive').onAreaChange((): void => { this.locateItem_('immersive'); });
     }.width('100%');
   }
+  /** 总览和搜索均定位到外观分区内的同一个画廊，不另建设置路由。 */
+  @Builder
+  private GalleryContent_() {
+    Column() {
+      ShoreGallery({ theme: this.theme, boat: this.sceneBoat, plain: this.scenePlain,
+        light: this.sceneLight, automatic: this.sceneAutomatic, saving: this.sceneSaving,
+        onChoice: (choice: string): void => { this.onSceneChoice(choice); } });
+    }.width('100%').backgroundColor(this.highlightedItem === 'background-gallery' ? this.theme.primaryLight : Color.Transparent);
+  }
+
   /** 与搜索目录使用同一锚点；组件只持滑动草稿，确认值和保存仍来自 Index。 */
   @Builder
   private PhoneSheetHeightContent_() {
@@ -1416,52 +1721,61 @@ export struct SettingsTab {
   @Builder
   private Downloads_() {
     Column({ space: 24 }) {
-      SettingsGroup({ title: '下载源', theme: this.theme, content: (): void => { this.SourcesContent_(); } });
-      SettingsHint({ text: this.accelDownload
-        ? '加速开启时正文仅用源站，网关不可用时仍回源站；关闭后使用保存的来源偏好。CurseForge 列表元数据仍由 MCIM 提供。'
-        : '关闭加速时按保存偏好下载；源站模式保留原始地址，自动模式由引擎按实际传输表现选择。CurseForge 列表元数据仍由 MCIM 提供。', theme: this.theme });
+      Column({ space: 10 }) {
+        SettingsGroup({ title: '下载来源', theme: this.theme, content: (): void => { this.SourcesContent_(); } });
+        SettingsHint({ text: this.accelDownload && DistributionPolicy.allowPublisherServices()
+          ? '加速不可用时直连源站。CurseForge 列表始终由 MCIM 提供。'
+          : '自动模式按下载表现选择来源。CurseForge 列表由 MCIM 提供。', theme: this.theme });
+      }.width('100%');
       SettingsGroup({ title: '下载偏好', theme: this.theme, content: (): void => { this.DownloadOptions_(); } });
       if (this.canRunGame) {
         SettingsGroup({ title: 'JDK 更新', theme: this.theme, content: (): void => { this.JdkUpdateContent_(); } });
-        if (this.jdkChannel === 'preview') SettingsHint({ text: '预览包包含较新的修复，仍需更多设备和模组验证。现有 JDK 可继续使用。', theme: this.theme });
       }
-      SettingsGroup({ title: '存储', theme: this.theme, content: (): void => { this.StorageContent_(); } });
-      SettingsHint({ text: '切换前可选择复制现有游戏数据；原位置的数据继续保留。', theme: this.theme });
+      SettingsGroup({ title: '游戏数据', theme: this.theme, content: (): void => { this.StorageContent_(); } });
     }.width('100%');
   }
+
+  /** 加速仅改变实际传输路径，来源行继续显示可编辑的保存偏好。 */
   @Builder
   private SourcesContent_() {
-    // 开启加速时展示的是为关闭后保存的偏好；不能改写它来实现临时的源站约束。
-    SettingsValueRow({ title: this.accelDownload ? '游戏下载源（关闭加速后）' : '游戏下载源', value: this.sourceLabel_(this.mcSource), theme: this.theme,
-      controlId: 'settings-item-mc-source', highlighted: this.highlightedItem === 'mc-source',
-      onLayout: (): void => { this.locateItem_('mc-source'); }, onAction: (): void => { this.openSheet_('mc-source'); } });
-    if (this.canRunGame) {
-      SettingsDivider({ theme: this.theme });
-      SettingsValueRow({ title: 'JDK 下载源', value: this.sourceLabel_(this.jdkSource), theme: this.theme,
-        controlId: 'settings-item-jdk-source', highlighted: this.highlightedItem === 'jdk-source',
-        onLayout: (): void => { this.locateItem_('jdk-source'); }, onAction: (): void => { this.openSheet_('jdk-source'); } });
-    }
-    SettingsDivider({ theme: this.theme });
-    SettingsValueRow({ title: this.accelDownload ? '模组数据源（关闭加速后）' : '模组数据源', value: this.sourceLabel_(this.modSource), theme: this.theme,
-      controlId: 'settings-item-mod-source', highlighted: this.highlightedItem === 'mod-source',
-      onLayout: (): void => { this.locateItem_('mod-source'); }, onAction: (): void => { this.openSheet_('mod-source'); } });
-  }
-  @Builder
-  private DownloadOptions_() {
     if (DistributionPolicy.allowPublisherServices()) {
       SettingsToggleRow({ title: '加速下载', description: this.accelHint_(), value: this.accelDownload,
         theme: this.theme, controlId: 'settings-item-acceleration', highlighted: this.highlightedItem === 'acceleration',
         onLayout: (): void => { this.locateItem_('acceleration'); }, onChange: (value: boolean): void => { this.onAccelDownloadChange(value); } });
       SettingsDivider({ theme: this.theme });
     }
+    SettingsValueRow({ title: '游戏下载源', value: this.sourceLabel_(this.mcSource), theme: this.theme,
+      description: this.accelDownload && DistributionPolicy.allowPublisherServices() ? '关闭加速后使用' : '',
+      controlId: 'settings-item-mc-source', highlighted: this.highlightedItem === 'mc-source',
+      onLayout: (): void => { this.locateItem_('mc-source'); }, onAction: (): void => { this.openSheet_('mc-source'); } });
+    SettingsDivider({ theme: this.theme });
+    SettingsValueRow({ title: '模组数据源', value: this.sourceLabel_(this.modSource), theme: this.theme,
+      description: this.accelDownload && DistributionPolicy.allowPublisherServices() ? '关闭加速后使用' : '',
+      controlId: 'settings-item-mod-source', highlighted: this.highlightedItem === 'mod-source',
+      onLayout: (): void => { this.locateItem_('mod-source'); }, onAction: (): void => { this.openSheet_('mod-source'); } });
+    if (this.canRunGame) {
+      SettingsDivider({ theme: this.theme });
+      SettingsValueRow({ title: 'JDK 下载源', value: this.sourceLabel_(this.jdkSource), theme: this.theme,
+        controlId: 'settings-item-jdk-source', highlighted: this.highlightedItem === 'jdk-source',
+        onLayout: (): void => { this.locateItem_('jdk-source'); }, onAction: (): void => { this.openSheet_('jdk-source'); } });
+      if (DistributionPolicy.allowPublisherServices()) {
+        SettingsDivider({ theme: this.theme });
+        // 与加速时允许使用的同构建缓存分开，开关只控制独立 JDK 来源。
+        SettingsToggleRow({ title: '使用 AMCL 的 JDK 下载服务', description: '关闭加速后，可将 AMCL 服务器选为 JDK 下载源',
+          value: this.jdkWebEnabled, theme: this.theme, controlId: 'settings-item-jdk-web', highlighted: this.highlightedItem === 'jdk-web',
+          onLayout: (): void => { this.locateItem_('jdk-web'); }, onChange: (value: boolean): void => { this.onJdkWebChange(value); } });
+      }
+    }
+  }
+  @Builder
+  private DownloadOptions_() {
     SettingsToggleRow({ title: '缓存远程元数据', description: '减少重复请求，更快打开项目详情', value: this.cacheRemoteMeta,
       theme: this.theme, controlId: 'settings-item-remote-cache', highlighted: this.highlightedItem === 'remote-cache',
       onLayout: (): void => { this.locateItem_('remote-cache'); }, onChange: (value: boolean): void => { this.onCacheRemoteMetaChange(value); } });
     SettingsDivider({ theme: this.theme });
-    Column() {
-      SettingsValueRow({ title: '并发下载数', description: '由下载引擎自动管理', value: '自动', interactive: false, theme: this.theme });
-    }.width('100%').id('settings-item-download-concurrency')
-      .onAreaChange((): void => { this.locateItem_('download-concurrency'); });
+    SettingsValueRow({ title: '并发下载数', value: '自动管理', interactive: false, theme: this.theme,
+      controlId: 'settings-item-download-concurrency', highlighted: this.highlightedItem === 'download-concurrency',
+      onLayout: (): void => { this.locateItem_('download-concurrency'); } });
   }
   @Builder
   private JdkUpdateContent_() {
@@ -1478,26 +1792,21 @@ export struct SettingsTab {
         theme: this.theme, onChange: (value: boolean): void => { this.onJdkAutoCheckChange(value); } });
       SettingsDivider({ theme: this.theme });
       SettingsValueRow({ title: '更新通道', value: this.jdkChannel === 'preview' ? '预览' : '稳定', theme: this.theme,
+        description: this.jdkChannel === 'preview' ? '预览包仍在验证，现有 JDK 可继续使用' : '',
         onAction: (): void => { this.openSheet_('jdk-channel'); } });
-      if (DistributionPolicy.allowPublisherServices()) {
-        SettingsDivider({ theme: this.theme });
-      // 此保存值仅决定关闭网关时的独立来源；开启网关可使用同官方构建的第一方缓存，
-      // 无需为临时路由改写该偏好，关闭网关后仍可恢复用户选择。
-      SettingsToggleRow({ title: '启用 AMCL 服务器', description: '用于关闭加速后的独立来源；加速开启可使用同构建第一方缓存', value: this.jdkWebEnabled,
-          theme: this.theme, onChange: (value: boolean): void => { this.onJdkWebChange(value); } });
-      }
     }.width('100%').backgroundColor(this.highlightedItem === 'jdk-update' ? this.theme.primaryLight : Color.Transparent)
       .id('settings-item-jdk-update').onAreaChange((): void => { this.locateItem_('jdk-update'); });
   }
   @Builder
   private StorageContent_() {
     SettingsValueRow({ title: '游戏数据位置', description: this.storageLocation === 'external' ? '外部存储 · 卸载后保留' : '应用私有 · 卸载时删除',
-      showIcon: true, icon: AppIconName.Folder, theme: this.theme,
+      theme: this.theme,
       controlId: 'settings-item-storage', highlighted: this.highlightedItem === 'storage',
       onLayout: (): void => { this.locateItem_('storage'); }, onAction: (): void => { this.openSheet_('storage'); } });
-    if (this.storageLocation === 'external' && this.externalPathHint.length > 0) {
-      Column() { SettingsHint({ text: this.externalPathHint, theme: this.theme }); }
-        .width('100%').padding({ left: 16, right: 16, bottom: 16 });
+    // 管理态仍保留独立的文件归属入口，不重复挂载第二个隔离开关。
+    if (this.canRunGame) {
+      SettingsDivider({ theme: this.theme });
+      this.IsolationContent_();
     }
   }
 
@@ -1505,10 +1814,15 @@ export struct SettingsTab {
   private Support_() {
     Column({ space: 24 }) {
       SettingsGroup({ title: '日志', theme: this.theme, content: (): void => { this.LogEntries_(); } });
-      SettingsGroup({ title: '保留策略', theme: this.theme, content: (): void => { this.Retention_(); } });
-      SettingsHint({ text: '减少保留数量前会确认清理范围。运行中的记录与在线分享继续受到保护。', theme: this.theme });
-      SettingsGroup({ title: '帮助', theme: this.theme, content: (): void => { this.HelpContent_(); } });
-      if (!DistributionPolicy.isStore()) SettingsGroup({ title: '支持', theme: this.theme, content: (): void => { this.SupportContent_(); } });
+      Column({ space: 10 }) {
+        SettingsGroup({ title: '日志保留', theme: this.theme, content: (): void => { this.Retention_(); } });
+        SettingsHint({ text: '减少保留数量前会确认清理范围。运行中的记录与在线分享继续受到保护。', theme: this.theme });
+      }.width('100%');
+      SettingsGroup({ title: '诊断工具', theme: this.theme, content: (): void => { this.Diagnostics_(); } });
+      if (!DistributionPolicy.isStore()) {
+        SettingsGroup({ title: '使用帮助', theme: this.theme, content: (): void => { this.HelpContent_(); } });
+        SettingsGroup({ title: '反馈与支持', theme: this.theme, content: (): void => { this.SupportContent_(); } });
+      }
     }.width('100%');
   }
   @Builder
@@ -1516,39 +1830,51 @@ export struct SettingsTab {
     SettingsValueRow({ title: '活动账本', description: '从一次游戏或下载找到对应记录', showIcon: true, icon: AppIconName.History,
       theme: this.theme, onAction: (): void => { this.openLedger_(); } });
     SettingsDivider({ theme: this.theme });
-    SettingsValueRow({ title: '启动器运行日志', value: '查看', theme: this.theme, controlId: 'settings-item-launcher-log',
+    SettingsValueRow({ title: '启动器运行日志', showIcon: true, icon: AppIconName.Document, theme: this.theme, controlId: 'settings-item-launcher-log',
       highlighted: this.highlightedItem === 'launcher-log', onLayout: (): void => { this.locateItem_('launcher-log'); },
       onAction: (): void => { this.onOpenLog(); } });
     SettingsDivider({ theme: this.theme });
-    SettingsValueRow({ title: '应用诊断摘要', value: '复制脱敏摘要', trailingIcon: AppIconName.Copy, actionValue: true, theme: this.theme,
-      controlId: 'settings-item-diagnostics', highlighted: this.highlightedItem === 'diagnostics',
-      onLayout: (): void => { this.locateItem_('diagnostics'); }, onAction: (): void => { this.onExportLog(); } });
-    SettingsDivider({ theme: this.theme });
-    SettingsValueRow({ title: '最近游戏的完整日志', value: '查看', theme: this.theme, controlId: 'settings-item-game-log',
+    SettingsValueRow({ title: '最近游戏的完整日志', showIcon: true, icon: AppIconName.Game, theme: this.theme, controlId: 'settings-item-game-log',
       highlighted: this.highlightedItem === 'game-log', onLayout: (): void => { this.locateItem_('game-log'); },
       onAction: (): void => { this.onOpenGameLog(); } });
   }
   @Builder
   private Retention_() {
-    Column() { LogRetentionSettings({ theme: this.theme }); }.width('100%').padding(20)
+    // 滑杆及说明的内边距由日志组件统一提供，外层只负责定位和高亮。
+    Column() { LogRetentionSettings({ theme: this.theme }); }.width('100%')
+      .backgroundColor(this.highlightedItem === 'retention' ? this.theme.primaryLight : Color.Transparent)
       .id('settings-item-retention').onAreaChange((): void => { this.locateItem_('retention'); });
   }
+  /** 统一从设置、搜索和机器入口抵达同一提醒设置。 */
+  private async openMessagePreferences_():Promise<void>{
+    await this.getUIContext().getRouter().pushUrl({url:'pages/MessageCenterPage',params:{'preferences':true}});
+  }
   @Builder
-  private HelpContent_() {
-    SettingsValueRow({ title: '网络检测', description: '下载或搜索失败时，检查来源可达性', showIcon: true, icon: AppIconName.Search,
+  private Diagnostics_() {
+    SettingsValueRow({ title: '应用诊断摘要', value: '复制脱敏摘要', trailingIcon: AppIconName.Copy, actionValue: true, theme: this.theme,
+      controlId: 'settings-item-diagnostics', highlighted: this.highlightedItem === 'diagnostics',
+      onLayout: (): void => { this.locateItem_('diagnostics'); }, onAction: (): void => { this.onExportLog(); } });
+    SettingsDivider({ theme: this.theme });
+    SettingsValueRow({ title: '网络检测', description: '下载或搜索失败时，检查来源可达性',
       theme: this.theme, controlId: 'settings-item-network', highlighted: this.highlightedItem === 'network',
       onLayout: (): void => { this.locateItem_('network'); },
       onAction: (): void => { AppStorage.setOrCreate('amcl_open_netdiag_nonce', Date.now()); } });
-    if (!DistributionPolicy.isStore()) {
+    if (this.hasItem_('developer')) {
       SettingsDivider({ theme: this.theme });
-      SettingsValueRow({ title: '怎么安装', value: 'HoKit 侧载教程', theme: this.theme, controlId: 'settings-item-install-help',
-        highlighted: this.highlightedItem === 'install-help', onLayout: (): void => { this.locateItem_('install-help'); },
-        onAction: (): void => { this.openHelp_(true); } });
-      SettingsDivider({ theme: this.theme });
-      SettingsValueRow({ title: 'JIT 的解决办法', value: '查看帮助', theme: this.theme, controlId: 'settings-item-jit-help',
-        highlighted: this.highlightedItem === 'jit-help', onLayout: (): void => { this.locateItem_('jit-help'); },
-        onAction: (): void => { this.openHelp_(false); } });
+      Column() { ProductDeveloperSettings({ theme: this.theme }); }.width('100%')
+        .backgroundColor(this.highlightedItem === 'developer' ? this.theme.primaryLight : Color.Transparent)
+        .id('settings-item-developer').onAreaChange((): void => { this.locateItem_('developer'); });
     }
+  }
+  @Builder
+  private HelpContent_() {
+    SettingsValueRow({ title: '安装教程', description: '使用 HoKit 侧载 AMCL', showIcon: true, icon: AppIconName.Download,
+      theme: this.theme, controlId: 'settings-item-install-help', highlighted: this.highlightedItem === 'install-help',
+      onLayout: (): void => { this.locateItem_('install-help'); }, onAction: (): void => { this.openHelp_(true); } });
+    SettingsDivider({ theme: this.theme });
+    SettingsValueRow({ title: 'JIT 使用帮助', description: '解决游戏启动时 JIT 不可用的问题', showIcon: true, icon: AppIconName.Help,
+      theme: this.theme, controlId: 'settings-item-jit-help', highlighted: this.highlightedItem === 'jit-help',
+      onLayout: (): void => { this.locateItem_('jit-help'); }, onAction: (): void => { this.openHelp_(false); } });
   }
   @Builder
   private SupportContent_() {
@@ -1574,10 +1900,13 @@ export struct SettingsTab {
   private SheetContent_() {
     Column({ space: 0 }) {
       Scroll() {
-        Column({ space: 20 }) {
+        Column({ space: this.phoneLandscape_() ? 12 : 20 }) {
+          if (this.phoneLandscape_() && this.sheetError.length > 0) {
+            SettingsHint({ text: this.sheetError, theme: this.theme, isError: true });
+          }
           if (this.sheetKind === 'jvm') {
             SettingsHint({ text: '全局默认值。单个版本的参数会在其后追加，优先级更高。', theme: this.theme });
-            TextArea({ text: this.jvmArgsDraft, placeholder: '留空使用默认配置' }).width('100%').height(160)
+            TextArea({ text: this.jvmArgsDraft, placeholder: '留空使用默认配置' }).width('100%').height(this.phoneLandscape_() ? 104 : 160)
               .fontSize(16).fontColor(this.theme.textPrimary).backgroundColor(this.theme.bgCard).borderRadius(16)
               .enabled(!this.jvmSaving).id('settings-jvm-draft')
               .onChange((value: string): void => { this.jvmArgsDraft = value; this.sheetError = ''; });
@@ -1611,6 +1940,11 @@ export struct SettingsTab {
             }.width('100%').backgroundColor(this.theme.bgCard).borderRadius(20).clip(true);
             if (this.sheetKind === 'storage') {
               Column({ space: 12 }) {
+                if (this.externalAvailable && this.externalPathHint.length > 0) {
+                  Text('外部存储路径').fontSize(16).fontColor(this.theme.textPrimary).width('100%');
+                  SettingsHint({ text: this.externalPathHint, theme: this.theme });
+                  SettingsDivider({ theme: this.theme });
+                }
                 Text('切换数据位置').fontSize(16).fontColor(this.theme.textPrimary).width('100%');
                 SettingsHint({ text: '迁移数据：复制现有版本、存档和模组到新位置，原位置的数据仍会保留。', theme: this.theme });
                 SettingsHint({ text: '仅切换：直接使用新位置；尚未复制的数据不会在新位置显示。', theme: this.theme });
@@ -1620,14 +1954,19 @@ export struct SettingsTab {
         }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 20 });
       }.width('100%').layoutWeight(1);
       Column({ space: 12 }) {
-        if (this.sheetError.length > 0) SettingsHint({ text: this.sheetError, theme: this.theme, isError: true });
+        if (!this.phoneLandscape_() && this.sheetError.length > 0) SettingsHint({ text: this.sheetError, theme: this.theme, isError: true });
         if (this.sheetKind === 'storage') {
-          Button('迁移数据并切换').width('100%').height(48).fontSize(16).fontColor(Color.White)
-            .backgroundColor(this.theme.actionPrimary).id('settings-storage-copy')
-            .onClick((): void => { this.confirmStorage_(true); });
-          Button('仅切换，不复制').width('100%').height(48).fontSize(16).fontColor(this.theme.actionText)
-            .backgroundColor(this.theme.primaryLight).id('settings-storage-switch')
-            .onClick((): void => { this.confirmStorage_(false); });
+          // 矮面板只保留一行操作区，两个选择仍走原来的显式确认与退出事务。
+          Flex({ direction: this.phoneLandscape_() ? FlexDirection.Row : FlexDirection.Column,
+            justifyContent: FlexAlign.SpaceBetween }) {
+            Button('迁移数据并切换').width(this.phoneLandscape_() ? '48%' : '100%').height(48).fontSize(16).fontColor(Color.White)
+              .backgroundColor(this.theme.actionPrimary).id('settings-storage-copy')
+              .onClick((): void => { this.confirmStorage_(true); });
+            Button('仅切换，不复制').width(this.phoneLandscape_() ? '48%' : '100%').height(48).fontSize(16).fontColor(this.theme.actionText)
+              .backgroundColor(this.theme.primaryLight).id('settings-storage-switch')
+              .margin({ top: this.phoneLandscape_() ? 0 : 12 })
+              .onClick((): void => { this.confirmStorage_(false); });
+          }.width('100%').height(this.phoneLandscape_() ? 48 : 108);
         } else if (this.sheetKind === 'jvm') {
           Row({ space: 12 }) {
             Button('取消').layoutWeight(1).height(48).fontSize(16).fontColor(this.theme.actionText)
@@ -1642,7 +1981,8 @@ export struct SettingsTab {
             .backgroundColor(this.theme.actionPrimary).id('settings-choice-confirm')
             .onClick((): void => { this.confirmChoice_(); });
         }
-      }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: Math.max(16, this.bottomSafeHeight) });
+      }.width('100%').padding({ left: 16, right: 16, top: this.phoneLandscape_() ? 4 : 12,
+        bottom: this.phoneLandscape_() ? 12 : Math.max(16, this.bottomSafeHeight) });
     }.width('100%').height('100%');
   }
 }

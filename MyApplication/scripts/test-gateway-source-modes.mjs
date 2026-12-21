@@ -200,9 +200,22 @@ const MR=load('mods/src/main/ets/ModrinthRepository.ets').ModrinthRepository;
 let mrMode=mr.ModrinthSourceMode.MCIM_FIRST;
 const mr304manager={...manager,async fetchTextEx(...args){records.push(args);mrMode=mr.ModrinthSourceMode.OFFICIAL_ONLY;return records.length===mrStart+1?{statusCode:304,headers:{},body:''}:{statusCode:200,headers:{},body:'fresh-mr'};}};
 const mrRepo=new MR(mr304manager,cache,()=>mrMode,'AMCL-fixture',()=>true),mrStart=records.length;
-check('real MR 304 recovery body',await mrRepo.cachedFetch({primary:'https://mod.mcimirror.top/modrinth/v2/project/p',mirrors:['https://api.modrinth.com/v2/project/p']},0),'fresh-mr');
+check('real MR 304 recovery body',await mrRepo.cachedFetch({primary:'https://mod.mcimirror.top/modrinth/v2/project/p',mirrors:['https://api.modrinth.com/v2/project/p']},0,body=>body),'fresh-mr');
 check('MR strict after await revokes old mirror plan',records.slice(mrStart).map(x=>[x[0],x[1]]),[['https://mod.mcimirror.top/modrinth/v2/project/p',['https://api.modrinth.com/v2/project/p']],['https://api.modrinth.com/v2/project/p',[]]]);
 check('MR initial and recovery explicit public opt-in',records.slice(mrStart).map(x=>x[5]),[true,true]);
+// 原查询被错误页污染后，重试必须真的访问来源；旧坏缓存不会发送错误验证器。
+for(const poisoned of [false,true]){
+  let disk=poisoned?'old maintenance':null,loads=0;
+  const good=JSON.stringify({hits:[],total_hits:0,offset:0,limit:20});
+  const repository=new MR({isCaBundleInitialized:()=>true,async fetchTextEx(_p,_m,_t,h){
+    assert.equal(h['If-None-Match'],undefined);
+    return {statusCode:200,headers:{},body:++loads===1&&!poisoned?'maintenance':good};
+  }},{get:()=>disk,getMeta:()=>null,put:(_k,v)=>{disk=v;}},()=>mr.ModrinthSourceMode.OFFICIAL_ONLY,'test',()=>true);
+  const query={query:'example',kind:'mod',loaders:[],categories:[],offset:0,pageSize:20,sortBy:'relevance'};
+  if(!poisoned){await assert.rejects(repository.search(query));assert.equal(disk,null);}
+  assert.equal((await repository.search(query)).totalHits,0);assert.equal(disk,good);
+  assert.equal(loads,poisoned?1:2);
+}
 const CF=load('mods/src/main/ets/CurseForgeRepository.ets').CurseForgeRepository;
 const cfRepo=new CF(manager,cache,'AMCL-fixture',()=>true,()=>false,()=>cf.CurseForgeFileSourceMode.OFFICIAL_ONLY);
 responses.push({statusCode:200,headers:{},body:JSON.stringify({data:[],pagination:{index:0,pageSize:20,resultCount:0,totalCount:0}})});
@@ -238,10 +251,11 @@ async function verifyVersionBrowserCache() {
     assert.ok(replies.length > 0, 'unexpected manifest request ' + args[0]);
     return replies.shift();
   } };
-  let gateway = false;
+  let gateway = false, now = Date.now();
   const relayPort = { getRelayClient: () => ({ isEnabled: () => gateway }) };
   const networkPort = { DownloadManager: { instance: () => network } };
-  const fixture = environment({ commons: { BMCLAPI_BASE: 'https://bmclapi2.bangbang93.com' },
+  const fixture = environment({ globals: { Date: class extends Date { static now() { return now; } } },
+    commons: { BMCLAPI_BASE: 'https://bmclapi2.bangbang93.com' },
     imports: { './RelayClient': relayPort, '../download/RelayClient': relayPort,
       './DownloadManager': networkPort, '../download/DownloadManager': networkPort,
       './MetadataCacheStore': { getMetadataCacheStore: () => diskPort } }
@@ -285,8 +299,57 @@ async function verifyVersionBrowserCache() {
   check('unsolicited 304 must retry full body', (await browser.refreshVersionList()).latest.release, 'fixture-0');
   check('version browser repairs unconditional 304 at original official source',
     calls.slice(-2).map(call => call[0]), [address, address]);
+
+  // 请求按 A 发条件头。等待期间别的任务写入 B，旧 304 不能确认 B 的正文或刷新其年龄。
+  seed(address, 'condition-A', false, '"A"');
+  const callStart = calls.length;
+  let complete304;
+  replies.push(new Promise(resolve => { complete304 = resolve; }));
+  const racing = browser.refreshVersionList();
+  seed(address, 'concurrent-B', false, '"B"');
+  now += 7000;
+  replies.push({ statusCode: 200, body: JSON.stringify(manifest), headers: {} });
+  complete304({ statusCode: 304, body: '', headers: {} });
+  check('changed validator cannot authenticate replacement bytes with an older 304', (await racing).latest.release, 'fixture-0');
+  check('repair changed validator at same source without validators and within remaining timeout',
+    calls.slice(callStart).map(call => [call[0], call[2], call[3] ?? null]),
+    [[address, 30, { 'If-None-Match': '"A"' }], [address, 23, null]]);
 }
 await verifyVersionBrowserCache();
+// 翻译表的正文和条件头共用一次提交。重建模块模拟冷启动，网络和原子写入仅使用内存。
+{
+  const {makePureEtsLoader}=await import('./lib/load-pure-ets.mjs');
+  const disk=new Map();let reply='maintenance',validator='',writeFault=false;
+  const dir='/virtual/translations/', snapshot=dir+'mod.snapshot';
+  const mods=makePureEtsLoader({commons:{}})('mods/src/main/ets/ModTranslation.ets');
+  const ctx={filesDir:'/virtual',resourceManager:{getRawFileContent:async n=>Buffer.from(n.startsWith('moddata')?'demo@|测试模组\n1\n':'testpack@|测试整合包\n')}};
+  const ports={commons:{AppLogger:{warn(){},info(){}},DistributionPolicy:{allowPublisherServices:()=>true},AMCL_WEB_BASE:'https://example.invalid',
+      AtomicFileWriter:{write(file,data){if(writeFault)throw Error('disk full');disk.set(file,data);}}},
+    '@kit.ArkTS':{util:{TextDecoder:{create:()=>({decodeToString:bytes=>Buffer.from(bytes).toString('utf8')})}}},mods,
+    '@kit.CoreFileKit':{fileIo:{mkdirSync(){},accessSync:f=>disk.has(f),readTextSync:f=>disk.get(f)??''}},
+    '@kit.NetworkKit':{http:{RequestMethod:{GET:1},createHttp:()=>({destroy(){},async request(url,opt){
+      if(!url.endsWith('/mod.txt'))return {responseCode:503,header:{}};
+      validator=opt.header['If-None-Match']??'';
+      return {responseCode:200,result:reply,header:{etag:'good'}};
+    }})}}};
+  const prev=globalThis.AppStorage;globalThis.AppStorage={get:()=>ctx};
+  async function boot(){
+    const client=makePureEtsLoader(ports)('entry/src/main/ets/services/ModTranslationLoader.ets');
+    await client.loadModTranslationStores();await new Promise(done=>setImmediate(done));
+    return client.getCachedTranslationStores().mod;
+  }
+  try{
+    disk.set(dir+'mod.txt','maintenance');disk.set(dir+'mod.etag','stale');
+    assert.deepEqual((await boot()).resolveChineseSearch('测试模组').mrSlugs,['demo']);assert.equal(validator,'');
+    reply='next@|新译名\n1\n';assert.equal((await boot()).size(),1);
+    const good=disk.get(snapshot);assert.ok(good);
+    reply='maintenance';assert.deepEqual((await boot()).resolveChineseSearch('新译名').mrSlugs,['next']);
+    assert.equal(validator,'good');assert.equal(disk.get(snapshot),good);
+    writeFault=true;reply='other@|待保存\n1\n';assert.deepEqual((await boot()).resolveChineseSearch('新译名').mrSlugs,['next']);
+    assert.equal(disk.get(snapshot),good);
+  }finally{if(prev===undefined)delete globalThis.AppStorage;else globalThis.AppStorage=prev;}
+}
+
 const result={schema:'gateway-source-modes-host/v1',passed:cases.length,cases,metadataRequests:records.length};
 if(out){fs.mkdirSync(path.dirname(path.resolve(out)),{recursive:true});fs.writeFileSync(out,JSON.stringify(result,null,2));}
 console.log(JSON.stringify(result));

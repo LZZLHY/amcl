@@ -59,7 +59,7 @@ function fixture() {
     rootViewportUpdateTimer_: -1, registry: { removeListener() {} }, landscapeListener: null,
     getPrefManager_: () => ({ appUpdateChannel: 'stable', appUpdateLatestSeen: () => 0, appUpdateLatestName: () => '' }) });
   // 这些方法的业务与网关状态无关；仅作为真实生命周期方法调用的外部边界存在。
-  for (const name of ['onLauncherWorkVisibilityChanged_', 'markRuntimeAppVerified_',
+  for (const name of ['remoteStop_', 'onLauncherWorkVisibilityChanged_', 'markRuntimeAppVerified_',
     'consumeLastSession', 'onUpdateRecoveryRequested_', 'refreshStoreManager_', 'updateJdkReadyState',
     'refreshRecentActivities_', 'tryConsumeLayoutImport', 'onGraphicsRecoverySignal_', 'drainUpdateDialogs_',
     'showUpdateRecovery_', 'onOpenErrorSheetReq', 'onPendingToast', 'onOpenNetDiagReq', 'onDesktopLaunchError',

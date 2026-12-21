@@ -29,6 +29,22 @@ function seed(f, count, full = false) {
   return raw;
 }
 
+test('合法大布局导出保持 256 KiB 预算并可原样导入',async()=>{
+  const f=fixture();
+  try{
+    seed(f,1,true);const data=f.ownerData.get('control_layout'),layouts=JSON.parse(data.get('profiles'));
+    layouts[0].controls=layouts[0].controls.slice(0,200);data.set('profiles',JSON.stringify(layouts));
+    await f.owner.store.init(f.disk.context);
+    const profile=f.owner.store.getProfile('用户0');
+    assert.ok(Buffer.byteLength(JSON.stringify(profile,null,2))>262144);
+    const text=f.owner.store.exportToJson('用户0');
+    assert.ok(Buffer.byteLength(text)<=262144);
+    const review=f.owner.store.analyzeImport(text);assert.ok(review.ok,review.reason);
+    assert.equal(review.controlCount,profile.controls.length);
+    assert.equal(f.owner.store.analyzeImport(' '.repeat(262145)).ok,false);
+  }finally{f.disk.close();}
+});
+
 test('V2完整>128方案/>1MiB库启动，ticket有界、非active载荷懒读，parent不参与游戏内管理', async () => {
   const f = fixture();
   try {
@@ -110,7 +126,67 @@ test('V2删除后同名重建不能被旧child覆盖；回执失败重试不复�
     await f.owner.store.deleteProfile(conflict.name); f.disk.control.failWrite = undefined;
     assert.equal((await f.owner.journal.importPending(f.disk.context)).imported, 1);
     assert.equal(f.owner.store.getProfileNames().some(name => name.includes('游戏冲突')), false);
+    await f.owner.journal.importPending(f.disk.context);
+    assert(fs.existsSync(session(f)+'/root.json'),'回执失败后只能确认已合并，不得推测首次没有冲突');
   } finally { f.disk.close(); }
+});
+
+// 重放原审查的未编辑/已编辑两组和连续十张撤销票据。模拟锁、PID、未知来源及真实 unlink 故障。
+test('V2 只回收无待办和身份明确的已结束会话，连续撤销不会累积冻结目录', async () => {
+  for (const edited of [false,true]) {
+    const f = fixture();
+    try {
+      seed(f,2); await f.launchV2();
+      const ctx=f.disk.context, base=ctx.filesDir+'/game-layout-v2', original=session(f);
+      if (edited) {
+        const profile=f.child.store.getProfile('用户0'); profile.lookSensitivity=1.35;
+        assert.equal(await f.child.store.saveProfile(profile),true);
+      }
+      assert.equal((await f.owner.journal.importPending(ctx)).deferred,true);
+      f.state.lock=0; f.state.childAlive=1;
+      const result=await f.owner.journal.importPending(ctx);
+      assert.equal(result.imported,edited?1:0);
+      assert(fs.existsSync(original+'/root.json'));
+      f.state.childAlive=-1;
+      await f.owner.journal.importPending(ctx); assert(fs.existsSync(original+'/root.json'));
+      f.state.childAlive=0;
+      fs.writeFileSync(original+'/foreign.txt','not owned');
+      await f.owner.journal.importPending(ctx);
+      assert.equal(fs.readFileSync(original+'/foreign.txt','utf8'),'not owned');
+      fs.unlinkSync(original+'/foreign.txt');
+      const unlink=f.disk.kitFs.unlinkSync;
+      let failed=false;
+      f.disk.kitFs.unlinkSync=file=>{
+        if(!failed && file.includes('retired-')){failed=true;throw Error('controlled unlink failure');}
+        return unlink(file);
+      };
+      await f.owner.journal.importPending(ctx);
+      assert(failed);f.disk.kitFs.unlinkSync=unlink;
+      await f.owner.journal.importPending(ctx);
+      assert.deepEqual(fs.readdirSync(base),[]);
+      if (edited) assert.equal(f.owner.store.getProfile('用户0').lookSensitivity,1.35);
+      // 只有过期票据自动撤销。有效的另一张票据和恢复失败时的未知原件不能被轮次清理带走。
+      const expired=await f.owner.snapshot.prepare(ctx,100,'1.16.5',f.activity+21);
+      const file=ctx.filesDir+'/desktop-launch/'+expired.id+'.json';
+      const old=JSON.parse(fs.readFileSync(file,'utf8'));old.createdAt=Date.now()-310000;fs.writeFileSync(file,JSON.stringify(old));
+      const active=await f.owner.snapshot.prepare(ctx,100,'1.16.5',f.activity+22);
+      assert(!fs.existsSync(base+'/'+expired.id));assert(!fs.existsSync(file));assert(fs.existsSync(base+'/'+active.id));
+      const rename=f.disk.kitFs.renameSync;
+      f.disk.kitFs.renameSync=(a,b)=>{if(b.includes('/retired-'))throw Error('controlled retire interruption');return rename(a,b);};
+      f.owner.snapshot.discard(ctx,active.id);
+      assert(fs.existsSync(base+'/'+active.id+'/retired.json'));
+      f.disk.kitFs.renameSync=rename;
+      await f.owner.journal.importPending(ctx);assert.deepEqual(fs.readdirSync(base),[]);
+      for(let n=1;n<=10;n++){
+        const ref=await f.owner.snapshot.prepare(ctx,100,'1.16.5',f.activity+n);
+        await f.owner.journal.importPending(ctx);
+        assert.equal(f.owner.snapshot.pending(ctx,ref.id),true);
+        f.owner.snapshot.discard(ctx,ref.id);
+        assert.equal(f.owner.snapshot.pending(ctx,ref.id),false);
+        assert.deepEqual(fs.readdirSync(base),[]);
+      }
+    } finally { f.disk.close(); }
+  }
 });
 
 test('V2 ownerflush失败回滚，租约活跃延后，原文可重试且完整目录仍在', async () => {
@@ -159,10 +235,11 @@ test('R0/V2近16MiB旧库先备份迁目录，identity膨胀不突破XML，冷�
     const restarted = f.restartOwner(); await restarted.store.init(f.disk.context);
     assert.equal(restarted.store.getProfileNames().length, count + 2);
     assert.equal((await restarted.store.captureLaunchPreferences()).values.profiles, snapshot.values.profiles);
-    await f.launchV2(); assert.equal(f.child.xmlOpens(), 0); assert.equal(f.child.store.getProfileNames().length, count + 2);
+    // 真正由重建后的父进程派发并消费，不复用重启前的内存所有者。
+    await f.launchV2(restarted); assert.equal(f.child.xmlOpens(), 0); assert.equal(f.child.store.getProfileNames().length, count + 2);
     await f.child.store.deleteProfile('用户' + (count - 1)); f.state.lock = 0;
-    assert.equal((await f.owner.journal.importPending(f.disk.context)).imported, 1);
-    assert.equal(f.owner.store.getProfileNames().includes('用户' + (count - 1)), false);
+    assert.equal((await restarted.journal.importPending(f.disk.context)).imported, 1);
+    assert.equal(restarted.store.getProfileNames().includes('用户' + (count - 1)), false);
     const peak = process.resourceUsage().maxRSS;
     console.log(JSON.stringify({ evidence: 'layout-budget-host', rawBytes: Buffer.byteLength(raw), normalizedBytes,
       profiles: count + 2, beforeMaxRssKiB: beforePeak, maxRssKiB: peak, heapUsedBytes: process.memoryUsage().heapUsed,

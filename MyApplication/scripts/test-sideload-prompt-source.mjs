@@ -48,6 +48,11 @@ const checkerModule = load('update/src/main/ets/UpdateChecker.ets', {
 });
 const { SideloadUpdatePromptPolicy: Policy } = load('entry/src/main/ets/sideload/SideloadUpdatePromptPolicy.ets');
 const { UpdateChecker: Checker } = checkerModule;
+// 规则与目标核对均来自生产源码，平台不联网，候选由当前测试显式给定。
+const msgRules=load('entry/src/main/ets/announcements/MessageRules.ets',{update:load('update/src/main/ets/AppUpdatePolicy.ets')});
+const upgrade=load('entry/src/main/ets/announcements/UpgradePolicy.ets',{'@kit.CoreFileKit':{},commons,
+  'entry/ProductBuildProfile':{ProductBuildProfile:profile},update:checkerModule,'./MessageRules':msgRules,
+  './MessageLifecycle':{},'./AnnouncementTransport':{}});
 
 const productionAsset = { tag: 'v1.0.5', name: 'amcl-v1.0.5-sideload-unsigned.hap',
   url: 'https://github.com/LZZLHY/amcl/releases/download/v1.0.5/amcl-v1.0.5-sideload-unsigned.hap',
@@ -82,10 +87,10 @@ function page(blocked = false) {
   const dialogs = [], toasts = [], externalUrls = [];
   class Controller {
     constructor(options) { this.options = options; dialogs.push(this); }
-    open() { this.opened = true; }
+    open() { this.opened = true; this.options.onDidAppear?.(); }
     close() { this.closed = true; }
   }
-  const scope = { UpdateChecker: Checker, SideloadUpdatePromptPolicy: Policy,
+  const scope = { matchesTarget:upgrade.matchesTarget,titleOf:msgRules.titleOf,bodyOf:msgRules.bodyOf, UpdateChecker: Checker, SideloadUpdatePromptPolicy: Policy,
     DistributionPolicy: commons.DistributionPolicy,
     ProductBuildProfile: profile, UpdatePromptPresenter: presenter, AppStorage: { get: () => true },
     AppLogger: logger, CustomDialogController: Controller, UpdateDialog: options => options,
@@ -94,8 +99,10 @@ function page(blocked = false) {
   const instance = new scope.Harness();
   const preferences = { appUpdateChannel:'stable',lastUpdateCheckAt:0,latestSeenVersionCode:0,updatePromptDeferredAt:0,
     appUpdateLastCheck(){return this.lastUpdateCheckAt;},appUpdateLatestSeen(){return this.latestSeenVersionCode;},appUpdateLatestName(){return '';},appUpdateDeferredAt(){return this.updatePromptDeferredAt;},
-    rememberAppUpdate(_p,_c,code){this.latestSeenVersionCode=code;this.lastUpdateCheckAt=Date.now();},deferAppUpdate(){this.updatePromptDeferredAt=Date.now();} };
-  Object.assign(instance, { updateDialogCtrl_: blocked ? {} : null, pendingAppUpdate_: null,
+    appUpdateTarget(){return this.target??'';},
+    rememberAppUpdate(_p,_c,code,target){this.target=target;this.latestSeenVersionCode=code;this.lastUpdateCheckAt=Date.now();},deferAppUpdate(){this.updatePromptDeferredAt=Date.now();} };
+  Object.assign(instance, { announcements_:{upgrade:new upgrade.UpgradePolicy(),english:()=>false,suppress(){instance.suppressed=true;}},
+    shownUpdateKey_:'', updateDialogCtrl_: blocked ? {} : null, pendingAppUpdate_: null,
     pendingRuntimePrompt_: false, pendingRuntimePromptManual_: false, showPrivacy: false,
     // 原有来源/通道用例描述已经可交互的首页；新开屏排队用例会显式撤销此资格。
     startupFinished_: true, showMcErrorSheet: false, recoveringSessions_: false, recoveryPresentationDeferred_: false,
@@ -132,6 +139,14 @@ await test('queued candidate from old channel does not block runtime prompt',asy
   p.instance.updateDialogCtrl_=null;let shown=0;p.instance.pendingRuntimePrompt_=true;
   p.instance.showRuntimeUpdateDialog_=()=>shown++;p.instance.drainUpdateDialogs_();
   assert.equal(p.dialogs.length,0);assert.equal(shown,1);
+});
+
+await test('同一订阅中后完成的有效查询撤销旧提示，不能占用 JDK 的位置',async()=>{
+  const p=page(true);await p.instance.checkForUpdate();assert.ok(p.instance.pendingAppUpdate_);
+  p.instance.prefManager.rememberAppUpdate('default','stable',1,'v1.0.5:1:current');
+  p.instance.updateDialogCtrl_=null;let shown=0;p.instance.pendingRuntimePrompt_=true;
+  p.instance.showRuntimeUpdateDialog_=()=>shown++;p.instance.drainUpdateDialogs_();
+  assert.equal(p.dialogs.length,0);assert.equal(shown,1);assert.equal(p.instance.pendingAppUpdate_,null);
 });
 
 await test('real startup and recovery gates queue an actual checked candidate until home is interactive', async () => {
@@ -178,6 +193,22 @@ await test('same release cannot prompt again and invalid production metadata can
   const bad = page(); bad.instance.initUpdateCheck(); await settle();
   assert.equal(bad.dialogs.length, 0); assert.equal(bad.instance.pendingAppUpdate_, null);
   assert.equal(bad.instance.prefManager.lastUpdateCheckAt, 0);
+});
+
+await test('signed policy binds only the displayed target, automatic reminders never repeat the same release in one session',async()=>{
+  const p=page(),a=p.instance.announcements_.upgrade;
+  const manifest={...productionManifest,updateChannel:'stable',publicationId:'e'.repeat(64)};
+  const d=new upgrade.UpgradeDecision();
+  d.rule=Object.assign(new msgRules.UpgradeRule(),{id:'fixture',title:'升级提醒',body:'原因',consequence:'停止启动',level:'required',
+    publication:manifest.publicationId,targetName:manifest.versionName,targetCode:manifest.versionCode,channel:'stable',
+    start:Date.now()-100,end:Date.now()+60000,sha:productionAsset.sha256});
+  d.expires=d.rule.end;d.manifest=manifest;a.decision=d;
+  p.instance.showUpdateDialog(manifest,false);
+  assert.equal(p.dialogs.length,1);assert.equal(p.dialogs[0].options.autoCancel,false);
+  assert.equal(p.dialogs[0].options.builder.requiredNotice.reason,'原因');assert.equal(p.instance.suppressed,true);
+  p.instance.updateDialogCtrl_=null;p.instance.showUpdateDialog(manifest,false);assert.equal(p.dialogs.length,1);
+  p.instance.showUpdateDialog({...manifest,publicationId:'f'.repeat(64)},true);
+  assert.equal(p.dialogs.length,2);assert.equal(p.dialogs[1].options.builder.mandatory,false);
 });
 
 console.log(JSON.stringify({ suite: 'sideload-prompt-source', passed, implementation: 'real UpdateChecker/PromptPolicy/Index methods',

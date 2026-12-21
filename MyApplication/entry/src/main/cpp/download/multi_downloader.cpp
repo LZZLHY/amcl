@@ -41,29 +41,12 @@ namespace download {
 
 namespace {
 
-/**
- * 探测"下一个可用 fd 号" —— 直接等于进程当前 fd 水位。失败返回 -1。
- *
- * 之所以需要它：随包 libcurl 的 Curl_poll 走 select() 分支（HAVE_POLL_FINE 未定义），
- * fd >= FD_SETSIZE(1024) 就整体失败。诊断时唯一需要的数字就是这个水位。
- */
-int probeNextFreeFd() {
-    int fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ::close(fd);
-    return fd;
-}
-
-/** CURLM_UNRECOVERABLE_POLL 只告警一次（它一旦发生就是每轮都发生，刷屏没有信息量）。 */
+/** 系统轮询失败时保留 libcurl 结果。重复失败只记录一次，避免事件循环刷屏。 */
 void logUnrecoverablePollOnce() {
     static std::atomic<bool> warned{false};
-    bool expected = false;
-    if (!warned.compare_exchange_strong(expected, true)) return;
-    AMCL_LOG_E(LOG_TAG,
-        "curl_multi_poll UNRECOVERABLE (select/poll), next_free_fd=%{public}d — "
-        "shipped libcurl has no poll(); any fd >= FD_SETSIZE(1024) breaks every "
-        "transfer AND every curl_easy_perform permanently until the process restarts",
-        probeNextFreeFd());
+    if (!warned.exchange(true)) {
+        AMCL_LOG_E(LOG_TAG, "curl_multi_poll: %{public}s", curl_multi_strerror(CURLM_UNRECOVERABLE_POLL));
+    }
 }
 
 ErrorKind mapCurlCode(CURLcode rc) {
@@ -424,15 +407,6 @@ void MultiDownloader::eventLoop() {
             int numfds = 0;
             CURLMcode mc = curl_multi_poll(multi_, nullptr, 0, 50, &numfds);
             if (mc == CURLM_UNRECOVERABLE_POLL) {
-                // 2026-08-04：这不是网络问题，是 fd 号越过 FD_SETSIZE。
-                //
-                // 随包 libcurl 8.10.1 交叉编译时 HAVE_POLL_FINE 未定义，Curl_poll 编进了
-                // select() 分支，curl 自己的注释就写着 "-1 = system call error or
-                // fd >= FD_SETSIZE"。一旦踩到，本事件循环和所有 curl_easy_perform
-                // （元数据请求）都会**永久**失败且不自愈，用户表现是"什么都下不了、
-                // 重试无限次都秒失败"。把 fd 水位直接打出来，避免再花几小时定位。
-                //
-                // next_free_fd 就是进程当前 fd 水位：>= 1024 即已中招。
                 logUnrecoverablePollOnce();
             } else if (mc != CURLM_OK) {
                 AMCL_LOG_W(LOG_TAG, "curl_multi_poll error: %{public}s",

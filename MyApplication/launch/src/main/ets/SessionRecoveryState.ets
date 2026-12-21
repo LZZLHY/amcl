@@ -4,7 +4,7 @@
  */
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { ledgerDirOf, LedgerOutcome, LedgerState, writeEvidenceTextAtomicAsync, ensureEvidenceTextDurableAsync,
-  evidenceHex, stringToUtf8, ensureEvidenceDirectoryAsync } from 'commons';
+  recoveryPathVersion, evidenceHex, stringToUtf8, ensureEvidenceDirectoryAsync } from 'commons';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { McSessionInfo } from './SessionMarker';
@@ -152,4 +152,18 @@ export async function writeRecoveryQueueAsync(filesDir: string, queue: SessionRe
   if (text.length > 2 * 1024 * 1024) throw new Error('恢复队列超过持久读取上限，原始待办保留');
   await ensureEvidenceDirectoryAsync(filesDir + '/logs/recovery');
   await writeEvidenceTextAtomicAsync(filesDir + '/logs/recovery/queue.json', text);
+}
+
+/** 恢复索引保存的不是时间猜测的业务结论，而是完成完整核验时的原件身份集合。
+ * 跨进程的退出记录在活动目录外；旧版或未通知的原位替换也由文件自身 ctime/ino 检出。
+ * 只有高精度身份齐全才能免去打开/散列正文，任何未知都走原来的逐项校验。
+ */
+export async function settledRecoveryVersion(filesDir: string, id: number): Promise<string> {
+  const base = ledgerDirOf(filesDir, id) + '/';
+  const paths = [filesDir + '/game-exits/' + id + '.json', base + 'manifest.json',
+    base + 'evidence-manifest.json', base + 'launcher/recovery-state.json', base + 'native-io.json',
+    base + 'capture-game.json', base + 'game-terminal.json', base + 'game-metadata.json'];
+  const versions = await Promise.all(paths.map((path: string): Promise<string> => recoveryPathVersion(path)));
+  if (versions.includes('') || versions[1] === '-' || versions[2] === '-' || versions[3] === '-') return '';
+  return versions.join('|');
 }

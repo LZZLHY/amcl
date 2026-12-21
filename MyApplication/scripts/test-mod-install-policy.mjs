@@ -10,6 +10,19 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {loader, productionPathPolicy, root, ts} from './mod-install-test-runtime.mjs';
 
+// 已提交一块后取消大文件摘要，不允许继续读取整份 JAR。验证真实异步消费和句柄归还。
+{
+  let reads=0,closed=0;
+  const actual=loader({
+    '@kit.CoreFileKit':{fileIo:{OpenMode:{READ_ONLY:0},open:async()=>({fd:42}),
+      read:async(fd,buffer)=>{assert.equal(fd,42);reads++;return reads<10?buffer.byteLength:0;},
+      closeSync:file=>{assert.equal(file.fd,42);closed++;}}},
+    commons:{LogTags:{},AppLogger:{warn(){}}},'../download/DownloadManager':{},'../download/SourceProber':{},'./MavenSpecBuilder':{},
+  })('feature_core/src/main/ets/modloader/MavenUtils.ets');
+  await assert.rejects(actual.computeFileSha1('/fixture/large.jar',()=>{if(reads>=2)throw Error('已取消');}),/已取消/);
+  assert.equal(reads,2);assert.equal(closed,1);
+}
+
 const policy = productionPathPolicy();
 const hash = body => crypto.createHash('sha1').update(body).digest('hex');
 const parent = name => name.slice(0, name.lastIndexOf('/'));
@@ -91,6 +104,8 @@ function harness(options = {}) {
   };
   const io = {
     OpenMode:{CREATE:1,WRITE_ONLY:2,TRUNC:4,READ_ONLY:8},statSync:stat,lstatSync:stat,
+    // 与实际异步目录指纹使用同一份受控文件视图。
+    listFile:async name=>io.listFileSync(name),lstat:async name=>stat(name),
     mkdirSync(name){if(dirs.has(name))throw new Error('EEXIST');makeDirs(name);},
     listFileSync:name=>[...files.keys(),...dirs].filter(file=>parent(file)===name).map(file=>file.slice(file.lastIndexOf('/')+1)),
     openSync(name, flags){
@@ -154,10 +169,13 @@ function harness(options = {}) {
     cancel(){},purgeTask:()=>ownerReleased,
     async awaitTaskReleased(_id,retainOwner){assert.equal(retainOwner,true);await releaseGate;},
   };
-  const featureCore = {...policy,DownloadManager:{instance:()=>manager},computeFileSha1:async name=>{
+  let targetInstance='original';
+  const featureCore = {...policy,DownloadManager:{instance:()=>manager},installedTargetIdentity:()=>targetInstance,
+    computeFileSha1:async name=>{
     if(!files.has(name))throw new Error('ENOENT');
     if(name===dir+'/old.jar'){
       oldFileHashReads++;
+      if(options.replaceTargetDuringFinalScan && oldFileHashReads===2)targetInstance='replacement';
       // 排序后的 old.jar 是现场指纹的最后一项；在其异步读取期间收到取消，准确覆盖最后一次 await。
       // 第一轮为下载前快照对照，第二轮为提交前现场复查，暂存文件校验不计入这两个轮次。
       const target=options.cancelAtFingerprint==='initial'?1:options.cancelAtFingerprint==='final'?2:0;
@@ -174,7 +192,7 @@ function harness(options = {}) {
     './ModManifest':{readModDescriptors:async name=>{metadataReads.push(name);throw new Error('不应读取 JAR 元数据');},validateModSet:()=>{throw new Error('不应裁决模组组合');}},
   },scheduling);
   const api=load('mods/src/main/ets/ModInstallService.ets'), service=new api.ModInstallService();
-  const request={mcDir,versionId,versionIsolation:isolation,root:rootVersion,title:'特殊格式模组',router,optionalIds:[],
+  const request={targetIdentity:'original',mcDir,versionId,versionIsolation:isolation,root:rootVersion,title:'特殊格式模组',router,optionalIds:[],
     oldPath:options.fresh?undefined:dir+(options.disabled?'/old.jar.disabled':'/old.jar')};
   const observer={phase:text=>phases.push(text),fileProgress(){},cancelled:()=>cancelled,files(){}};
   return {api,service,request,observer,dir,files,dirs,downloads,phases,exactIds,metadataReads,original,unrelated,replacement,dependency,initialIndex,
@@ -231,6 +249,7 @@ for(const [options,message] of [
   [{cancelAfterDownload:true},/模组安装已取消/],
   [{cancelAtFingerprint:'initial'},/模组安装已取消/],
   [{cancelAtFingerprint:'final'},/模组安装已取消/],
+  [{replaceTargetDuringFinalScan:true},/安装目标已变化/],
   [{externalMutation:true},/本地模组发生变化/],
   [{missingDependency:true},/必需依赖尚未解决/],
 ]){

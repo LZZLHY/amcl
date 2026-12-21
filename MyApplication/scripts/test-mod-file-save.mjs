@@ -67,7 +67,7 @@ function makePageFactory() {
     compilerOptions: { target: compiler.ScriptTarget.ES2020 },
   }).outputText;
   return new Function('pickAndStartModFileSave', 'supportsCustomResourceSave', 'pickPrimaryFile',
-    'ResourceKind', 'ModSource', 'DependencyType', js + '\nreturn Page;');
+    'ResourceKind', 'ModSource', 'DependencyType', 'installedTargetIdentity', js + '\nreturn Page;');
 }
 
 const createPageClass = makePageFactory();
@@ -260,7 +260,7 @@ function fixture({ initial = Buffer.alloc(0), downloadError = false, failWrite =
   };
   const service = load('entry/src/main/ets/services/ModFileSave.ets');
   const Page = createPageClass(service.pickAndStartModFileSave, service.supportsCustomResourceSave, mods.pickPrimaryFile,
-    mods.ResourceKind, mods.ModSource, mods.DependencyType);
+    mods.ResourceKind, mods.ModSource, mods.DependencyType, (root,name)=>root&&name?root+'::'+name:'');
   return {
     events, folders, opened, files, registry, pickerResult, nativeResult, nativeRelease, put,
     get selectedNames() { return selectedNames; },

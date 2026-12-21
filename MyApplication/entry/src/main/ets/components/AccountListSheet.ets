@@ -10,6 +10,9 @@
  * 账号选择、删除和外观更新只发布持久化确认结果，离开后的异步续体仍须退役。
  */
 
+import { fitPhoneSheet, phoneSheetCard, PhoneSheetCard } from 'commons';
+import { LauncherSheetLink, trackLauncherSheet } from './LauncherSheetMotion';
+import { launcherSheetBody } from './LauncherSheetSurface';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ThemeColors } from 'commons';
 import { getTaskActivityOwner } from 'feature_core';
@@ -33,14 +36,19 @@ const TAG = 'AccountListSheet';
 
 @Component
 export struct AccountListSheet {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private addSheetMotion_: LauncherSheetLink = {};
+  private skinDetailMotion_: LauncherSheetLink = {};
   /** 观察确认比例，使嵌套的登录和外观详情在下一次打开时使用最新选择。 */
+  @StorageProp('screenWidthVp') private sheetWindowWidth_: number = 0;
+  @StorageProp('screenHeightVp') private sheetWindowHeight_: number = 0;
   @StorageProp('phoneSheetHeightPercent') private phoneSheetHeightPercent_: number = 80;
   @Prop theme: ThemeColors = {} as ThemeColors;
   @Prop bottomSafeHeight: number = 0;
   /** 顶部安全区高度 —— 给内嵌 sheet 用 */
   @Prop topSafeHeight: number = 0;
   // 一多适配（由 Index 透传）：决定内嵌 AddAccount/SkinDetail sheet 形态。
-  // 手机(含横屏)→底部抽屉；平板/PC 宽屏→居中卡片。
+  // 竖屏使用底部抽屉，手机横屏使用共同卡片，平板/PC 保留系统居中策略。
   @Prop deviceForm: DeviceForm = DeviceForm.PHONE;
   @Prop appBreakpoint: Breakpoint = Breakpoint.SM;
 
@@ -64,6 +72,9 @@ export struct AccountListSheet {
   private loginStateEpoch: number = 0;
   /** 同一账号重复打开确认也要区分，避免上一枚弹窗的迟到确认复用新的授权。 */
   private deleteConfirmationEpoch: number = 0;
+  /** 从首页衣橱进入时复用账号面板的身份确认和外观详情。未登录仍停在账号选择。 */
+  @Prop openAppearanceFirst: boolean = false;
+  onAppearanceConsumed: () => void = () => {};
   @State showSkinDetail: boolean = false;
   @State skinDetailAccount: Account | null = null;
   @State pendingDeleteId: string = '';
@@ -208,6 +219,10 @@ export struct AccountListSheet {
     this.accountMutationId = ''; this.accountMutationAction = '';
     this.refreshingId = ''; this.refreshErrorMsg = '';
     this.refresh();
+    if (this.openAppearanceFirst) {
+      this.onAppearanceConsumed();
+      this.openAppearance_();
+    }
     this.recoverAccounts_(this.accountMutationEpoch);
     ProductQaAccounts.bind(this, (): AccountSheetActions => ({
       ready: (): boolean => this.alive && !this.busy_() && !this.showAddSheet && !this.showSkinDetail
@@ -250,6 +265,12 @@ export struct AccountListSheet {
     ProductQaAccounts.unbind(this); this.alive = false; this.accountMutationEpoch++; this.loginStateEpoch++; this.deleteConfirmationEpoch++; this.pendingDeleteId = '';
   }
 
+  /** 详情与后续嵌套面板使用主窗口，不用当前列表或父弹层的内容宽度。 */
+  private phoneCard_(): PhoneSheetCard | undefined {
+    return phoneSheetCard(this.deviceForm, this.sheetWindowWidth_, this.sheetWindowHeight_,
+      this.topSafeHeight, this.bottomSafeHeight, this.phoneSheetHeightPercent_);
+  }
+
   build() {
     Column() {
       // 主列表标题与圆形新增入口共享真实标题宿主；新增仍只打开原 AddAccount 子 Sheet。
@@ -272,26 +293,32 @@ export struct AccountListSheet {
       // 登录内容含 Microsoft OAuth WebView：手机使用用户高度，非手机保留原 92% 策略，
       // WebView 继续填充面板剩余空间；用户降低手机比例时内容仍由原登录页滚动处理。
       Column().width(0).height(0)
-        .bindSheet($$this.showAddSheet, this.AddAccountSheetBuilder(), {
-          height: largeSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
-          width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
-          dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
-          showClose: false,
-          enableOutsideInteractive: false,
-          preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
-        })
+        .bindSheet($$this.showAddSheet,
+          launcherSheetBody({ motion: this.addSheetMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.AddAccountSheetBuilder() } }),
+          trackLauncherSheet(this.addSheetMotion_, fitPhoneSheet({
+            height: largeSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
+            width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
+            dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
+            showClose: false,
+            enableOutsideInteractive: false,
+            preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
+          }, this.phoneCard_())))
 
       // 不可见锚点：承载 SkinCapeDetailSheet。皮肤/披风详情走 detailSheetHeight (80%)，
       // 与版本详情 / 模组详情等其他详情类 sheet 视觉一致。
       Column().width(0).height(0)
-        .bindSheet($$this.showSkinDetail, this.SkinDetailSheetBuilder(), {
-          height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
-          width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
-          dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
-          showClose: false,
-          enableOutsideInteractive: false,
-          preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
-        })
+        .bindSheet($$this.showSkinDetail,
+          launcherSheetBody({ motion: this.skinDetailMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.SkinDetailSheetBuilder() } }),
+          trackLauncherSheet(this.skinDetailMotion_, fitPhoneSheet({
+            height: detailSheetHeightForLayout(this.deviceForm, this.appBreakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_),
+            width: sheetWidthForLayout(this.deviceForm, this.appBreakpoint),
+            dragBar: !centerSheetForLayout(this.deviceForm, this.appBreakpoint),
+            showClose: false,
+            enableOutsideInteractive: false,
+            preferType: centerSheetForLayout(this.deviceForm, this.appBreakpoint) ? SheetType.CENTER : SheetType.BOTTOM,
+          }, this.phoneCard_())))
     }
     .width('100%')
     .height('100%')

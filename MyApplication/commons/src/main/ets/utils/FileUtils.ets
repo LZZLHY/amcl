@@ -6,6 +6,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MC_INSTALL_PENDING, MODPACK_PENDING_FILE } from './InstancePaths';
+import { AtomicFileWriter } from './AtomicFileWriter';
 
 const INSTALL_COMMIT_MARKER: string = '.amcl-install-complete';
 const INSTALL_COMMIT_TEXT: string = 'amcl-install-v1\n';
@@ -87,26 +88,29 @@ export function removeVersionInstallCommit(mcDir: string, versionId: string): vo
  */
 export function ensureDirSync(dirPath: string): void {
   if (dirPath.length === 0) throw new Error('ensureDirSync: 目录路径为空');
-  if (isExistingDirectory(dirPath)) return;
-  // 路径存在但不是目录（普通文件 / 链接）：不能静默当成功，否则后续写入会以更难懂的错误失败。
-  if (pathExists(dirPath)) throw new Error('ensureDirSync: 路径已被非目录占用: ' + dirPath);
+  if (directoryPresent(dirPath)) return;
   try {
     fs.mkdirSync(dirPath, true);
   } catch (e) {
-    // 竞争或 EEXIST：只要现在已经是目录就算成功，否则把原始错误抛给调用方。
-    if (isExistingDirectory(dirPath)) return;
+    // 并行写入可能先一步建好同层目录。仅在“已存在”后复查类型，不吞掉磁盘和权限错误。
+    const code = String((e as BusinessError).code);
+    if ((code === '13900015' || code === 'EEXIST') && directoryPresent(dirPath)) return;
     throw e as Error;
   }
 }
 
-/** 路径是否为已存在的目录。不存在 / 不是目录都返回 false，不抛错。 */
-function isExistingDirectory(path: string): boolean {
-  try { return fs.statSync(path).isDirectory(); } catch (e) { return false; }
-}
-
-/** 路径是否已存在（任意类型：文件 / 目录 / 链接）。不抛错。 */
-function pathExists(path: string): boolean {
-  try { fs.statSync(path); return true; } catch (e) { return false; }
+/** 同一次 stat 区分目录和文件。分别查询“是否目录”和“是否存在”会把两次查询间
+ * 刚建好的目录误判成同名文件。只有明确不存在才允许创建，链接准入由各写入点的 lstat 负责。 */
+function directoryPresent(path: string): boolean {
+  let entry: fs.Stat;
+  try { entry = fs.statSync(path); }
+  catch (e) {
+    const code = String((e as BusinessError).code);
+    if (code === '13900002' || code === 'ENOENT') return false;
+    throw e as Error;
+  }
+  if (!entry.isDirectory()) throw new Error('ensureDirSync: 路径已被非目录占用: ' + path);
+  return true;
 }
 
 /**
@@ -210,111 +214,118 @@ export function validateVersionName(name: string): string {
   return '';
 }
 
-/**
- * 把 version.json 顶层 "id" 字段从 oldId 改成 newId（best-effort，不抛）。
- *
- * 背景：MC 版本布局约定 版本目录名 == <id>.jar / <id>.json 文件名 == json 内的 "id" 字段
- * （HMCL / PCL / 官方启动器同此约定）。重命名时同步 id，保持版本自洽。
- * 注：JDK 路由已改为读 json 内容（clientVersion / patches 等，见 VersionParser.detectVanillaVersion），
- * 故即便此处失败也不影响"启动哪个 JDK"，仅影响版本元数据的自洽性，所以做成 best-effort。
- */
-function rewriteVersionJsonId(jsonPath: string, oldId: string, newId: string): void {
+/** 改名只在同一根下交接。恢复时仍核对目录、主 JAR 和旧配置的文件身份。 */
+export interface VersionRenamePlan {
+  root: string;
+  from: string;
+  to: string;
+  directory: string;
+  jar: string;
+  json: string;
+}
+
+function renameFileId(path: string, directory: boolean = false): string {
   try {
-    let content = fs.readTextSync(jsonPath);
-    let obj = JSON.parse(content) as Record<string, Object>;
-    if ((obj['id'] as string) === oldId) {
-      obj['id'] = newId;
-      writeTextFile(jsonPath, JSON.stringify(obj));
-    }
-  } catch (e) {
-    hilog.warn(0x0000, 'FileUtils', 'rewriteVersionJsonId %{public}s failed (non-fatal): %{public}s',
-      jsonPath, (e as Error).message);
+    const st = fs.lstatSync(path);
+    if (st.isSymbolicLink() || !(directory ? st.isDirectory() : st.isFile())) throw new Error('实例文件类型已改变');
+    // 同一游戏根内移动使用 SDK 公开的 inode。目录内预备文件会改变时间和大小，只有普通文件附加这两项。
+    const ino = String(st.ino);
+    if (!ino || ino === '0' || ino === 'undefined') throw new Error('实例文件身份不可用');
+    const modified: string = st.mtimeNs === undefined ? String(st.mtime) : String(st.mtimeNs);
+    return directory ? ino : ino + '/' + String(st.size) + '/' + modified;
+  } catch (error) {
+    if ((error as BusinessError).code === 13900002) return '';
+    throw error as Error;
   }
 }
 
-/**
- * 重命名一个已安装的 MC 版本目录（含内部 <id>.jar / <id>.json 与 json 的 id 字段）。
- *
- * 为什么不能只 rename 目录：启动链路（LaunchProfileBuilder / mc_launcher）按
- * `versions/<folder>/<folder>.jar|json` 定位文件——目录名与内部文件名必须一致，
- * 否则 scanVersions 会把它判为 orphan、无法启动。所以这里三者一起改。
- *
- * 隔离性说明：版本隔离模式下 mods/saves/config 等都在 versions/<id>/ 内，随目录
- * 整体 rename 一并迁移（同父目录 rename 是 O(1) 元数据操作，已由 SandboxProbe 实测确认）。
- *
- * 原子性：先整目录 rename，再改内部 jar/json；内部任一步失败则按逆序回滚，
- * 保证要么全部成功、要么完全回到改名前的可启动状态（不留半成品）。
- *
- * @param mcDir   .minecraft 根目录（不带尾部 /）
- * @param oldId   原版本目录名
- * @param newIdRaw 用户输入的新名称（内部会 trim）
- */
-export function renameVersion(mcDir: string, oldId: string, newIdRaw: string): RenameVersionResult {
-  let newId = newIdRaw.trim();
+/** 只根据完整读取的旧元数据构造候选。自定义目录下另有真实版本 ID 时保留其值。 */
+function renamedJson(original: string, from: string, to: string): string {
+  const obj = JSON.parse(original) as Record<string,Object>;
+  if (!obj || typeof obj['id'] !== 'string' || (!obj['mainClass'] && !obj['inheritsFrom'])) throw new Error('版本元数据不完整');
+  if (obj['id'] !== from) return original;
+  obj['id'] = to;
+  return JSON.stringify(obj);
+}
 
-  // 1. 名称合法性 + 是否真的改了
-  let nameErr = validateVersionName(newId);
-  if (nameErr.length > 0) return { ok: false, error: nameErr };
-  if (newId === oldId) return { ok: false, error: '新名称与原名称相同' };
-
-  let versionsDir = mcDir + '/versions';
-  let oldDir = versionsDir + '/' + oldId;
-  let newDir = versionsDir + '/' + newId;
-
-  // 2. 旧目录必须存在
-  try {
-    let st = fs.statSync(oldDir);
-    if (!st.isDirectory()) return { ok: false, error: '原版本目录不存在' };
-  } catch (e) {
-    return { ok: false, error: '原版本目录不存在' };
+/** 同时检查内部目标名，避免同名辅助文件被覆盖。 */
+export function prepareVersionRename(root: string, from: string, to: string): VersionRenamePlan {
+  if (!root || validateVersionName(from) || validateVersionName(to) || from === to || to.trim() !== to) {
+    throw new Error('无效的实例名');
   }
-
-  // 3. 新目录不能已存在（避免覆盖/合并到别的版本）
-  try {
-    fs.statSync(newDir);
-    return { ok: false, error: '已存在同名版本「' + newId + '」' };
-  } catch (e) { /* 不存在，符合预期 */ }
-
-  // 4. 整目录 rename
-  try {
-    fs.renameSync(oldDir, newDir);
-  } catch (e) {
-    return { ok: false, error: '重命名目录失败：' + (e as Error).message };
+  const dir = root + '/versions/' + from;
+  const plan: VersionRenamePlan = { root: root, from: from, to: to, directory: renameFileId(dir, true),
+    jar: renameFileId(dir + '/' + from + '.jar'), json: renameFileId(dir + '/' + from + '.json') };
+  if (!plan.directory || !plan.jar || !plan.json || !isVersionInstalled(root, from) ||
+    renameFileId(dir + '/' + MC_INSTALL_PENDING) || renameFileId(root + '/versions/' + to, true) ||
+    renameFileId(dir + '/' + to + '.jar') || renameFileId(dir + '/' + to + '.json')) {
+    throw new Error('实例未就绪或目标同名文件已存在');
   }
+  return plan;
+}
 
-  // 5. 同步内部 <id>.jar / <id>.json（失败则逆序回滚）
-  let renamedJar = false;
-  let renamedJsonPath = '';
-  try {
-    let oldJar = newDir + '/' + oldId + '.jar';
-    if (fileExistsAndNonEmpty(oldJar)) {
-      fs.renameSync(oldJar, newDir + '/' + newId + '.jar');
-      renamedJar = true;
+/** 目录发布是分界点。旧目录仍在就撤销预备文件，只有已发布且回读一致才切换偏好。 */
+export function settleVersionRename(plan: VersionRenamePlan, rollback: boolean = false): boolean {
+  const base = plan.root + '/versions/';
+  const from = plan.from, to = plan.to;
+  if (validateVersionName(from) || validateVersionName(to) || from === to || !plan.directory || !plan.jar || !plan.json) {
+    throw new Error('改名记录无效');
+  }
+  const left = renameFileId(base + from, true), right = renameFileId(base + to, true);
+  if ((left && right) || (!left && !right) || (left || right) !== plan.directory) throw new Error('实例目录已变化，保留现场');
+  let dir = base + (left ? from : to);
+  const oldText = dir + '/' + from + '.json', newText = dir + '/' + to + '.json';
+  if (renameFileId(oldText) !== plan.json) throw new Error('原版本元数据已改变');
+  const hasNew = renameFileId(newText) !== '';
+  if (hasNew && fs.readTextSync(newText) !== renamedJson(fs.readTextSync(oldText), from, to)) {
+    throw new Error('目标配置已被修改，保留两份文件');
+  }
+  if (right) {
+    if (!hasNew || renameFileId(dir + '/' + to + '.jar') !== plan.jar || renameFileId(dir + '/' + from + '.jar')) {
+      throw new Error('改名后的文件身份不符');
     }
-    let oldJson = newDir + '/' + oldId + '.json';
-    let jsonExists = false;
-    try { fs.statSync(oldJson); jsonExists = true; } catch (e) { /* 无 json */ }
-    if (jsonExists) {
-      let newJson = newDir + '/' + newId + '.json';
-      fs.renameSync(oldJson, newJson);
-      renamedJsonPath = newJson;
-    }
-  } catch (e) {
-    // 逆序回滚：先回滚已改名的 jar，再把目录改回原名
-    if (renamedJar) {
-      try { fs.renameSync(newDir + '/' + newId + '.jar', newDir + '/' + oldId + '.jar'); } catch (_) { /* 尽力 */ }
-    }
-    try { fs.renameSync(newDir, oldDir); } catch (_) { /* 尽力 */ }
-    return { ok: false, error: '重命名内部文件失败：' + (e as Error).message };
+    if (!rollback) return true;
+    fs.renameSync(dir, base + from);
+    dir = base + from;
   }
+  const jar = dir + '/' + from + '.jar', staged = dir + '/' + to + '.jar';
+  if (!renameFileId(jar) && renameFileId(staged) === plan.jar) fs.renameSync(staged, jar);
+  if (renameFileId(jar) !== plan.jar) throw new Error('无法恢复原实例文件');
+  if (hasNew) fs.unlinkSync(dir + '/' + to + '.json');
+  return false;
+}
 
-  // 6. 同步 json 内的 id 字段（best-effort，不影响成败）
-  if (renamedJsonPath.length > 0) {
-    rewriteVersionJsonId(renamedJsonPath, oldId, newId);
+/** 仅在偏好持久提交之后清理旧配置。回读不符或外部替换时保留原件。 */
+export function finishVersionRename(plan: VersionRenamePlan): void {
+  if (settleVersionRename(plan)) fs.unlinkSync(plan.root + '/versions/' + plan.to + '/' + plan.from + '.json');
+}
+
+/** 在旧原件仍然可用时完整写入并比对新 JSON，主目录最后改名。中断由同一事务恢复。 */
+export function renameVersion(mcDir: string, oldId: string, newIdRaw: string, expected?: VersionRenamePlan): RenameVersionResult {
+  let plan: VersionRenamePlan | undefined = undefined;
+  try {
+    const checked = prepareVersionRename(mcDir, oldId, newIdRaw.trim());
+    if (expected && JSON.stringify(checked) !== JSON.stringify(expected)) throw new Error('实例已替换，请重新确认');
+    plan = checked;
+    const dir = mcDir + '/versions/' + oldId;
+    const from = dir + '/' + oldId, to = dir + '/' + checked.to;
+    const text = renamedJson(fs.readTextSync(from + '.json'), oldId, checked.to);
+    AtomicFileWriter.write(to + '.json', text);
+    if (fs.readTextSync(to + '.json') !== text || renameFileId(from + '.jar') !== checked.jar ||
+      renameFileId(from + '.json') !== checked.json || renameFileId(to + '.jar') ||
+      renameFileId(mcDir + '/versions/' + checked.to, true)) throw new Error('实例文件在改名期间变化');
+    fs.renameSync(from + '.jar', to + '.jar');
+    fs.renameSync(dir, mcDir + '/versions/' + checked.to);
+    if (!settleVersionRename(checked)) throw new Error('实例改名没有完成');
+    if (!expected) finishVersionRename(checked);
+    return { ok: true, error: '' };
+  } catch (error) {
+    if (plan) {
+      try { settleVersionRename(plan, true); }
+      catch (_) { return { ok: false, error: '未能确认改名回滚，请保留原文件并重试' }; }
+    }
+    return { ok: false, error: '重命名失败：' + (error as Error).message };
   }
-
-  hilog.info(0x0000, 'FileUtils', 'renameVersion ok: %{public}s -> %{public}s', oldId, newId);
-  return { ok: true, error: '' };
 }
 
 /**

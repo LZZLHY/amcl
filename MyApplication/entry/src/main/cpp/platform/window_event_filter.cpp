@@ -50,8 +50,8 @@ constexpr int32_t kTouchActionCancel = 0;
 constexpr int32_t kTouchActionDown = 1;
 constexpr int32_t kTouchActionUp = 3;
 // Input_MouseEventAction（@since 12）：CANCEL=0 MOVE=1 BUTTON_DOWN=2 BUTTON_UP=3
-// AXIS_BEGIN=4 AXIS_UPDATE=5 AXIS_END=6。本模块只把这些取值打进日志（见
-// MouseEventFilter 的 action 探针），不再据此做任何分支 —— 接管已全部删除。
+// AXIS_BEGIN=4 AXIS_UPDATE=5 AXIS_END=6。只有移动才能作为期望相对位移的证据。
+constexpr int32_t kMouseActionMove = 1;
 // WindowManager_ErrorCode::OK
 constexpr int32_t kWindowManagerOk = 0;
 
@@ -216,11 +216,6 @@ bool MouseEventFilter(Input_MouseEvent* event) {
     if (event == nullptr) return false;
     amcl::input::census::Bump(
         amcl::input::census::Channel::WindowFilterMouseSeen);
-    // 同一个"鼠标事件到过窗口层"的事实也是光标锁钉住模式看门狗的第二条判据：
-    // 只有确实有鼠标活动、却一个相对样本都没有，才说明钉住模式在本设备上取不到
-    // rawDelta。缺了这一条会把"玩家静止不动"误判成能力缺失（真机已复现）。
-    amcl_cursor_lock_note_pointer_activity();
-
     const GetMouseActionFn actionFn = g_resolver.mouseAction;
     if (actionFn == nullptr) return false;
 
@@ -230,6 +225,11 @@ bool MouseEventFilter(Input_MouseEvent* event) {
     // action 取值域只有 0..6，位图成本可忽略。
     {
         const int32_t probeAction = actionFn(event);
+        // 窗口总数包含滚轮和按键。只把真实 MOVE 计入捕获恢复，不改变平台派发。
+        if (probeAction == kMouseActionMove) {
+            amcl_cursor_lock_note_pointer_activity();
+            amcl::input::census::Bump(amcl::input::census::Channel::WindowMouseMovement);
+        }
         static std::atomic<uint32_t> s_seenActions{0};
         const uint32_t bit =
             1u << static_cast<uint32_t>((probeAction >= 0 && probeAction <= 30)

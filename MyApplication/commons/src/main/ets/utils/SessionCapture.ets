@@ -324,7 +324,7 @@ async function familyAsync_(plan: SessionCapturePlan, directory: string, destina
  * 恢复单局来源发现只使用SDK异步目录/元数据IO。已知owned来源不重新设基线；
  * 与同步discover一致发现轮转、崩溃及JVM同族文件，跨局界限由检查点随后复核。
  */
-async function discoverAsync_(plan: SessionCapturePlan): Promise<void> {
+async function discoverAsync_(plan: SessionCapturePlan, allowShared: boolean = true): Promise<void> {
   const dir: string = plan.filesDir + '/logs/ledger/' + plan.activityId;
   const io = await nativeSessionIoAsync(plan.filesDir, plan.activityId);
   if (io !== undefined) {
@@ -353,6 +353,8 @@ async function discoverAsync_(plan: SessionCapturePlan): Promise<void> {
     /* 无环境说明时只按既有基线采集。 */
   }
   if (ownedLogging) await familyAsync_(plan, dir + '/game/logs', 'game/logs', new RegExp('\\.(log|gz)(\\..*)?$'), true);
+  // 旧局仍可发现独占目录，失去归属的共享目录不再枚举。
+  if (!allowShared) return;
   if (plan.gameDir.length > 0) {
     await familyAsync_(plan, plan.gameDir + '/logs', 'game/logs', new RegExp('\\.log\\.gz$'));
     await familyAsync_(plan, plan.gameDir + '/logs', 'jvm', new RegExp('^gc-amcl\\.log'));
@@ -370,7 +372,7 @@ async function discoverAsync_(plan: SessionCapturePlan): Promise<void> {
 export async function checkpointSessionCaptureAsync(filesDir: string, activityId: number,
   endedAt: number, nextLaunchAt: number, seal: boolean = false,
   isCurrent: (() => boolean) | undefined = undefined, trustedEndedAt: boolean = false,
-  protectedIntentBoundary: boolean = false): Promise<boolean> {
+  allowShared: boolean = true): Promise<boolean> {
   assertEvidencePreparationCurrent(isCurrent);
   const plan = await readSessionCaptureAsync(filesDir, activityId);
   if (plan === undefined) return false;
@@ -379,7 +381,7 @@ export async function checkpointSessionCaptureAsync(filesDir: string, activityId
   // 固定原件收据继续只核验，不能以升级边界重新签损坏正文。
   if (endedAt > 0 && (plan.endedAt <= 0 || trustedEndedAt)) plan.endedAt = endedAt;
   const effectiveEndedAt: number = plan.endedAt;
-  await discoverAsync_(plan);
+  await discoverAsync_(plan, allowShared);
   assertEvidencePreparationCurrent(isCurrent);
   const upper: number = nextLaunchAt > 0 ? nextLaunchAt : effectiveEndedAt > 0 ? effectiveEndedAt + 1000 : Date.now() + 1000;
   const io = await nativeSessionIoAsync(filesDir, activityId);
@@ -392,6 +394,13 @@ export async function checkpointSessionCaptureAsync(filesDir: string, activityId
       continue;
     }
     if (item.capturedSha256 && item.state === 'partial' && item.reason.indexOf('归档收据') >= 0) continue;
+    // 跨越新局边界只接受已归档收据。没来得及保存的部分不从新局正在使用的文件补签。
+    if (item.mode !== 'owned' && !allowShared) {
+      if (!item.capturedSha256 && item.state !== 'not-applicable') {
+        item.state = 'partial'; item.reason = '共享来源归属无法确认，保留已有原件';
+      }
+      continue;
+    }
     let current: string = '';
     try { current = await evidenceFileStampAsync(item.source); }
     catch (error) { if ((error as BusinessError).code === 13900002) continue; throw error as Error; }
@@ -421,10 +430,9 @@ export async function checkpointSessionCaptureAsync(filesDir: string, activityId
     let modified: number;
     try { modified = (await fs.stat(item.source)).mtime * 1000; }
     catch (_) { item.state = 'partial'; item.reason = '来源在检查点期间消失或无法读取'; continue; }
-    // 已发生的后继launch仍禁止补采可覆盖来源；owner派发尚在真实互斥中且仅有未派发intent时，
-    // 才允许保存mtime在意图界限之前的旧来源。isCurrent守卫和源stamp+全文SHA继续全部核验。
+    // 新的派发边界一旦出现即停止采集共享源，已固定的副本只核验原收据。
     if (modified < plan.startedAt - 1000 || modified >= upper
-      || nextLaunchAt > 0 && Date.now() >= nextLaunchAt && !protectedIntentBoundary) continue;
+      || nextLaunchAt > 0 && Date.now() >= nextLaunchAt) continue;
     const temporary: string = destination + '.' + Date.now() + '.partial';
     let published: boolean = false;
     try {

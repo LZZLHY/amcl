@@ -195,6 +195,15 @@ uint64_t localUpdate(void* window, uint64_t generation, int width, int height) {
     wakeTextInput(state, withdrawn);
     return published;
 }
+// 只更新宿主账本。SDL/GLFW 在下一次采纳资源身份时各自负责解绑和重建。
+uint64_t localRenewEglSurface(void* window, uint64_t generation, uint64_t token, int width, int height) {
+    if (!token) return 0;
+    auto& state = runtime();
+    bool withdrawn = false;
+    const auto published = state.core.updateSize(window, generation, width, height, &withdrawn, token);
+    wakeTextInput(state, withdrawn);
+    return published;
+}
 uint64_t localClear(void* window, uint64_t generation) {
     auto& state = runtime();
     bool withdrawn = false;
@@ -235,6 +244,7 @@ struct OwnerApi {
     decltype(&localSetTextInputWake) setTextInputWake;
     decltype(&localTextInputDemandIdentity) textInputDemandIdentity;
     decltype(&localRunTextInputCommand) runTextInputCommand;
+    decltype(&localRenewEglSurface) renewEglSurface;
 };
 // 可选文本尾部缺席仍允许使用历史owner的窗口和几何前缀。
 constexpr size_t kOwnerRequiredSize = offsetof(OwnerApi, setTextInputWake);
@@ -243,6 +253,8 @@ constexpr size_t kOwnerTextIdentitySize =
     offsetof(OwnerApi, textInputDemandIdentity) + sizeof(OwnerApi::textInputDemandIdentity);
 constexpr size_t kOwnerTextCommandSize =
     offsetof(OwnerApi, runTextInputCommand) + sizeof(OwnerApi::runTextInputCommand);
+constexpr size_t kOwnerRenewEglSize =
+    offsetof(OwnerApi, renewEglSurface) + sizeof(OwnerApi::renewEglSurface);
 OwnerApi& localOwnerApi() {
     static std::atomic<OwnerApi*> slot{new OwnerApi{1, sizeof(OwnerApi), processId(),
         localPublish, localUpdate, localClear, localRead, localStats, localRetry, localBroker,
@@ -250,7 +262,7 @@ OwnerApi& localOwnerApi() {
 #if defined(AMCL_WINDOW_HOST_TESTING)
         localSetDriver,
 #endif
-        localSetTextInputWake, localTextInputDemandIdentity, localRunTextInputCommand
+        localSetTextInputWake, localTextInputDemandIdentity, localRunTextInputCommand, localRenewEglSurface
     }};
     auto* api = slot.load(std::memory_order_acquire);
     if (api->pid != processId()) {
@@ -395,6 +407,12 @@ uint64_t amclWindowHostPublish(void* window, int width, int height, AmclWindowHo
 uint64_t amclWindowHostUpdateSize(void* window, uint64_t generation, int width, int height) {
     const auto resolved = owner();
     return resolved.api && resolveBroker() ? resolved.api->update(window, generation, width, height) : 0;
+}
+uint64_t amclWindowHostRenewEglSurface(void* window, uint64_t generation, uint64_t token, int width, int height) {
+    const auto resolved = owner();
+    // 历史短表不能证明新资源已发布，不降级成只更新窗口尺寸。
+    return resolved.api && resolved.api->size >= kOwnerRenewEglSize && resolved.api->renewEglSurface && resolveBroker()
+        ? resolved.api->renewEglSurface(window, generation, token, width, height) : 0;
 }
 uint64_t amclWindowHostClear(void* window, uint64_t generation) {
     const auto resolved = owner();

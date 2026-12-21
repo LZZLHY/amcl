@@ -1,4 +1,4 @@
-import { ThemeMode } from 'commons';
+import { ThemeMode, resolveResolutionPercent, splitJvmArguments } from 'commons';
 import { PreferenceManager } from 'feature_system';
 import { UpdateChecker } from 'update';
 import { SettingsSkillData } from './SettingsSkillValues';
@@ -18,6 +18,12 @@ export function readConfirmedSetting(prefs: PreferenceManager,id: string): Setti
   if (id==='jdk-source') result['jdk-web']=prefs.strictLauncherField('jdkWebEnabled');
   if (id==='jdk-update') result['jdk-auto']=prefs.strictLauncherField('jdkAutoCheck');
   if (id==='fixed-refresh-rate') result['cap']=prefs.strictLauncherField('ohosFrameRateCap');
+  // 列表与分辨率详情共用全局策略解析，显式比例优先于旧版 JVM 参数。
+  if (id==='resolution') {
+    const percent=prefs.strictLauncherField('resolutionScalePercent') as number;
+    const args=prefs.strictLauncherField('customJvmArgs') as string;
+    result['effective']=resolveResolutionPercent(percent,splitJvmArguments(args));
+  }
   if (id==='jvm') result['hasCustomArguments']=(prefs.strictLauncherField('customJvmArgs') as string).trim().length>0;
   if (id==='theme') {
     const theme=prefs.strictTheme();
@@ -29,6 +35,9 @@ export function readConfirmedSetting(prefs: PreferenceManager,id: string): Setti
     const light=prefs.strictImmersiveLight();
     result['enabled']=light.enabled;result['navigation']=light.navigationMode;
     result['bottomBar']=light.bottomBar;result['titleButtons']=light.titleButtons;
+    // 只回读落盘的行为偏好，不把当前窗口暂时收起当成长期设置。
+    result['collapseOnScroll']=light.collapseOnScroll;
+    result['autoHide']=light.autoHide;result['autoHideSeconds']=light.autoHideSeconds;
   }
   if (id==='software-update') {
     const installed=UpdateChecker.installedIdentity();

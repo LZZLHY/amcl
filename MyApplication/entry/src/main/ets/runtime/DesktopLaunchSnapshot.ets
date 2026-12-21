@@ -41,6 +41,7 @@ export class DesktopLaunchSnapshot {
     if (!Number.isSafeInteger(activityId) || activityId <= 0) throw new Error('启动活动身份无效')
     const runAdmission: string = GameRunAdmission.capture(context)
     // 下一次启动是前台回调可能遗漏时的完整兜底；未导入布局不能被下一局旧快照遮蔽。
+    DesktopLaunchSnapshot.retireExpired_(context)
     const layoutImport = await GameLayoutJournal.importPending(context)
     if (layoutImport.deferred || layoutImport.pending > 0) {
       throw new Error('上次游戏布局尚未同步，请关闭布局编辑器并重试启动')
@@ -132,9 +133,42 @@ export class DesktopLaunchSnapshot {
     fs.unlinkSync(path)
   }
 
+  /** 旧进程未派发的票据不会再触发 pending；只按确证过期的 schema 2/3 身份走同一撤销入口。 */
+  private static retireExpired_(context: common.UIAbilityContext): void {
+    const base = context.filesDir + '/desktop-launch'
+    try {
+      if (!fs.lstatSync(base).isDirectory()) return
+      for (const name of fs.listFileSync(base)) {
+        if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json$/.test(name)) continue
+        try {
+          const path = base + '/' + name
+          const stat = fs.lstatSync(path)
+          if (!stat.isFile() || stat.size > 4 * 1024 * 1024) continue
+          const ticket = JSON.parse(fs.readTextSync(path)) as DesktopPreferenceTicket
+          if ((ticket.schema === 2 || ticket.schema === 3) && ticket.id + '.json' === name &&
+            ticket.layoutSession === ticket.id && Number.isSafeInteger(ticket.createdAt) && ticket.createdAt > 0 &&
+            Date.now() - ticket.createdAt > 300000) DesktopLaunchSnapshot.discard(context, ticket.id)
+        } catch (_) { /* 单张不可读时不影响其他票据。 */ }
+      }
+    } catch (_) { /* 首次启动没有该目录，不要求创建无用目录。 */ }
+  }
+
   static discard(context: common.UIAbilityContext, id: string): void {
     if (!new RegExp('^[0-9a-f-]{36}$').test(id)) return
-    try { fs.unlinkSync(context.filesDir + '/desktop-launch/' + id + '.json') } catch (_) {}
+    // 已被子进程消费的票据已不存在，不能由父侧迟到的派发回调撤销它的布局或未同步修改。
+    try {
+      const directory = context.filesDir + '/desktop-launch'
+      const path = directory + '/' + id + '.json'
+      if (!fs.lstatSync(directory).isDirectory()) return
+      const stat = fs.lstatSync(path)
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return
+      const ticket = JSON.parse(fs.readTextSync(path)) as DesktopPreferenceTicket
+      if (ticket.id !== id || (ticket.schema !== 1 && ticket.schema !== 2 && ticket.schema !== 3)) return
+      fs.unlinkSync(path)
+      if (ticket.schema !== 1 && ticket.layoutSession === id && ticket.layoutDigest) {
+        GameLayoutTransportV2.retire(context, id, ticket.layoutDigest)
+      }
+    } catch (_) { /* 缺失、已消费或未知票据不触及会话目录。 */ }
   }
   static pending(context: common.UIAbilityContext, id: string): boolean {
     if (!new RegExp('^[0-9a-f-]{36}$').test(id)) return false

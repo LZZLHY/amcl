@@ -157,11 +157,23 @@ final class OhosClip extends OhosSourceDataLine implements Clip {
             if (timeline.peekFirst().nativeStart > actual) { timeline.addFirst(first); break; }
         }
     }
+    /** 平台失败的自动关闭也要释放静止 Clip，唤醒等待的投递线程。
+     * open 在同一把 clipLock 内发布新句柄和媒体，迟到的旧关闭不碰新流。 */
+    @Override void streamRetired() {
+        synchronized (clipLock) {
+            if (isOpen()) return;
+            playing = false;
+            epoch++;
+            playbackRevision++;
+            audio = null;
+            clipLock.notifyAll();
+        }
+    }
     public void close() {
         synchronized (controlLock) {
-            synchronized (clipLock) { playing = false; epoch++; playbackRevision++; clipLock.notifyAll(); }
             super.close();
-            synchronized (clipLock) { audio = null; }
+            // 故障关闭可能已撤销句柄但仍在等待后端返回，显式关闭同步停止等待者。
+            if (audio != null) streamRetired();
         }
     }
     /** 旧句柄的延迟异常/中断只退休旧 pump；close/reopen 后不能由旧线程关闭新 Clip。 */

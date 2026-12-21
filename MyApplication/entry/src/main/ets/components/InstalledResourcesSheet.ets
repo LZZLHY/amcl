@@ -1,3 +1,4 @@
+import { compatibleVersionCandidates } from 'mods';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { ProductQa } from 'entry/ProductQa';
 import { ProductQaLibrary } from 'entry/ProductQaLibrary';
@@ -957,10 +958,10 @@ export struct InstalledResourcesSheet {
   private async getVersionsForSource_(source: ModSource, projectId: string,
     loaderKey: string, gameVer: string,
     modrinth: ModrinthRepository, curseforge: CurseForgeRepository): Promise<RemoteVersion[]> {
-    if (source === ModSource.CURSEFORGE) {
-      return curseforge.getVersions(projectId, [loaderKey], [gameVer])
-    }
-    return modrinth.getVersions(projectId, [loaderKey], [gameVer])
+    // 自动与手动重查共用与新装相同的候选物理身份及兼容过滤。
+    return compatibleVersionCandidates((src: ModSource, id: string, tags: string[], games: string[]): Promise<RemoteVersion[]> =>
+      src === ModSource.CURSEFORGE ? curseforge.getVersions(id, tags, games) : modrinth.getVersions(id, tags, games),
+      source, projectId, loaderKey, gameVer)
   }
 
   /** 以下单项回写按物理路径定位稳定行，由 ObjectLink 只刷新可见消费者。 */

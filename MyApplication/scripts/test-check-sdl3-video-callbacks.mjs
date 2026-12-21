@@ -6,7 +6,7 @@
 // 它的 200 余行主流程原本是**顶层代码**，`import` 就会去找 SDL 仓库并 `process.exit(1)`
 // ⇒ 根本 import 不进来。施工记录 §S9.3 把主流程包进 `main()` 后才有了这份文件。
 //
-// ⚠️ 真实输入（icculus/SDL 的 `src/video/openharmony`）**不在本仓**，需 `--repo`。
+// ⚠️ 真实回调表来自锁定 libsdl-org/SDL 提交的 src/video/openharmony；用 --repo 指定对应源码。
 // 所以这里造一棵**最小假 SDL 树**当 fixture —— 这不是将就：
 // 一道门禁的自测本来就该用自己控制的输入，而不是依赖一棵会漂的外部树
 // （否则上游一改，自测就分不清"门禁坏了"还是"上游变了"）。

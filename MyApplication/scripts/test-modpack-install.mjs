@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import {loader,root,ts,fileIo,productionPathPolicy} from './mod-install-test-runtime.mjs';
 import {resolveWorkspacePath} from './lib/workspace-paths.mjs';
 import {createHostTestScope} from './lib/host-test-lifecycle.mjs';
-import {actionUiReceiver,loadActionComponent} from './lib/unified-actions-fixture.mjs';
+
 
 // 小型汇总留在独占运行根；大体积游戏/安装夹具只属于本次 scope，成功后按所有权回收。
 // 失败或 AMCL_KEEP_TEST_OUTPUT=1 时复用现有生命周期的保现场语义，不清理历史运行根。
@@ -42,6 +42,8 @@ const io={...fileIo,mkdirSync:(p,recursive=false)=>fs.mkdirSync(p,{recursive}),c
   openSync(p,flags){if(receiptFault&&p.endsWith('.amcl-modpack.json.writing'))throw new Error('injected receipt disk full');return fileIo.openSync(p,flags);}};
 const common={AppLogger:log,ActivityLogger,LOG_DOMAIN_DOWNLOAD:0,ensureDirSync:mkdir,removeDirRecursive:remove};
 const coreLoad=loader({'@kit.CoreFileKit':{fileIo:io},commons:common});
+// 与平板一致使用生产建目录逻辑。直接用 Node 的递归 mkdir 会掩盖两次 stat 间的竞争。
+common.ensureDirSync=coreLoad('commons/src/main/ets/utils/FileUtils.ets').ensureDirSync;
 const U=coreLoad('feature_core/src/main/ets/download/UnifiedDownloadTask.ets');
 const Lease=coreLoad('feature_core/src/main/ets/version/VersionInstallLease.ets');
 const Paths=coreLoad('commons/src/main/ets/utils/InstancePaths.ets');
@@ -90,7 +92,8 @@ class Base {
   }finally{release();}}
   async cancel(){}purgeNativeOwner(){return true;}
 }
-const core={...productionPathPolicy(),...U,...Lease,DownloadManager:{instance:()=>dm},McVersionTask:Base,
+const phases=loader({commons:common})('feature_core/src/main/ets/download/PhaseRunner.ets');
+const core={...phases,...productionPathPolicy(),...U,...Lease,DownloadManager:{instance:()=>dm},McVersionTask:Base,
   isSupportedInstallerLoader:()=>true,
   DownloadTaskRegistry:{instance:()=>registry},getDownloadTaskRegistry:()=>registry,ProcessActivityCoordinator,
   computeFileSha1:async p=>digest(fs.readFileSync(p)),computeFileSha512:async p=>digest(fs.readFileSync(p),'sha512'),
@@ -123,6 +126,95 @@ function request(name){const dir=slash(path.join(fixture,name));mkdir(dir);const
   return {archivePath,mcDir:dir+'/mc',filesDir:dir+'/files',existingVersions:[],sessionId:Lease.newVersionInstallOwner()};}
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
+
+// 以真实文字与阶段事实区分缓慢下载、完全停滞和最终提交。单调时长使用宿主受控事件驱动。
+{
+  let clock=100000;
+  const {ModpackStages}=loader({feature_core:core},{Date:{now:()=>clock}})('mods/src/main/ets/ModpackStages.ets');
+  const v=new U.UnifiedTaskView(),model=new ModpackStages(v);
+  const sample={phase:'pack',message:'归档',current:0,total:1,bytesDone:100,bytesTotal:1000,speedBps:0,etaSeconds:-1,innerProgress:.1};
+  model.begin(false);model.update(sample);clock+=6200;model.update(sample);
+  assert.match(v.currentLabel,/已等待 6 秒/);
+  model.update({...sample,phase:'plan',plan:['files','activate','overrides','commit']});
+  const file={...sample,phase:'files',current:76,total:77,bytesDone:1374357,bytesTotal:2023375,
+    sample:{phase:'files',fileName:'visible.jar',progress:1,status:'running'}};
+  model.update(file);assert.doesNotMatch(v.currentLabel,/已等待/);assert.match(v.currentLabel,/剩余 1 个文件.*还需.*visible.jar/);
+  assert.equal(v.progress,98);
+  clock+=7000;model.update(file);assert.match(v.currentLabel,/已等待 7 秒/);
+  model.update({...file,bytesDone:file.bytesDone+1});assert.doesNotMatch(v.currentLabel,/已等待/);
+  model.update({...file,sample:{...file.sample,fileName:'https://host/private?key=abc'}});
+  assert.doesNotMatch(v.currentLabel,/private|host|https/);
+  model.update({...file,sample:{...file.sample,status:'done'}});assert.equal(v.stages.find(x=>x.phase==='files').currentFile,'');
+  model.update({...sample,phase:'commit',message:'正在保存实例信息',contentFiles:77,contentBytes:2023375});
+  assert.equal(v.progress,99);assert.match(v.currentLabel,/保存/);model.finish('done');assert.equal(v.progress,100);
+  passed('real progress distinguishes a stalled suffix, continuing bytes, safe basename and final receipt');
+}
+
+// 真正的父任务、两个 PhaseRunner、McVersionTask、DownloadTask、统一阶段对象和 Registry 一起执行。
+// 仅用受控的叶阶段替代公网和安装器。把 client 卡在中途，证明包内容可以先准备且必须等基础版本后交付。
+{
+  const {CancelledError}=loader()('commons/src/main/ets/common/Errors.ets');
+  const leafEntered=deferred(),releaseLeaf=deferred(),contentEntered=deferred();
+  let baseComplete=false,delayReached=false;
+  const events=[];
+  const commonBase={...common,CancelledError,LogTags:{SVC_DOWNLOAD_TASK:'DownloadTask'},formatSpeed:n=>String(n),
+    isVersionInstalled:()=>false,removeVersionInstallCommit(){},writeVersionInstallCommit(){baseComplete=true;}};
+  class McBoundary {activityId=0;cancel(){}purgeNativeOwners(){return true;}getActiveTaskId(){return 0;}}
+  const deps={commons:commonBase,'@kit.CoreFileKit':{fileIo:io},'../download/McDownloader':{McDownloader:McBoundary},
+    '../modloader/ModLoaderManager':{ModLoaderManager:class{}},'../modloader/MavenUtils':productionPathPolicy(),
+    '../download/DownloadTaskRegistry':{DownloadTaskRegistry:{instance:()=>registry}},'../version/VersionInstallLease':Lease};
+  for(const [label,key] of Object.entries({Prepare:'prepare',Client:'client',Libraries:'libraries',Assets:'assets',Modloader:'modloader',Merge:'merge'})){
+    deps['./phases/'+label+'Phase']={[label+'Phase']:class{
+      name=key;weight=1;
+      async run(ctx,report){
+        events.push(key);if(key==='client'){
+          report({phase:key,progress:.5,current:5,total:10,bytesDone:5,bytesTotal:10,speedBps:20,message:'client.jar'});
+          leafEntered.resolve();await releaseLeaf.promise;
+          report({phase:key,progress:1,current:10,total:10,bytesDone:10,bytesTotal:10,verifiedBytes:10,verifiedFiles:1,speedBps:0,message:'client.jar'});
+        } else if(key==='merge'){
+          const dir=ctx.mcDir+'/versions/'+ctx.versionName;
+          fs.writeFileSync(dir+'/'+ctx.versionName+'.jar','0123456789');fs.writeFileSync(dir+'/'+ctx.versionName+'.json','{}');
+        }
+      }
+    }};
+  }
+  const real=loader(deps);
+  const RealMc=real('feature_core/src/main/ets/version/McVersionTask.ets').McVersionTask;
+  const oldBase=core.McVersionTask;core.McVersionTask=RealMc;
+  archiveFormat='modrinth';archiveManifest=mr('Parallel',[mrFile('p.jar'),mrFile('disabled.jar','optional')]);
+  overrides={'overrides/config/a.cfg':'A','client-overrides/config/a.cfg':'FINAL'};
+  const here={...request('parallel-real'),versionName:'Parallel',title:'Parallel',requireConfirmation:false};
+  const install=new Task(here);
+  const stop=deferred();pendingDownload=stop;onDownloadEntered=()=>{delayReached=true;contentEntered.resolve();};
+  const action=registry.enqueue(install);const barrier=Promise.all([leafEntered.promise,contentEntered.promise]);
+  let timer;
+  try{
+    await Promise.race([barrier,action.then(()=>{throw Error('installation finished before both branches');}),
+      new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error('content unexpectedly waits for client')),4500);})]);
+    assert.equal(registry.runningIds_.length,1);assert.equal(delayReached,true);assert.equal(baseComplete,false);
+    const model=install.view;
+    assert(model.stages.some(r=>r.phase==='client'&&r.status==='running'&&r.current===5));
+    assert(model.stages.some(r=>r.phase==='files'&&r.status==='running'));
+    assert(model.stages.some(r=>r.phase==='activate'&&r.status==='pending'));
+    assert.equal(model.speedBps,21);assert.equal(model.etaSeconds,-1);
+    const target=here.mcDir+'/versions/Parallel';
+    stop.resolve();await turn();await turn();
+    assert(!fs.existsSync(target+'/mods/p.jar'));assert(!fs.existsSync(target+'/.amcl-modpack.json'));
+    assert(!events.includes('merge'));assert.ok(model.progress<100);
+    releaseLeaf.resolve();await action;await turn();
+    assert(baseComplete);assert.equal(model.state,'done');assert.equal(model.progress,100);
+    assert.equal(model.filesDone,3);assert.equal(model.verifiedFiles,3);
+    assert.equal(model.verifiedBytes,10+Buffer.byteLength('content p.jar')+5);assert.equal(model.bytesDone,model.verifiedBytes);
+    assert.equal(model.plannedBytes,model.bytesDone);assert.equal(model.speedBps,0);
+    assert.equal(fs.readFileSync(target+'/config/a.cfg','utf8'),'FINAL');
+    assert(!fs.existsSync(target+'/mods/disabled.jar'));
+    assert(model.stages.every(row=>row.status==='done'));assert.equal(model.stages.filter(row=>row.phase==='client').length,1);
+    passed('real nested version plan overlaps content and publishes only after both, counting base and final overlay exactly once');
+  }finally{
+    clearTimeout(timer);stop.resolve();releaseLeaf.resolve();await action.catch(()=>{});core.McVersionTask=oldBase;
+    pendingDownload=undefined;onDownloadEntered=undefined;overrides={};downloaded=[];baseBuilds=0;extracts=0;registry.remove(install.view.id);
+  }
+}
 
 // 格式/路径/必需文件观察必须保留；服务端专用与用户没选的 optional 则不是缺失。
 assert.throws(()=>M.parseModrinthIndex(JSON.stringify({...mr('bad'),formatVersion:999})),/不支持/);
@@ -165,7 +257,9 @@ assert.equal(Sessions.loadModpackSession(strictReq.filesDir,strictReq.sessionId)
 passed('official archive and restarted manifest submit no MCIM candidate, preserve signed query and persist the stronger choice');
 baseBuilds=0;
 
-archiveManifest=mr('Pack',[mrFile('required.jar'),mrFile('optional.jar','optional'),mrFile('server.jar','unsupported')]);
+// mrpack 已声明精确目标，世界里的数据包 ZIP 和普通资源包相同，不能推断为新地图。
+const nestedZip={...mrFile('Example.zip','required','datapack'),path:'saves/World/datapacks/Example.zip'};
+archiveManifest=mr('Pack',[nestedZip,mrFile('required.jar'),mrFile('optional.jar','optional'),mrFile('server.jar','unsupported')]);
 overrides={'overrides/config/pack.cfg':'base','client-overrides/config/pack.cfg':'client','overrides/scripts/demo.zs':'script'};
 let req={...request('confirm'),versionName:'My Pack'};let task=new Task({...req,title:'Pack'});const identity=task.view.id;
 await registry.enqueue(task);await turn();assert.equal(task.view.requiresConfirmation,true);assert.equal(baseBuilds,0);
@@ -175,6 +269,8 @@ assert.equal(Sessions.listModpackRecovery(req.filesDir).length,1);
 assert.deepEqual(Sessions.listModpackRecoveryPreview(req.filesDir,()=>false),Sessions.listModpackRecovery(req.filesDir));
 task.setOptionalSelected(task.optionalFiles()[0],true);task.confirmSelection();await registry.resume(identity);await turn();
 let session=task.getSession(),dir=req.mcDir+'/versions/My Pack';
+assert.equal(fs.readFileSync(dir+'/'+nestedZip.path,'utf8'),'datapack');
+assert.ok(!fs.existsSync(dir+'/saves/Example/level.dat'));
 assert.equal(task.view.state,U.UnifiedTaskState.DONE);assert.ok(fs.existsSync(dir+'/mods/required.jar'));
 assert.equal(session.plan.name,'Pack','自定义实例名不能覆盖包作者的清单名');
 assert.equal(session.requestedVersionName,'My Pack');
@@ -292,6 +388,87 @@ assert.equal(task.view.state,U.UnifiedTaskState.PAUSED);assert.ok(task.view.canR
 pendingDownload=undefined;onDownloadEntered=undefined;await registry.resume(task.view.id);await turn();
 assert.equal(task.view.state,U.UnifiedTaskState.DONE);assert.equal(task.getResult().versionName,'Cancel');
 passed('pause joins in-flight download, retains original directory and resumes through Registry');
+
+// 平板实测首轮图标已经完成，继续时又请求同一图标，导致可选请求独自拖住提交。
+// 放行本次内容前先等真实图标分支结束，验证继续时没有重复下载或发布到第二个目录。
+{
+  const input={...request('pause-icon'),title:'PauseIcon',versionName:'PauseIcon',iconUrl:'https://example.invalid/icon.png'};
+  const original=new Task(input),enter=deferred(),hold=deferred(),first=downloaded.length;
+  pendingDownload=hold;onDownloadEntered=enter.resolve;
+  const action=registry.enqueue(original);
+  try {
+    await enter.promise;await turn();
+    assert.equal(original.view.stages.find(v=>v.phase==='icon').status,'done');
+    await registry.pause(original.view.id);await action;
+    const activity=original.view.startedAtMs;
+    pendingDownload=undefined;onDownloadEntered=undefined;
+    const resumed=registry.resume(original.view.id);
+    assert.equal(original.view.canResume,false,'恢复受理至开账完成也不能再次提交');
+    assert.equal(original.view.canRetry,false);
+    await registry.resume(original.view.id);await resumed;
+    assert.equal(original.view.startedAtMs,activity);
+    assert.equal(downloaded.slice(first).filter(s=>s.name.startsWith('modpack-icon:')).length,1);
+    assert.ok(fs.existsSync(input.mcDir+'/versions/PauseIcon/'+Snapshot.MODPACK_ICON_FILE));
+  } finally {
+    hold.resolve();pendingDownload=undefined;onDownloadEntered=undefined;await action.catch(()=>{});
+  }
+  passed('pause reuses the finished icon and repeated resume cannot open a second attempt');
+}
+
+// 真实 Registry 排队，控制 Native 替身延迟退出。必须先停止图标、等其释放后再提交，不能提前清掉任务。
+{
+  const input={...request('slow-icon'),title:'SlowIcon',versionName:'SlowIcon',iconUrl:'https://example.invalid/slow-icon'};
+  const original=new Task(input),gate=deferred(),stopping=deferred(),stopped=deferred();
+  const oldWait=dm.createAndWait,oldCancel=dm.cancel,oldPurge=dm.purgeTask,oldRelease=dm.awaitTaskReleased;
+  let id=0,settled=false,finish=false,timer;
+  dm.createAndWait=async(spec,update)=>{
+    if(!spec.name.startsWith('modpack-icon:'))return oldWait(spec,update);
+    id=nextTask++;update({taskId:id});await gate.promise;throw Error('stopped optional transfer');
+  };
+  dm.cancel=key=>{assert.equal(key,id);stopping.resolve();gate.resolve();return true;};
+  dm.purgeTask=key=>key!==id||settled;
+  dm.awaitTaskReleased=async(key,retain)=>{assert.equal(key,id);assert.equal(retain,true);await stopped.promise;settled=true;};
+  const action=registry.enqueue(original).finally(()=>{finish=true;});
+  try {
+    await Promise.race([stopping.promise,action.then(()=>{throw Error('图标没有安全退出');}),
+      new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error('必要内容已完成，仍在等待可选图标')),3000);})]);
+    await turn();assert.ok(id>0);assert.equal(finish,false);
+    assert.equal(fs.existsSync(input.mcDir+'/versions/SlowIcon/.amcl-modpack.json'),false);
+    assert.equal(registry.runningIds_.length,1);
+    stopped.resolve();await action;assert.equal(settled,true);
+    assert.equal(original.view.state,'done');assert.equal(original.view.missingCount,0);
+    assert.equal(original.view.stages.find(v=>v.phase==='icon').status,'skipped');
+    assert.ok(fs.existsSync(input.mcDir+'/versions/SlowIcon/mods/cancel.jar'));
+    assert.equal(fs.existsSync(input.mcDir+'/versions/SlowIcon/'+Snapshot.MODPACK_ICON_FILE),false);
+  } finally {
+    clearTimeout(timer);gate.resolve();stopped.resolve();await action.catch(()=>{});
+    Object.assign(dm,{createAndWait:oldWait,cancel:oldCancel,purgeTask:oldPurge});
+    if(oldRelease)dm.awaitTaskReleased=oldRelease;else delete dm.awaitTaskReleased;
+  }
+  passed('an optional icon cannot delay required content and still holds its native owner through cleanup');
+}
+
+// 在写收据前而非网络阶段触发暂停。第二轮没有待下载文件，也不能丢失本次已经实际交付的计数。
+{
+  archiveManifest=mr('LatePause',[mrFile('late.jar')]);overrides={'overrides/config/late.txt':'last'};
+  const input={...request('late-pause'),title:'LatePause',versionName:'LatePause'};
+  const original=new Task(input),publish=original.req_.onPhase;
+  let pause;
+  original.req_.onPhase=event=>{
+    publish(event);
+    if(!pause&&event.phase==='commit')pause=registry.pause(original.view.id);
+  };
+  await registry.enqueue(original);await pause;
+  assert.equal(original.view.state,'paused');assert.equal(original.getSession().overridesApplied,true);
+  const count=downloaded.length,activity=original.view.startedAtMs;
+  await registry.resume(original.view.id);
+  assert.equal(original.view.state,'done');assert.equal(original.view.startedAtMs,activity);
+  assert.equal(downloaded.length,count);assert.equal(original.view.verifiedFiles,2);
+  assert.equal(original.view.verifiedBytes,Buffer.byteLength('content late.jar')+4);
+  assert.equal(fs.readFileSync(input.mcDir+'/versions/LatePause/config/late.txt','utf8'),'last');
+  overrides={};
+  passed('pause between content publication and commit preserves the exact delivered set without redownloading');
+}
 
 // 补齐已交付实例时选择“清理取消”，只能清理本轮暂存，不能删除既有用户世界。
 archiveManifest=mr('Delivered',[mrFile('delivered.jar'),mrFile('again.jar')]);req=request('delivered');failures=new Set(['again.jar']);
@@ -479,6 +656,36 @@ function methodClass(relative,names,bindings={}){
   const exports={};vm.runInNewContext(ts.transpileModule('class Subject {\n'+methods.join('\n')+'\n}\nexports.Subject=Subject;',
     {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2021}}).outputText,{exports,console,...bindings});return exports.Subject;
 }
+// 触发实际完成对话框的两个按钮。剪贴板可能在回调返回后才失败，不能把派发当作成功。
+{
+  const writes=[],messages=[];
+  const pasteboard={
+    MIMETYPE_TEXT_PLAIN:'text/plain',createData:(mime,text)=>({mime,text}),
+    getSystemPasteboard:()=>({setData(data){return new Promise((resolve,reject)=>writes.push({data,resolve,reject}));}})
+  };
+  const Dialog=methodClass('entry/src/main/ets/pages/ModBrowsePage.ets',
+    ['showModpackMissingDialog_','copyMissingList_'],{pasteboard});
+  const missing=Array.from({length:13},(_,i)=>({name:'item-'+i,reason:'missing',
+    url:i===12?'https://example.invalid/last':undefined}));
+  let choice=1;
+  const prompt={showDialog:async()=>({index:choice})};
+  const page=Object.assign(new Dialog(),{theme:{},getUIContext:()=>({getPromptAction:()=>prompt}),
+    toast:message=>messages.push(message)});
+  const open=async()=>{page.showModpackMissingDialog_('sample',missing);await new Promise(setImmediate);};
+  await open();assert.equal(writes.length,0);assert.deepEqual(messages,[]);
+  choice=0;await open();assert.equal(writes.length,1);
+  assert.deepEqual(messages,[],'剪贴板写入未完成时不应提示复制成功');
+  assert.equal(writes[0].data.mime,'text/plain');
+  assert.match(writes[0].data.text,/item-12 — missing\n  https:\/\/example\.invalid\/last$/);
+  writes[0].reject(new Error('pasteboard unavailable'));await new Promise(setImmediate);
+  assert.deepEqual(messages,['复制失败']);
+  await open();assert.equal(writes.length,2);assert.equal(messages.length,1);
+  writes[1].resolve();await new Promise(setImmediate);
+  assert.deepEqual(messages,['复制失败','缺失清单已复制到剪贴板']);
+  pasteboard.createData=()=>{throw new Error('cannot create data');};
+  await open();assert.equal(writes.length,2);assert.equal(messages.at(-1),'复制失败');
+  passed('missing-list clipboard waits for completion, handles rejection and creation errors, and respects dismissal');
+}
 const C=load('mods/src/main/ets/CurseForgeUrls.ets');const Repo=load('mods/src/main/ets/RemoteModRepository.ets');
 const raw=(id,server=false)=>({id,modId:10,displayName:'File '+id,fileName:id+'.zip',releaseType:1,fileDate:'2026-09-27T00:00:00Z',fileLength:10,downloadCount:1,
   downloadUrl:'https://example.invalid/'+id,gameVersions:['1.20.1','Forge'],dependencies:[],hashes:[],isAvailable:true,isServerPack:server});
@@ -517,113 +724,116 @@ assert.ok(browseCalls.get('this.ModpackImportRow')<browseCalls.get('this.BrowseR
 assert.doesNotMatch(browseSource,/return this\.resolveCfFileForModpack_/);
 passed('keyword relevance and explicit sort survive page projection; import precedes result branches and task service is detached');
 
-/** 替换 TaskPool 提交边界，执行页面真实方法以复现切类、安装终态与后台结果的竞争。 */
-const scans=[];
+// 原独立面板已移除。关页拒绝旧扫描、旧卡不重复登记、放弃需核对原活动等合同转到真实下载管理。
+assert.doesNotMatch(browseSource,/\.ModpackRecoveryRow\(|\.bindSheet\(\$\$this\.showModpackRecovery_/);
+const scans=[], releasedRecords=[], references=[];
 class RecoveryScanControl {
   cancelled=false;
   cancel(){this.cancelled=true;}
   isCancelled(){return this.cancelled;}
 }
-const RecoveryBrowse=methodClass('entry/src/main/ets/pages/ModBrowsePage.ets',
-  ['openModpackRecovery_','closeModpackRecovery_','refreshModpackRecovery_','readModpackRecovery_',
-    'retireModpackRecoveryScan_','externalKindChanged_','syncDefaultResourceTarget_','currentBrowseKind_'],{
-    LocalModScanControl:RecoveryScanControl, AppLogger:log, TAG:'RecoveryBrowse', LOG_DOMAIN_DOWNLOAD:0,
-    ResourceKind:Types.ResourceKind,supportsCustomResourceSave,
-    scanModpackRecovery(filesDir,control){
-      return new Promise((resolve,reject)=>{scans.push({filesDir,control,resolve,reject});});
-    },
-  });
-const recoveryBrowse=new RecoveryBrowse();
-Object.assign(recoveryBrowse,{hostVisible:true,inited_:true,kindIdx_:0,defaultKindIdx:0,debounceTimer_:0,modpackRecovery_:[],
-  mcDir:'',currentMcVersion:'',availableVersions:[],targetValid_:false,customSaveKindIndices_:[],
-  uiCtx:()=>({filesDir:'/sandbox'}),closeDetail(){},resetRetreatGeometry_(){},applyFiltersToController(){}});
-recoveryBrowse.refreshModpackRecovery_();
-assert.equal(scans.length,0,'普通模组首屏不能提交恢复扫描');
-recoveryBrowse.defaultKindIdx=3;recoveryBrowse.externalKindChanged_();
-recoveryBrowse.refreshModpackRecovery_();
-assert.equal(scans.length,0,'浏览整合包及面板关闭时的任务终态都不能提交扫描');
-recoveryBrowse.openModpackRecovery_();
-assert.equal(scans.length,1);assert.equal(scans[0].filesDir,'/sandbox');
-assert.equal(recoveryBrowse.modpackRecoveryLoading_,true);
-recoveryBrowse.defaultKindIdx=0;recoveryBrowse.externalKindChanged_();
-assert.equal(scans[0].control.isCancelled(),true);
-recoveryBrowse.defaultKindIdx=3;recoveryBrowse.externalKindChanged_();
-assert.equal(scans.length,1,'回到分类不会预扫描');
-recoveryBrowse.openModpackRecovery_();
-scans[0].resolve([{id:'old-page'}]);await new Promise(setImmediate);
-assert.equal(recoveryBrowse.modpackRecovery_.length,0);assert.equal(recoveryBrowse.modpackRecoveryLoading_,true);
-recoveryBrowse.refreshModpackRecovery_();recoveryBrowse.refreshModpackRecovery_();
-assert.equal(scans.length,2,'一轮读取期间合并终态刷新请求');
-scans[1].resolve([{id:'pre-terminal'}]);await new Promise(setImmediate);
-assert.equal(scans.length,3);assert.equal(recoveryBrowse.modpackRecovery_.length,0);
-scans[2].reject(new Error('fixture TaskPool failure'));await new Promise(setImmediate);
-assert.equal(recoveryBrowse.modpackRecoveryLoading_,false);assert.equal(recoveryBrowse.modpackRecoveryFailed_,true);
-recoveryBrowse.refreshModpackRecovery_();scans[3].resolve([{id:'current'}]);await new Promise(setImmediate);
-assert.equal(recoveryBrowse.modpackRecovery_[0].id,'current');
-assert.equal(recoveryBrowse.modpackRecoveryFailed_,false);assert.equal(recoveryBrowse.modpackRecoveryLoading_,false);
-recoveryBrowse.closeModpackRecovery_();recoveryBrowse.refreshModpackRecovery_();
-assert.equal(scans.length,4,'关闭面板后不再读取');
-passed('only the open recovery panel reads candidates and discards retired or superseded results; failures can retry');
+const queueModules=loader({feature_core:{...core,getRelayClient:()=>({isEnabled:()=>false})},
+  '@kit.ArkTS':{util:{generateRandomUUID:crypto.randomUUID}},
+  '../launcherskill/ResourceOperation':{ResourceOperation:{claim(){},watch(files,ref,task,completion){references.push({files,ref,task});completion.catch(()=>{});}}},
+  mods:{ModpackInstallTask:Task,LocalModScanControl:RecoveryScanControl,CurseForgeFileSourceMode:C.CurseForgeFileSourceMode,
+    createModpackFileResolver:()=>async()=>undefined,resolveCurseForgeFileSourcePreference:()=>C.CurseForgeFileSourceMode.MIRROR_FIRST,
+    scanModpackRecovery(files,control){const job=deferred();scans.push({job,control});return job.promise;},
+    async readModpackRecoveryKind(files,id){return id==='delivered'?'repair':'install';},
+    async abandonModpackRecovery(files,id,kind,valid){assert.ok(valid());releasedRecords.push({id,kind});return true;}}});
+const {ModpackQueue}=queueModules('entry/src/main/ets/runtime/ModpackQueue.ets');
+const restoreReg=new Registry();const queue=new ModpackQueue(restoreReg);
+const resumeRow={id:'persisted-pack',title:'Persisted',versionName:'',mcDir:'/original/instance-root',missingCount:0,confirmed:false};
+const deliveredRow={...resumeRow,id:'delivered',repair:true,versionName:'Delivered',missingCount:2};
+const openQueue=()=>queue.open('/sandbox','auto',true);
+const stale=openQueue();queue.close();const current=openQueue();
+scans[0].job.resolve([resumeRow]);await stale;
+assert.equal(scans[0].control.isCancelled(),true);assert.equal(restoreReg.totalCount(),0);
+scans[1].job.resolve([resumeRow,deliveredRow]);await current;
+const persisted=restoreReg.getAdapter('modpack:persisted-pack'),deliveredTask=restoreReg.getAdapter('modpack:delivered');
+assert.equal(persisted.getInstallRoot(),resumeRow.mcDir);assert.equal(persisted.view.canResume,true);
+assert.equal(persisted.view.startedAtMs,0);assert.equal(restoreReg.runningIds_.length,0);
+assert.equal(restoreReg.activeCount(),0);assert.equal(restoreReg.waitingCount(),0);
+assert.equal(deliveredTask.view.state,'done');assert.equal(deliveredTask.view.canRetry,true);
+assert.equal(deliveredTask.view.missingCount,2);assert.equal(restoreReg.purgeFinished(),0);
+const repeated=openQueue();scans[2].job.resolve([resumeRow,deliveredRow]);await repeated;
+assert.equal(restoreReg.getAdapter(persisted.view.id),persisted);assert.equal(restoreReg.listAll().length,2);
+assert.equal((await queue.operation('listModpackRecovery','',async()=>false)).records.length,2);
+assert.equal(await queue.dismiss(deliveredTask.view,async label=>{assert.match(label,/存档/);return false;}),'cancelled');
+assert.equal(releasedRecords.length,0);
+const user=deferred();const abandon=queue.dismiss(deliveredTask.view,()=>user.promise);await turn();
+queue.close();user.resolve(true);assert.equal(await abandon,'failed');assert.deepEqual(releasedRecords,[]);
+const again=openQueue();scans[3].job.resolve([resumeRow,deliveredRow]);await again;
+assert.equal(await queue.dismiss(deliveredTask.view,async()=>true),'ready');
+assert.deepEqual(releasedRecords,[{id:'delivered',kind:'repair'}]);assert.equal(restoreReg.getAdapter('modpack:delivered'),null);
+assert.equal(restoreReg.getAdapter(persisted.view.id),persisted);
+const releaseUpdate=restoreReg.acquireReplacementLease();releaseUpdate();
+passed('download management restores paused and partial packs without a transfer, drops stale scans and keeps original storage');
+passed('dismissal rechecks open panel, preserves unrelated tasks and distinguishes completed-instance repair from an unfinished install');
 
-// 执行恢复列表实际 Builder 的两个点击回调，系统弹窗由宿主提供可控确认结果。
-// 验证兄弟控件各自携带会话身份，并且点叉、关闭面板和确认放弃是不同动作。
-const recoveryUi=actionUiReceiver();
-recoveryUi.globals.List=recoveryUi.globals.Column;
-recoveryUi.globals.ListItem=recoveryUi.globals.Column;
-recoveryUi.globals.LoadingProgress=recoveryUi.globals.Column;
-recoveryUi.globals.Color={Transparent:'transparent'};
-for(const name of ['alignItems','borderRadius','enabled','focusable','accessibilityText','onClick']) {
-  recoveryUi.globals[name]=(...args)=>recoveryUi.globals.Column()[name](...args);
+// 在真实调度器上让冷恢复遇到拒绝和满队列，确认迟到的点击、旧面板及未获准入的回执不能接管后续任务。
+{
+  const {DownloadTaskControls}=queueModules('entry/src/main/ets/runtime/DownloadTaskControls.ets');
+  const controls=new DownloadTaskControls(restoreReg),messages=[];
+  controls.bind(label=>messages.push(label));
+  const current=persisted.view,previous=references.length;
+  assert.equal(current.canCancel,false);
+  const release=restoreReg.acquireReplacementLease();
+  try {
+    assert.equal((await queue.operation('continueModpackRecovery',resumeRow.id,async()=>false)).state,'unknown');
+    assert.equal(references.length,previous);
+    await controls.run(current,'resume');
+    assert.match(messages[0],/更新/);assert.equal(current.restored,true);assert.equal(current.canResume,true);
+    const pending=controls.run(current,'resume');controls.bind();controls.bind(label=>messages.push(label));
+    await pending;assert.equal(messages.length,1);
+  } finally { release(); }
+  const gate=deferred(),block=deferred();
+  const blocker={view:Object.assign(new U.UnifiedTaskView(),{id:'busy',title:'busy'}),
+    start:async()=>{block.resolve();await gate.promise;blocker.view.state='done';},dispose(){}};
+  restoreReg.maxConcurrent=1;
+  const running=restoreReg.enqueue(blocker);await block.promise;
+  try {
+    await controls.run({...current},'resume');assert.equal(restoreReg.waitingCount(),0);
+    const resume=controls.run(current,'resume');
+    assert.equal(current.state,'waiting');assert.equal(current.restored,false);assert.equal(current.startedAtMs,0);
+    assert.equal(current.canResume,false);assert.equal(current.canRetry,false);assert.equal(current.canCancel,true);
+    await controls.run(current,'resume');await controls.run(current,'retry');
+    assert.equal(restoreReg.waitingCount(),1);
+    await controls.run(current,'cancel');await resume;
+    assert.equal(current.state,'aborted');assert.equal(current.resumableInstall,true);
+    assert.equal(restoreReg.waitingCount(),0);assert.equal(restoreReg.purgeFinished(),0);
+  } finally {gate.resolve();await running;controls.bind();}
+  passed('the real panel rejects stale controls, honours admission failures and queues a cold resume only once');
 }
-const recoveryDialogs=[],dismissals=[],resumes=[];
-let nextDismissChoice=Promise.resolve({index:0});
-const RecoveryActions=loadActionComponent('entry/src/main/ets/pages/ModBrowsePage.ets','ModBrowsePage',{
-  methods:['ImmersiveTitleContent2_','confirmDismissModpack_','modpackRecoveryVisible_'],render:true,
-  globals:{...recoveryUi.globals,TAG:'RecoveryActions'},
-  dependencies:{
-    commons:{AppIconName:{Close:'close'},AppLogger:log,LOG_DOMAIN_DOWNLOAD:0},
-    '../components/AppIcon':{AppIcon:recoveryUi.globals.AppIcon},
-    mods:{
-      async readModpackRecoveryKind(_filesDir,id){return id==='delivered'?'repair':'install';},
-      async abandonModpackRecovery(filesDir,id,kind){dismissals.push([filesDir,id,kind]);return true;},
-    },
-  },
-});
-const recoveryActions=new RecoveryActions();
-const unfinishedItem={id:'unfinished',title:'Unfinished',versionName:'',confirmed:false,missingCount:0};
-const deliveredItem={id:'delivered',title:'Delivered',versionName:'My Delivered',confirmed:true,missingCount:1};
-Object.assign(recoveryActions,{
-  theme:{},hostVisible:true,kindIdx_:3,showModpackRecovery_:true,detailDisposed_:false,modpackDismissId_:'',modpackRecoveryEpoch_:0,
-  modpackRecovery_:[unfinishedItem,deliveredItem],uiCtx:()=>({filesDir:'/sandbox'}),
-  getUIContext:()=>({getPromptAction:()=>({showDialog(options){recoveryDialogs.push(options);return nextDismissChoice;}})}),
-  resumeModpack_:item=>resumes.push(item.id),refreshModpackRecovery_(){},toast(){},
-});
-recoveryActions.ImmersiveTitleContent2_();
-const rowActions=recoveryUi.records.filter(record=>typeof record.modifiers.onClick?.[0]==='function');
-assert.equal(rowActions.length,4);
-rowActions[0].modifiers.onClick[0]();
-rowActions[3].modifiers.onClick[0]();await turn();
-assert.deepEqual(resumes,['unfinished']);
-assert.match(recoveryDialogs[0].title,/不再补齐「My Delivered」/);
-assert.deepEqual(dismissals,[]);
-
-// 异步弹窗打开后退出，再投递旧确认，也不能操作文件或把另一条当成选中的记录。
-const staleDismissChoice=deferred();nextDismissChoice=staleDismissChoice.promise;
-rowActions[1].modifiers.onClick[0]();await turn();
-assert.match(recoveryDialogs[1].title,/放弃安装「Unfinished」/);
-recoveryUi.clear();recoveryActions.ImmersiveTitleContent2_();
-const busyActions=recoveryUi.records.filter(record=>typeof record.modifiers.onClick?.[0]==='function');
-assert.deepEqual(busyActions.map(record=>record.modifiers.enabled?.[0]),[false,false,true,false]);
-assert.ok(recoveryUi.records.some(record=>record.modifiers.accessibilityText?.[0]==='正在处理安装记录'));
-recoveryActions.showModpackRecovery_=false;recoveryActions.modpackRecoveryEpoch_++;
-staleDismissChoice.resolve({index:1});await turn();
-assert.deepEqual(dismissals,[]);
-recoveryActions.showModpackRecovery_=true;nextDismissChoice=Promise.resolve({index:1});
-rowActions[1].modifiers.onClick[0]();await turn();
-assert.deepEqual(dismissals,[['/sandbox','unfinished','install']]);
-assert.deepEqual(recoveryActions.modpackRecovery_.map(item=>item.id),['delivered']);
-assert.deepEqual(resumes,['unfinished']);
-passed('recovery row renders separate resume and dismiss actions, and only the current confirmed row is removed');
+// 真机上详情通过 @State / @ObjectLink 传回的观察对象不一定与原执行对象全等。
+// 用独立代理模拟这一边界，既要找到打开时的原件，也不能凭相同任务号接管替换后的对象。
+{
+  const Sheet=methodClass('entry/src/main/ets/components/DownloadTasksSheet.ets',
+    ['openDetail_','detailAction_','backToList_','refresh'],{STEP_DETAIL:'detail',STEP_LIST:'list',
+      makeDownloadTaskSnapshot:rows=>({all:rows,progress:0})});
+  const actions=[],original=persisted.view;
+  let owner=original;
+  const sheet=Object.assign(new Sheet(),{skillAlive_:true,currentStep:'list',registry_:{get:()=>owner,listAll:()=>[owner]},
+    controls_:{run:(view,command)=>actions.push([view,command])},removeRecord_:view=>actions.push([view,'remove']),
+    recoverTask_:view=>actions.push([view,'external'])});
+  const shown=new Proxy(original,{});
+  sheet.openDetail_(original.id);sheet.selectedView=shown;
+  for(const command of ['resume','retry','remove','external','confirm'])sheet.detailAction_(shown,command);
+  assert.deepEqual(actions.map(v=>v[1]),['resume','retry','remove','external','confirm']);
+  assert.ok(actions.every(([v])=>v===original));
+  sheet.detailAction_({...original,startedAtMs:original.startedAtMs+1},'resume');
+  sheet.detailAction_({...original,id:'another'},'remove');
+  owner={...original};sheet.detailAction_(shown,'remove');sheet.refresh();
+  assert.equal(sheet.currentStep,'list');assert.equal(sheet.selectedSource_,null);
+  owner=original;sheet.detailAction_(shown,'retry');assert.equal(actions.length,5);
+  passed('detail actions resolve an observed view to the opening owner and reject an equal-id replacement');
+}
+{
+  const input=request('failed-scan');
+  assert.equal(Sessions.listModpackRecoveryPreview(input.filesDir,()=>false).length,0);
+  mkdir(input.filesDir);fs.writeFileSync(input.filesDir+'/modpack-work','not a directory');
+  assert.throws(()=>Sessions.listModpackRecoveryPreview(input.filesDir,()=>false));
+  passed('missing recovery root is empty but an unreadable existing root reports a retryable scan failure');
+}
 
 /**
  * 执行浏览页的真实入口：设置全局根与其他资源的临时目标故意不同，防止删除位置控件后
@@ -634,8 +844,7 @@ let pickLocalArchive;
 const localArchiveChoice=new Promise(resolve=>{pickLocalArchive=resolve;});
 const pickedOriginal=slash(path.join(fixture,'picker-original.mrpack'));fs.writeFileSync(pickedOriginal,archiveBytes);
 const Browse=methodClass('entry/src/main/ets/pages/ModBrowsePage.ets',
-  ['installModpackFromSheet','importLocalModpack_','confirmLocalModpack_','resumeModpack_','closeModpackRecovery_',
-    'retireModpackRecoveryScan_','setHeaderCollapsed','resolveCurseForgeFileMode','onlyOfficialModpackFiles_'],{
+  ['installModpackFromSheet','importLocalModpack_','confirmLocalModpack_','setHeaderCollapsed','resolveCurseForgeFileMode','onlyOfficialModpackFiles_'],{
     ...Types,CurseForgeFileSourceMode:C.CurseForgeFileSourceMode,
     resolveCurseForgeFileSourcePreference:C.resolveCurseForgeFileSourcePreference,getRelayClient:()=>({isEnabled:()=>false,status:()=>({active:false})}),
     ModpackInstallTask:Task,newVersionInstallOwner:Lease.newVersionInstallOwner,
@@ -695,8 +904,7 @@ const planArgs={selectionRef:chosen.selectionRef,instance:'A'.repeat(121)};
 assert.equal((await prepare.run('prepareLocalModpack',planArgs)).reason,'invalidInstance');assert.equal(draft.name,'Original');
 planArgs.instance='Corrected';assert.equal((await prepare.run('prepareLocalModpack',planArgs)).instance,'Corrected');
 passed('invalid modpack name retains the original selection and accepts a corrected name');
-browser.resumeModpack_({id:'persisted-pack',title:'Persisted',mcDir:'/original/instance-root'});
-assert.equal(browserTasks[2].getInstallRoot(),'/original/instance-root','Recovery keeps the original instance root');
+assert.equal(persisted.getInstallRoot(),'/original/instance-root','Recovery keeps the original instance root');
 browser.setHeaderCollapsed(true);assert.equal(browser.headerCollapsed_,true);
 browser.setHeaderCollapsed(false);assert.equal(browser.headerCollapsed_,false);
 assert.deepEqual(browserLayoutCalls,['freeze','reset','freeze','reset'],'每次真实筛选开关均先冻结并复位布局');
@@ -733,6 +941,147 @@ journalFault=false;io.openSync=originalOpen;copied=0;io.copyFile=async(src,dst)=
 await new I.ModpackInstaller().installFromArchive({...req,sessionId:session.id});io.copyFile=originalCopy;
 assert.equal(copied,0);assert.equal(fs.readFileSync(committedConfig,'utf8'),'COMMITTED');
 passed('write-ahead override receipt recovers rename-before-commit without recopying');
+
+// 平板实测，77 个清单文件已激活，两个覆盖任务第一次建立相同父目录时误判非目录。
+// 首个 stat 观察到不存在后，让另一个写入者恰在返回前创建，再模拟系统 mkdir 的 EEXIST。
+{
+  const input=request('mkdir-race'),dir=input.mcDir+'/versions/DirectoryRace/config/together';
+  archiveManifest=mr('DirectoryRace');overrides=Object.fromEntries(Array.from({length:16},(_,i)=>['overrides/config/together/'+i+'.cfg','item'+i]));
+  const stat=io.statSync,mkdir0=io.mkdirSync;
+  let raced=false,collision=0;
+  io.statSync=p=>{
+    try{return stat(p);}catch(error){
+      if(p===dir&&!raced&&error.code==='ENOENT'){raced=true;mkdir(p);}
+      throw error;
+    }
+  };
+  io.mkdirSync=(p,recursive)=>{
+    if(p===dir&&raced&&fs.existsSync(p)){collision++;throw Object.assign(new Error('File exists'),{code:'EEXIST'});}
+    return mkdir0(p,recursive);
+  };
+  try{
+    const result=await new I.ModpackInstaller().installFromArchive(input);
+    assert.equal(result.missing.length,0);assert.ok(raced);assert.equal(collision,1);
+    for(let i=0;i<16;i++)assert.equal(fs.readFileSync(dir+'/'+i+'.cfg','utf8'),'item'+i);
+    // 设备使用数字错误码。mkdir 报已存在时必须重新读取类型，不能仅凭错误码放行。
+    const sibling=dir+'/sibling';
+    io.statSync=p=>{if(p===sibling&&!fs.existsSync(p))throw Object.assign(new Error('absent'),{code:13900002});return stat(p);};
+    io.mkdirSync=p=>{mkdir(p);throw Object.assign(new Error('File exists'),{code:13900015});};
+    common.ensureDirSync(sibling);assert.ok(fs.statSync(sibling).isDirectory());
+    io.mkdirSync=()=>{throw Object.assign(new Error('stale EEXIST'),{code:13900015});};
+    assert.throws(()=>common.ensureDirSync(dir+'/disappeared'),/stale EEXIST/);
+    const conflict=dir+'/existing';fs.writeFileSync(conflict,'owned');
+    assert.throws(()=>common.ensureDirSync(conflict),/非目录/);
+    assert.equal(fs.readFileSync(conflict,'utf8'),'owned');
+    const denied=dir+'/denied';let attempted=false;
+    io.statSync=p=>{if(p===denied)throw Object.assign(new Error('stat denied'),{code:13900012});return stat(p);};
+    io.mkdirSync=(p,recur)=>{attempted=true;return mkdir0(p,recur);};
+    assert.throws(()=>common.ensureDirSync(denied),/stat denied/);assert.equal(attempted,false);
+    io.statSync=stat;
+    io.mkdirSync=()=>{throw Object.assign(new Error('disk full'),{code:'ENOSPC'});};
+    assert.throws(()=>common.ensureDirSync(dir+'/full'),/disk full/);
+    io.mkdirSync=p=>{mkdir(p);throw Object.assign(new Error('write denied'),{code:'EACCES'});};
+    assert.throws(()=>common.ensureDirSync(dir+'/denied-during-write'),/write denied/);
+    io.mkdirSync=p=>{fs.writeFileSync(p,'kept');throw Object.assign(new Error('File exists'),{code:'EEXIST'});};
+    assert.throws(()=>common.ensureDirSync(dir+'/new-file'),/非目录|File exists/);
+    assert.equal(fs.readFileSync(dir+'/new-file','utf8'),'kept');
+  }finally{io.statSync=stat;io.mkdirSync=mkdir0;}
+  passed('parallel override parent race accepts a new directory, preserves files and reports I/O errors');
+}
+// 跨 128 个写前记录、跨目录、跨作者覆盖层，后层替换同名配置只计一次最终字节。
+{
+  const input=request('layer-window'),points=[];
+  archiveManifest=mr('LayerWindow');overrides=Object.fromEntries(Array.from({length:145},(_,i)=>['overrides/config/p'+i+'.txt','a'+i]));
+  overrides['client-overrides/config/p3.txt']='replaced';
+  overrides['client-overrides/options.txt']='last';
+  const run=new I.ModpackInstaller();
+  const outcome=await run.installFromArchive({...input,onPhase:p=>{if(p.phase==='overrides'&&p.total)points.push([p.current,p.total,p.innerProgress]);}});
+  const dst=input.mcDir+'/versions/'+outcome.versionName;
+  const snap=Snapshot.readModpackSnapshot(dst);
+  assert.equal(snap.overrideFiles.length,146);
+  assert.equal(fs.readFileSync(dst+'/config/p3.txt','utf8'),'replaced');
+  assert.equal(fs.readFileSync(dst+'/options.txt','utf8'),'last');
+  assert.ok(points.length>9);assert.ok(points.every(([n,total,p],i)=>total===147&&(!i||n>=points[i-1][0])&&p===n/total));
+  assert.deepEqual(points.at(-1),[147,147,1]);
+  passed('multi-layer delivery keeps one stable denominator through checkpoint boundaries and preserves final ordering');
+}
+
+// 批内取消不得在 worker 仍写入时放行后继，也不等 128 件全部结束才响应。
+{
+  const input=request('batch-pause'),entered=deferred(),release=deferred();
+  archiveManifest=mr('BatchPause');overrides=Object.fromEntries(Array.from({length:145},(_,i)=>['overrides/config/item'+i+'.cfg','x'+i]));
+  const original=new Task({...input,title:'BatchPause'}),copy=io.copyFile;
+  let copies=0,finished=false;
+  io.copyFile=async(src,dst)=>{if(src.endsWith('.cfg')&&++copies===1){entered.resolve();await release.promise;}await copy(src,dst);};
+  const running=registry.enqueue(original).finally(()=>{finished=true;});
+  try{
+    await entered.promise;
+    const stopping=registry.pause(original.view.id);await turn();assert.equal(finished,false);
+    assert.equal(registry.runningIds_.length,1);release.resolve();await stopping;await running;
+    assert.equal(original.view.state,'paused');assert.ok(copies>0&&copies<=16);
+    const count=copies;await registry.resume(original.view.id);
+    assert.equal(original.view.state,'done');assert.equal(copies,145);
+    assert.equal(original.view.verifiedFiles,145);assert.equal(original.getSession().overrideFiles.length,145);
+    assert.equal(fs.readFileSync(input.mcDir+'/versions/BatchPause/config/item144.cfg','utf8'),'x144');
+    assert.ok(count<copies);
+  }finally{release.resolve();await running.catch(()=>{});io.copyFile=copy;overrides={};}
+  passed('pause waits for its live writer, stops at a bounded group and resumes each delivered override once');
+}
+
+// 真实两个文件槽分别处于写入等待和失败时，父任务必须等待活跃写入者；恢复只补没有发布的部分。
+{
+  const input=request('pair-fault'),release=deferred(),failed=deferred();
+  archiveManifest=mr('PairFault');overrides=Object.fromEntries(Array.from({length:16},(_,i)=>['overrides/config/p'+i+'.cfg','v'+i]));
+  const run=new I.ModpackInstaller(),copy=io.copyFile,dest=input.mcDir+'/versions/PairFault/config/';
+  let entries=0,active=0,peak=0,finished=false,timeout;
+  const published=new Map();
+  io.copyFile=async(src,dst)=>{
+    if(!src.endsWith('.cfg'))return copy(src,dst);
+    const n=++entries;active++;peak=Math.max(peak,active);
+    try{
+      if(n===1)await release.promise;
+      if(n===2){failed.resolve();throw new Error('second writer failed');}
+      await copy(src,dst);published.set(src,(published.get(src)??0)+1);
+    }finally{active--;}
+  };
+  const result=run.installFromArchive(input).then(()=>null,error=>error).finally(()=>{finished=true;});
+  try{
+    await Promise.race([failed.promise,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error('second writer did not enter')),5000);})]);
+    await turn();await turn();assert.equal(finished,false);assert.equal(active,1);assert.equal(peak,2);
+    release.resolve();assert.match((await result).message,/second writer failed/);assert.equal(active,0);
+    assert.ok(published.size>0&&published.size<16);
+    await new I.ModpackInstaller().installFromArchive({...input,sessionId:run.getSession().id});
+    assert.equal(published.size,16);assert.ok([...published.values()].every(n=>n===1));
+    for(let i=0;i<16;i++)assert.equal(fs.readFileSync(dest+'p'+i+'.cfg','utf8'),'v'+i);
+  }finally{clearTimeout(timeout);release.resolve();await result;io.copyFile=copy;overrides={};}
+  passed('parallel override failure joins the other writer and resumes without recopying its committed files');
+}
+
+// 新目标在复制期间出现，最终的空目标复核不得被仅在规划阶段执行的检查代替。
+{
+  const input=request('new-target-conflict'),dest=input.mcDir+'/versions/NewTargetConflict/config/a.cfg',copy=io.copyFile;
+  archiveManifest=mr('NewTargetConflict');overrides={'overrides/config/a.cfg':'PACK'};
+  io.copyFile=async(src,dst)=>{await copy(src,dst);if(src.endsWith('/a.cfg'))fs.writeFileSync(dest,'USER');};
+  try{
+    await assert.rejects(new I.ModpackInstaller().installFromArchive(input),/覆盖目标在提交前发生变化/);
+    assert.equal(fs.readFileSync(dest,'utf8'),'USER');
+  }finally{io.copyFile=copy;overrides={};}
+  passed('a new target created during staging survives the final publication check');
+}
+
+// 排在第三批的大文件提前开始传输，写入实例及最终收据仍遵守作者原清单。
+{
+  const input=request('heavy-early'),files=Array.from({length:194},(_,i)=>mrFile('small-'+i+'.jar'));
+  const big=mrFile('last-big.jar','required','z'.repeat(8*1024*1024));files.push(big);
+  archiveManifest=mr('HeavyEarly',files);overrides={};const first=downloaded.length;
+  await new I.ModpackInstaller().installFromArchive(input);
+  const batches=downloaded.slice(first).filter(v=>v.name.startsWith('modpack-files:'));
+  assert.equal(batches.length,3);assert.ok(batches.every(v=>v.files.length<=96));
+  assert.equal(path.basename(batches.find(v=>v.name.endsWith(':0')).files[0].localPath),'last-big.jar');
+  const snap=Snapshot.readModpackSnapshot(input.mcDir+'/versions/HeavyEarly');
+  assert.deepEqual(Array.from(snap.installedFiles),files.map(v=>v.path));
+  bodies.delete(big.downloads[0]);passed('large items start in the first native batch and activation still follows the manifest');
+}
 
 /** 无可选内容的包沿生产 Registry 连续完成；名称来自入队值，外部草稿改变不影响任务。 */
 archiveManifest=mr('Author Name',[mrFile('continuous.jar')]);overrides={};

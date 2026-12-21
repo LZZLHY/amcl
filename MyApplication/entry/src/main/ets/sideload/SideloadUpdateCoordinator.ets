@@ -46,6 +46,15 @@ interface SigningJob {
 export interface PreparedSideloadImport { token: string; manifest: UpdateManifest; }
 interface SideloadImportSource { token: string; path: string; manifest: UpdateManifest; sha256: string; asset: SideloadUpdateAsset; }
 
+// 导入只在主进程存活期间拥有选择令牌。标记先于大文件，恢复只核小收据，不在启动时重读整包。
+interface ImportOwner {
+  schema: number;
+  token: string;
+  pid: number;
+  sha256: string;
+}
+const IMPORT_FILES: string[] = ['candidate.hap', 'runner.jar', 'metadata.json', 'inspect.log', 'import-owner.json'];
+
 export class SideloadUpdateCoordinator {
   private message: string = '正在准备更新';
   private version: string = '';
@@ -193,6 +202,8 @@ export class SideloadUpdateCoordinator {
           value.error = '上次更新被中断，可重试并复用已下载的数据'; value.updatedAt = Date.now(); this.save(value);
         }
       }
+      // 先成功加载持久事务，才允许处理上个进程未能收尾的内存选择令牌。
+      this.cleanupOrphanImports_();
     } catch (_) { this.storageBlocked = true; this.message = '更新记录暂不可安全读取，请保留现场并核实安装结果'; }
   }
   /** 每次订阅取得独立所有权；旧视图解除时只能删除自己的编号。 */
@@ -531,10 +542,17 @@ export class SideloadUpdateCoordinator {
     if(ProductBuildProfile.storeChannel || this.busy || this.working || this.installationPending() || this.fenceBlocked()) throw new Error('请先完成当前更新任务');
     this.gate.assertNoGame(this.context.filesDir); this.discardPreparedPackage();
     const token=util.generateRandomUUID().replace(new RegExp('-','g'),'');
-    const directory=this.root+'/imports/'+token; SideloadFiles.ensureDirectory(directory);
+    const imports = this.root + '/imports';
+    SideloadFiles.ensureDirectory(imports);
+    if (!this.ordinaryImportParents_() || !/^[0-9a-f]{32}$/.test(token)) throw new Error('更新导入目录无效');
+    const directory = imports + '/' + token;
+    fs.mkdirSync(directory);
     const path=directory+'/candidate.hap'; this.busy=true; this.cancelled=false;
     const generation=this.runtimeGeneration;
     try {
+      const owner: ImportOwner = { schema: 1, token, pid: testNapi.desktopProcessId(), sha256: '' };
+      if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0) throw new Error('无法确认导入进程身份');
+      SideloadFiles.write(directory + '/import-owner.json', JSON.stringify(owner));
       const size=await SideloadFiles.copyBounded(uri,path,2*1024*1024*1024);
       const hash=await SideloadFiles.sha256(path);
       const previous=this.state();
@@ -574,6 +592,8 @@ export class SideloadUpdateCoordinator {
       const manifest=AppArtifactReceiptResolver.manifest(asset,channel);
       if(size!==asset.sizeBytes || hash!==asset.sha256) throw new Error('请选择 GitHub 或官网发布的原始未签名包；此文件与官方摘要不一致');
       if(generation!==this.runtimeGeneration) throw new Error('更新页面已重新打开，请重新选择安装包');
+      owner.sha256 = hash;
+      SideloadFiles.write(directory + '/import-owner.json', JSON.stringify(owner));
       this.preparedImport={token:token,path:path,manifest:manifest,sha256:hash,asset:asset};
       return {token:token,manifest:JSON.parse(JSON.stringify(manifest)) as UpdateManifest};
     } catch(error) {this.removeImportDirectory(directory);throw error as Error;}
@@ -584,9 +604,57 @@ export class SideloadUpdateCoordinator {
     const value=this.preparedImport;if(value===undefined || (token.length>0 && value.token!==token)) return;
     this.preparedImport=undefined;this.removeImportDirectory(value.path.substring(0,value.path.lastIndexOf('/')));
   }
-  private removeImportDirectory(directory: string): void {
-    if(!new RegExp('^[0-9a-f]{32}$').test(directory.substring(directory.lastIndexOf('/')+1)) || !directory.startsWith(this.root+'/imports/')) return;
-    try {for(const leaf of ['candidate.hap','runner.jar','metadata.json','inspect.log']) {const file=directory+'/'+leaf;if(fs.accessSync(file))fs.unlinkSync(file);}fs.rmdirSync(directory);} catch(_) { /* 中断原件保留，不扩大删除范围。 */ }
+  /** 只允许本应用私有根下两层既定目录；未知文件、子目录和链接使整项保留。 */
+  private ordinaryImportParents_(): boolean {
+    for (const path of [this.context.filesDir, this.root, this.root + '/imports']) {
+      const stat = fs.lstatSync(path);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    }
+    return true;
+  }
+
+  /** 上次运行若还持有安装或恢复义务，不能拿无活动页面当作无引用证明。 */
+  private cleanupOrphanImports_(): void {
+    const base = this.root + '/imports';
+    try {
+      if (this.storageBlocked || this.busy || this.working || this.fenceBlocked() || this.installationPending()
+        || this.completionPending() || !fs.accessSync(base) || !this.ordinaryImportParents_()) return;
+      for (const token of fs.listFileSync(base)) {
+        if (!/^[0-9a-f]{32}$/.test(token) || this.importSource?.token === token || this.preparedImport?.token === token) continue;
+        this.removeImportDirectory(base + '/' + token, true);
+      }
+    } catch (_) { /* 维护暂不可用不改变事务状态。 */ }
+  }
+
+  private removeImportDirectory(directory: string, orphan: boolean = false): void {
+    const token = directory.substring(directory.lastIndexOf('/') + 1);
+    if (!/^[0-9a-f]{32}$/.test(token) || directory !== this.root + '/imports/' + token) return;
+    try {
+      if (!this.ordinaryImportParents_()) return;
+      const location = fs.lstatSync(directory);
+      if (!location.isDirectory() || location.isSymbolicLink()) return;
+      const names = fs.listFileSync(directory);
+      for (const name of names) {
+        if (!IMPORT_FILES.includes(name)) return;
+        const stat = fs.lstatSync(directory + '/' + name);
+        if (!stat.isFile() || stat.isSymbolicLink()) return;
+      }
+      const marker = directory + '/import-owner.json';
+      if (orphan) {
+        if (!names.includes('import-owner.json') || fs.lstatSync(marker).size > 1024) return;
+        const owner = JSON.parse(fs.readTextSync(marker)) as ImportOwner;
+        if (owner.schema !== 1 || owner.token !== token || !Number.isSafeInteger(owner.pid) || owner.pid <= 0
+          || typeof owner.sha256 !== 'string' || (owner.sha256 !== '' && !/^[0-9a-f]{64}$/.test(owner.sha256))
+          || owner.pid === testNapi.desktopProcessId() || testNapi.desktopProcessAlive(owner.pid) !== 0) return;
+        const task = this.transaction;
+        if (task !== undefined && task.asset.sha256 === owner.sha256 && task.phase !== SideloadUpdatePhase.Verified
+          && task.phase !== SideloadUpdatePhase.Superseded && task.phase !== SideloadUpdatePhase.Cancelled) return;
+      }
+      // 最后撤销所有权标记。中途 I/O 故障仍有足够身份可供下一次重试。
+      for (const name of names) if (name !== 'import-owner.json') fs.unlinkSync(directory + '/' + name);
+      if (names.includes('import-owner.json')) fs.unlinkSync(marker);
+      fs.rmdirSync(directory);
+    } catch (_) { /* pid、收据或磁盘状态未知均保留，绝不递归删除。 */ }
   }
 
   /** 固定工具每次提取仍核对原有 pin；预检和签名共用同一可信工具。 */
@@ -1173,6 +1241,7 @@ export class SideloadUpdateCoordinator {
     // 远端payload是可再生清理义务，不再隔断关键完成事件的持久交接。
     try {await this.executor.cleanupPayload(identity);}catch(_){this.record('清理待重试','更新已完成，远端候选清理保留诊断');}
     this.cleanPackages();this.publish();
+    this.cleanupOrphanImports_();
   }
   /** 首页冷启动可以重放匹配的完成事件；不撤销或重新派发尚在安装中的事务。 */
   async resumeVerifiedCompletion(): Promise<void> {
@@ -1670,6 +1739,9 @@ export class SideloadUpdateCoordinator {
       const imported=this.preparedImport?.token===params.importToken ? this.preparedImport : this.importSource;
       if(imported===undefined || imported.token!==params.importToken || params.manifest===undefined ||
         UpdateChecker.targetKey(imported.manifest,ProductBuildProfile.product)!==UpdateChecker.targetKey(params.manifest,ProductBuildProfile.product)) return 'rejected';
+      if (this.importSource !== undefined && this.importSource.token !== imported.token) {
+        this.removeImportDirectory(this.root + '/imports/' + this.importSource.token);
+      }
       this.importSource=imported;this.preparedImport=undefined;
       params={manifest:JSON.parse(JSON.stringify(imported.manifest)) as UpdateManifest,autoStart:true,requiredHostProtocol:required,requiredHostProtocols:requirements.slice(),runtimeIntentId:this.runtimeIntentId};
     } else {

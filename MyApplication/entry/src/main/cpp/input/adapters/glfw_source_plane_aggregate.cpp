@@ -22,6 +22,12 @@ struct GlfwSourcePlaneAggregate::Impl {
     mutable std::mutex mutex;mutable uint64_t consumer=0;bool explicitTarget=false,targetRejected=false;
     uint64_t boundConsumer=0, boundTarget=0;
     const uint32_t process=processId();
+    // 只撤回已经握手的视角端口。控制激活代次结束后，下一笔输入可能仍然没有
+    // 捕获资格，不能等到首次可投递的 MOVE 才清理旧窗口占用的接收位。
+    void retireLook(uint64_t handle) const {
+        const auto* connected=look.load(std::memory_order_acquire);
+        if(connected)connected->closeConsumer(handle);
+    }
     // mutex保护连接/句柄资格，不保护游戏cache。首次才解析端口，之后仅核handle仍活着；
     // fork先拒绝，target拒绝态在下一次明确BindTarget重试前不允许Submit越域交付。
     uint64_t ensure(uint64_t target=0,bool retryBinding=false) const {
@@ -57,6 +63,9 @@ void GlfwSourcePlaneAggregate::BindTarget(uint64_t target){const uint64_t handle
     std::lock_guard<std::mutex> lock(impl_->mutex);impl_->explicitTarget=true;
     // 目标身份耗尽/拒绝时暂停本facade；不能忽略失败后把旧target ticket写进新window缓存。
     impl_->targetRejected=impl_->port->bindTarget(handle,target)<0;
+    if(impl_->targetRejected||!target)return;
+    if(impl_->boundConsumer==handle&&impl_->boundTarget&&impl_->boundTarget!=target)
+        impl_->retireLook(handle);
     impl_->boundConsumer=handle;
     impl_->boundTarget=target;}
 // 必须携原receipt报告真实cache/callback层级，不能在回调后重取currentconsumer来改绑旧事实。
@@ -115,6 +124,8 @@ void GlfwSourcePlaneAggregate::ClearPlane(GlfwSourcePlane plane,const GlfwAggreg
 // 可能建立新owner，第二轮独立clear会错误摘它，因此采用一次neutral事务。
 void GlfwSourcePlaneAggregate::ClearAll(const GlfwAggregateSink& sink){
     const uint64_t handle=impl_->ensure();if(!handle||impl_->port->retire(handle,AMCL_CONTROL_MASK_ALL,0,0)<0)return;
+    // 先交回原窗口的视角，再执行可能同步创建新窗口的松键回调。
+    impl_->retireLook(handle);
     AmclControlEmissionV1 e{};
     while(impl_->port->nextRetired(handle,&e)==AMCL_CONTROL_EDGE){
         if(impl_->port->claim(&e)!=AMCL_CONTROL_EDGE)continue;
@@ -125,7 +136,11 @@ void GlfwSourcePlaneAggregate::ClearAll(const GlfwAggregateSink& sink){
     }
 }
 // 仅用于无可交付window的既有边界，不合成callback。MAX会关闭旧handle，不回绕activation。
-void GlfwSourcePlaneAggregate::Abandon(){const uint64_t handle=impl_->ensure();if(handle)impl_->port->abandon(handle);}
+void GlfwSourcePlaneAggregate::Abandon(){
+    const uint64_t handle=impl_->ensure();if(!handle)return;
+    impl_->port->abandon(handle);
+    impl_->retireLook(handle);
+}
 // 供内部查询聚合desired，不能把此查询称为游戏真实glfwGetKey/GetMouseButton读取。
 bool GlfwSourcePlaneAggregate::IsKeyPressed(int32_t code)const{const uint64_t h=impl_->ensure();return h&&impl_->port->query(h,1,code)>0;}
 bool GlfwSourcePlaneAggregate::IsButtonPressed(int32_t code)const{const uint64_t h=impl_->ensure();return h&&impl_->port->query(h,2,code)>0;}

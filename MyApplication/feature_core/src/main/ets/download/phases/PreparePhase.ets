@@ -55,6 +55,8 @@ export class PreparePhase implements IDownloadPhase {
     });
 
     let info = await this.downloader_.fetchVersionInfo(this.state_.gameVersion);
+    // 清单/正文请求可能晚于用户取消返回，停止后不能再创建后续日志配置任务。
+    if (this.state_.cancelled) throw new CancelledError();
     this.state_.versionInfo = info;
 
     // 确保父目录存在再写

@@ -78,6 +78,8 @@ const TAG = 'VersionManagerSheet';
 
 @Component
 export struct VersionManagerSheet {
+  /** 悬浮卡片不显示抽屉的拖动指示条，也不占用标题上方的空间。 */
+  @StorageProp('launcherLandscapeSheetDepth') private landscapeSheetDepth_: number = 0;
   @Prop canRunGame: boolean = true
   @Prop storeManager: boolean = false
   /** 补齐任务快照当前正文来源限制，恢复时仍与持久严格策略合并，不能偷偷补用镜像。 */
@@ -208,6 +210,8 @@ export struct VersionManagerSheet {
    *   - renameError:  即时校验错误（空串 = 无错；非空时在输入框下方红字提示并禁用确定）
    */
   @State private showRename: boolean = false
+  // 提交期间只允许一笔确认，旧请求返回不能关闭后来打开的浮层。
+  @State private renameSaving_: boolean = false
   private renameConfirmation_: VersionRenameConfirmation | undefined = undefined
   @State private renameInput: string = ''
   @State private renameError: string = ''
@@ -531,6 +535,7 @@ export struct VersionManagerSheet {
         Column().width(36).height(4).backgroundColor(this.theme.divider).borderRadius(2)
       }
       .width('100%').justifyContent(FlexAlign.Center).padding({ top: 10, bottom: 6 })
+      .visibility(this.landscapeSheetDepth_ > 0 ? Visibility.None : Visibility.Visible)
 
       // ============== 保留管理槽位（横向滑动）与导出覆盖层 ==============
       // 固定尺寸槽位保留原横向动画，未访问内容不创建；clip 锁住视口，
@@ -1234,10 +1239,9 @@ export struct VersionManagerSheet {
   @Builder
   DetailHeroCard() {
     Row({ space: 12 }) {
-      // Hero 图标保留内容身份；背景使用当前主题填充，反色说明不再残留浅蓝字。
+      // 图标和当前标记沿用商店详情的主题容器，明暗模式下都由同一套成对颜色保证可读性。
       Stack() {
-        // 浅色底框，让方块贴图在深色 primary 背景上有"卡片感"
-        Column().width(56).height(56).backgroundColor('#FFFFFF20').borderRadius(14)
+        Column().width(56).height(56).backgroundColor(this.theme.primaryLight).borderRadius(14)
         VersionBlockIcon({
           versionId: this.detailVersion,
           category: resolveInstalledVersionCategory(this.mcDir, this.detailVersion),
@@ -1274,13 +1278,13 @@ export struct VersionManagerSheet {
 
       if (this.detailVersion === this.currentVersion) {
         Text('当前')
-          .fontSize(11)
+          .fontSize(12)
           .fontWeight(700)
-          .fontColor(this.theme.textOnPrimary)
+          .fontColor(this.theme.actionText)
           .height(24)
           .padding({ left: 10, right: 10 })
           .borderRadius(12)
-          .backgroundColor('#FFFFFF40')
+          .backgroundColor(this.theme.primaryLight)
           .textAlign(TextAlign.Center)
       }
     }
@@ -1388,21 +1392,20 @@ export struct VersionManagerSheet {
     return '整合包'
   }
 
+  /** 普通详情仅保留可执行的操作。启动沿用运行准入，删除仍进入原有确认流程。 */
   @Builder
   DetailActionRow() {
-      Row({ space: 8 }) {
+    Row({ space: 8 }) {
       if (this.canRunGame) {
-      this.DetailActionBtn(AppIconName.Play, this.storeManager ? '运行调试' : '启动', this.theme.actionPrimary, this.theme.textOnPrimary, () => {
-        // 正式接入通用启动路径：切到详情版本，父组件走 launchMC（启动前校验 → 真正启动）。
-        if (this.detailVersion.length > 0) this.onLaunchVersion(this.detailVersion)
-      })
+        this.DetailActionBtn(AppIconName.Play, this.storeManager ? '运行调试' : '启动',
+          this.theme.actionPrimary, this.theme.textOnPrimary, () => {
+            if (this.detailVersion.length > 0) this.onLaunchVersion(this.detailVersion)
+          })
       }
-      // 复制版本尚未接入真实业务，使用明确的禁用态，避免占位提示被误认为可用能力。
-      this.DetailActionBtn(AppIconName.Copy, '复制', this.theme.bgInput, this.theme.textHint, () => {}, false)
       this.DetailActionBtn(AppIconName.Trash, '删除', this.theme.errorBg, this.theme.errorText, () => {
         this.handleDetailDelete()
       })
-      }.width('100%').height(48)
+    }.width('100%').height(48)
   }
 
   /**
@@ -1433,7 +1436,7 @@ export struct VersionManagerSheet {
   }
 
   @Builder
-  DetailActionBtn(icon: AppIconName, label: string, bg: ResourceColor, fg: ResourceColor, action: () => void, enabled: boolean = true) {
+  DetailActionBtn(icon: AppIconName, label: string, bg: ResourceColor, fg: ResourceColor, action: () => void) {
     Row({ space: 6 }) {
       AppIcon({ name: icon, iconSize: 20, color: fg, weight: FontWeight.Bold })
       Text(label).fontSize(16).fontWeight(600).fontColor(fg)
@@ -1444,7 +1447,6 @@ export struct VersionManagerSheet {
     .alignItems(VerticalAlign.Center)
     .borderRadius(14)
     .backgroundColor(bg)
-    .enabled(enabled)
     .onClick(() => action())
   }
 
@@ -2113,6 +2115,7 @@ export struct VersionManagerSheet {
    * 与 onChange 的即时校验同源，避免"无错误提示但按钮可点却必然失败"的割裂感。
    */
   private canConfirmRename(): boolean {
+    if (this.renameSaving_) return false
     let n = this.renameInput.trim()
     if (n.length === 0) return false
     if (n === this.detailVersion) return false
@@ -2123,7 +2126,8 @@ export struct VersionManagerSheet {
    * 提交重命名：委托父组件执行真正的文件系统操作。
    * 成功 → 详情切到新名 + 关闭浮层；失败 → 父组件已 toast 原因，浮层保留让用户改。
    */
-  private confirmRename(): void {
+  private async confirmRename(): Promise<void> {
+    if (this.renameSaving_) return
     let oldVer = this.detailVersion
     let newVer = this.renameInput.trim()
     // 兜底再校验一次（正常路径下 canConfirmRename 已挡住非法/未改名的输入）
@@ -2131,7 +2135,15 @@ export struct VersionManagerSheet {
     if (err.length > 0) { this.renameError = err; return }
     if (newVer === oldVer) { this.renameError = '新名称与原名称相同'; return }
 
-    if (this.showRename && this.renameConfirmation_?.(oldVer, newVer)) {
+    const confirmation = this.renameConfirmation_
+    if (!this.showRename || !confirmation) return
+    this.renameSaving_ = true
+    let accepted = false
+    try { accepted = await confirmation(oldVer, newVer) }
+    catch (_) { this.renameError = '未能确认实例改名，请重试' }
+    finally { this.renameSaving_ = false }
+    if (!this.showRename || confirmation !== this.renameConfirmation_ || this.detailVersion !== oldVer) return
+    if (accepted) {
       this.detailVersion = newVer
       this.loadModpackSnapshot_(newVer)
       this.loadVersionJvmArgsState(newVer)

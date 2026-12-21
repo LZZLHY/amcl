@@ -102,6 +102,15 @@ export struct VirtualMousePanel {
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .accessibilityText(label+'，按住并拖动可持续移动指针')
   }
+  /** 上下箭头使用与轮槽同宽的对称图形，避开字体边距。整条滚轮仍由父容器接收滑动。 */
+  @Builder
+  WheelArrow(angle: number) {
+    Image($r('app.media.virtual_mouse_wheel_arrow'))
+      .width(18).height(this.compact ? 12 : 16).objectFit(ImageFit.Contain)
+      .fillColor(this.palette.muted).rotate({ angle: angle })
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+  }
+
   build() {
     Column({space:4}) {
       Row({space:4}) {
@@ -137,18 +146,17 @@ export struct VirtualMousePanel {
           this.MouseKey('左键','left')
           Column({space:this.compact ? 1 : 4}) {
             // 整条44vp区域都是同一个滑动滚轮；上下箭头与槽内刻线只有方向提示，没有独立点击语义。
-            AppIcon({name:AppIconName.ChevronUp,iconSize:12,color:this.palette.muted})
-              .width(16).height(this.compact ? 12 : 16).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+            this.WheelArrow(0)
             Column({space:3}) {
               Rect().width(8).height(1).fill(this.palette.muted)
               Rect().width(8).height(1).fill(this.palette.text)
               Rect().width(8).height(1).fill(this.palette.muted)
-            }.width(18).height(this.compact ? 24 : 36).justifyContent(FlexAlign.Center)
+            }.width(18).height(this.compact ? 24 : 36).alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
               .backgroundColor(this.palette.surfaceActive).borderRadius(9).border({width:1,color:this.palette.stroke})
               .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
-            AppIcon({name:AppIconName.ChevronDown,iconSize:12,color:this.palette.muted})
-              .width(16).height(this.compact ? 12 : 16).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
-          }.width(44).height('100%').justifyContent(FlexAlign.Center).backgroundColor(this.palette.surface)
+            this.WheelArrow(180)
+          }.width(44).height('100%').alignItems(HorizontalAlign.Center)
+            .justifyContent(FlexAlign.Center).backgroundColor(this.palette.surface)
             .hitTestBehavior(HitTestMode.Block)
             .onTouch((event: TouchEvent): void => { this.touchArea(event,'wheel') })
             .accessibilityText('滚轮，上下滑动滚动当前指针指向的区域')

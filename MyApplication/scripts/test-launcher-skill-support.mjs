@@ -1,5 +1,7 @@
 /** 真实页面操作与可持久化消息对象，系统弹窗、网页导航和文件 IO 由测试替身控制。 */
 import assert from 'node:assert/strict';
+// 同一消息域覆盖远程提醒的实际页面处理器与持久化回读。
+import './test-official-messages.mjs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 import { loadActionComponent } from './lib/unified-actions-fixture.mjs';
 
@@ -33,11 +35,11 @@ await store.init({});
 const notices=[], targets=[];
 const destination = load('entry/src/main/ets/runtime/MessageDestination.ets');
 let dialog;
-const Message=loadActionComponent('entry/src/main/ets/pages/MessageCenterPage.ets','MessageCenterPage',{
+const Message=loadActionComponent('entry/src/main/ets/components/MessageCenterContent.ets','MessageCenterContent',{
   methods:['skillAction_','refresh_','unreadCount_','onTapMessage_','markAllRead_','clearAll_','confirmClear_'],
-  dependencies:{'../components/AppMessageStore':msg,'../runtime/MessageDestination':destination,
+  dependencies:{'./AppMessageStore':msg,'../runtime/MessageDestination':destination,
     '../launcherskill/LauncherSkillBus':load('entry/src/main/ets/launcherskill/LauncherSkillBus.ets'),
-    '../components/AppNotifier':{refreshUnreadCount(){},cancelNotification:async id=>{notices.push(id);return true;}},
+    './AppNotifier':{refreshUnreadCount(){},cancelNotification:async id=>{notices.push(id);return true;}},
     '@kit.PerformanceAnalysisKit':{hilog:log}},globals:{TAG:'test',AppStorage:{setOrCreate(){}}}
 });
 const page=new Message();Object.assign(page,{context:{},messages:[],clearDecision_:'idle',theme:{},getUIContext:()=>({
@@ -195,11 +197,14 @@ completeCopy.reject(Error('clipboard denied'));assert.deepEqual(await denied,{st
 const ok=panel.skillAction_('inspectNetwork',{operation:'copy'});completeCopy.resolve();assert.deepEqual(await ok,{state:'ready',copied:true});
 console.log('PASS launcher support, durable confirmation, strict alert readback and acknowledged network-report clipboard delivery');
 
+// 同安装码的预览版也应遵守真实版本顺序和订阅，开发者构建不显示自动推荐。
+const releaseRules=makePureEtsLoader()('update/src/main/ets/AppUpdatePolicy.ets');
+let installedName='1.0.8';
 const Changelog=loadActionComponent('entry/src/main/ets/pages/ChangelogPage.ets','ChangelogPage',{
-  methods:['skillAction_','latestRelease_','hasUpdate_','openReleaseListOrUpdate_'],dependencies:{commons:{APP_REPO_URL:'repo'}}});
+  methods:['skillAction_','latestRelease_','hasUpdate_','openReleaseListOrUpdate_'],dependencies:{commons:{APP_REPO_URL:'repo'},update:{...releaseRules,UpdateChecker:{currentVersionName:()=>installedName}}}});
 const changelog=new Changelog();
 const destinations=[];
-Object.assign(changelog,{releases:[],loading:false,storeTrack:false,currentCode:2,openUrl_:async url=>{destinations.push(url);return true;}});
+Object.assign(changelog,{prefManager:{appUpdateChannel:'stable'},releases:[],loading:false,storeTrack:false,currentCode:2,openUrl_:async url=>{destinations.push(url);return true;}});
 assert.equal((await changelog.skillAction_('openLatestRelease',{})).state,'needsUser');
 assert.deepEqual(destinations,['repo/releases']);
 changelog.storeTrack=true;
@@ -209,3 +214,8 @@ assert.equal((await changelog.skillAction_('openLatestRelease',{})).state,'unava
 changelog.releases=[{versionCode:3,url:'new-file'}];
 assert.equal((await changelog.skillAction_('openLatestRelease',{})).state,'needsUser');
 assert.deepEqual(destinations,['repo/releases','new-file']);
+changelog.releases=[{versionCode:2,versionName:'1.0.9-pre10',prerelease:true},{versionCode:2,versionName:'1.0.8',prerelease:false}];
+installedName='1.0.9-pre2';assert.equal(changelog.hasUpdate_(),false);
+changelog.prefManager.appUpdateChannel='preview';assert.equal(changelog.hasUpdate_(),true);
+installedName='1.0.9-pre10';assert.equal(changelog.hasUpdate_(),false);
+installedName='1.0.8-dev1';assert.equal(changelog.hasUpdate_(),false);

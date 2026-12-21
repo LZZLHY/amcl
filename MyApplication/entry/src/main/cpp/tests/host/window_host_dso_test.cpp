@@ -76,6 +76,7 @@ struct Api {
     decltype(&amclWindowHostSetTextInputWake) textWake;
     decltype(&amclWindowHostTextInputDemandIdentity) textIdentity;
     decltype(&amclWindowHostRunTextInputCommand) textCommand;
+    decltype(&amclWindowHostRenewEglSurface) renew;
     explicit Api(Image& image) {
 #define RESOLVE(member, name) member = image.symbol<decltype(member)>(#name)
         RESOLVE(publish, amclWindowHostPublish); RESOLVE(update, amclWindowHostUpdateSize);
@@ -87,6 +88,7 @@ struct Api {
         RESOLVE(foreground, amclWindowHostSetInputForeground);
         RESOLVE(textWake, amclWindowHostSetTextInputWake); RESOLVE(textIdentity, amclWindowHostTextInputDemandIdentity);
         RESOLVE(textCommand, amclWindowHostRunTextInputCommand);
+        RESOLVE(renew, amclWindowHostRenewEglSurface);
 #undef RESOLVE
     }
 };
@@ -108,6 +110,7 @@ struct OwnerDescriptorFixture {
     void (*textWake)(AmclWindowTextInputWakeFn);
     decltype(&amclWindowHostTextInputDemandIdentity) textIdentity;
     decltype(&amclWindowHostRunTextInputCommand) textCommand;
+    decltype(&amclWindowHostRenewEglSurface) renew;
 };
 
 void checkOptionalTextTail(const std::string& encoded, uint64_t fakePid, Api& owner, Api& reader, void* window) {
@@ -138,6 +141,7 @@ void checkOptionalTextTail(const std::string& encoded, uint64_t fakePid, Api& ow
             descriptor.textWake = nullptr;
             descriptor.textIdentity = nullptr;
             descriptor.textCommand = nullptr;
+            descriptor.renew = nullptr;
         }
         char wire[96]{};
         std::snprintf(wire, sizeof(wire), "%llu:%p", static_cast<unsigned long long>(descriptor.pid), static_cast<void*>(&descriptor));
@@ -148,6 +152,7 @@ void checkOptionalTextTail(const std::string& encoded, uint64_t fakePid, Api& ow
               isShort ? "old required prefix still forwards live window snapshot" : "null optional tail leaves live window snapshot intact");
         check(reader.foreground(0) == 1 && owner.broker()->peekInputForeground() == 0,
               "both older and empty-tail owners keep their original window service");
+        check(!reader.renew(window, 5, 1, 640, 480), "legacy / absent renewal tail cannot publish a replacement");
         check(reader.textWake(+[] {}) == 0 && reader.textIdentity() == 0 &&
               reader.textCommand(owner.textIdentity(), +[](void*) -> int { return 1; }, nullptr) == 0,
               isShort ? "short owner refuses to read text fields" : "null text wake and identity are safely unavailable");
@@ -263,7 +268,11 @@ int main(int argc, char** argv) {
     environment("AMCL_WINDOW_HOST_OWNER", parentOwner.c_str());
     environment(AMCL_NATIVE_WINDOW_LEASE_BROKER_ENV, encodedBroker.c_str());
     b.pid(0);
-    check(a.broker() == b.broker() && a.clear(wa, 5) == 6 && driver.references[wa] == 0, "same PID resolves the original owner after simulated fork audit");
+    check(a.broker() == b.broker(), "same PID resolves the original owner after simulated fork audit");
+    check(a.broker()->claimPresentation(wa, 5, 1, &token) == 1 && b.renew(wa, 5, token, 640, 480) == 6 &&
+          a.broker()->peekGeneration() == 6 && a.broker()->releasePresentation(token),
+          "non-owner image requests one EGL resource transition on the original owner");
+    check(a.clear(wa, 6) == 7 && driver.references[wa] == 0, "renewed publication retires the same native reference");
     b.stats(&stats);
     check(stats.liveLeases == 0 && stats.livePresentationToken == 0 && stats.pendingRetirements == 0 && stats.publicationReference == 0,
         "all cross-DSO ownership and native references retire");

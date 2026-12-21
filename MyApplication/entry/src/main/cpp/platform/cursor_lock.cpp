@@ -68,9 +68,9 @@ std::atomic<bool> g_lockedFlag{false};
 //   2. 且这些活动**没有**转化成任何非零相对样本。
 // 只有活动量越过阈值仍无相对样本，才说明钉住模式在本设备上真的取不到 rawDelta。
 std::atomic<bool> g_followMovement{false};
-// 本次加锁之后是否见过相对样本。
-std::atomic<bool> g_sawRelativeSample{false};
-// 本次加锁之后窗口层看到的鼠标事件数。只有它越过阈值，"没有相对样本"才有判定意义。
+// 最近一次成功后重新统计活动。一次成功不能永久掩盖后续断流，静止不启动恢复计时。
+std::atomic<int64_t> g_unservedSinceNs{0};
+// 只统计窗口 MOVE，点击、滚轮以及非移动事件不计入。
 std::atomic<int32_t> g_pointerActivitySinceLock{0};
 // 阈值：鼠标移动时窗口层约 110~127 事件/秒（真机实测），30 个事件≈0.25 秒的真实移动。
 // 取这么小是因为它只需要区分"完全没动"与"动了"，不需要区分动多少。
@@ -211,7 +211,7 @@ extern "C" AmclCursorLockResult amcl_cursor_lock_set(int32_t windowId,
         g_lockedWindowId = windowId;
         g_lockedFlag.store(true, std::memory_order_release);
         // 看门狗计时从加锁成功那一刻开始，活动计数同时归零。
-        g_sawRelativeSample.store(false, std::memory_order_release);
+        g_unservedSinceNs.store(0, std::memory_order_release);
         g_pointerActivitySinceLock.store(0, std::memory_order_release);
         g_lockedAtNs.store(MonotonicNs(), std::memory_order_release);
         // ⚠️ multimodalinput 的原始输入通道（Monitor / Interceptor）**已被永久排除**，
@@ -259,11 +259,11 @@ extern "C" void amcl_cursor_lock_note_focus_lost(void) {
 }
 
 extern "C" void amcl_cursor_lock_note_relative_sample(void) {
-    // 热路径：绝不加锁。绝大多数调用只做一次 relaxed 读并直接返回。
+    // 原始事件和窗口过滤器可能跨线程，热路径不取窗口管理器锁。
     const int64_t lockedAt = g_lockedAtNs.load(std::memory_order_acquire);
     if (lockedAt == 0) return;  // 未加锁，看门狗不参与。
-    if (g_sawRelativeSample.load(std::memory_order_relaxed)) return;
-    g_sawRelativeSample.store(true, std::memory_order_release);
+    g_pointerActivitySinceLock.store(0, std::memory_order_relaxed);
+    g_unservedSinceNs.store(0, std::memory_order_release);
 }
 
 extern "C" void amcl_cursor_lock_note_pointer_activity(void) {
@@ -274,6 +274,9 @@ extern "C" void amcl_cursor_lock_note_pointer_activity(void) {
         kActivityRequiredForFallback) {
         return;  // 已经足够判定，不必继续累加。
     }
+    if (g_unservedSinceNs.load(std::memory_order_relaxed) == 0) {
+        g_unservedSinceNs.store(MonotonicNs(), std::memory_order_release);
+    }
     g_pointerActivitySinceLock.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -283,7 +286,8 @@ extern "C" bool amcl_cursor_lock_watchdog_tick(void) {
     if (g_followMovement.load(std::memory_order_acquire)) return false;
     const int64_t lockedAt = g_lockedAtNs.load(std::memory_order_acquire);
     if (lockedAt == 0) return false;
-    if (g_sawRelativeSample.load(std::memory_order_acquire)) return false;
+    const int64_t since = g_unservedSinceNs.load(std::memory_order_acquire);
+    if (since < lockedAt) return false;
     // **关键的第二条判据**：必须确实有鼠标活动。玩家静止不动同样"没有相对样本"，
     // 但那是没有输入，不是设备没有能力 —— 第一版少了这一条，导致只要进游戏后
     // 静止两秒就永久降级回跟随模式（真机已复现）。
@@ -292,10 +296,12 @@ extern "C" bool amcl_cursor_lock_watchdog_tick(void) {
         return false;
     }
     const int64_t now = MonotonicNs();
-    if (now == 0 || now - lockedAt < kFollowFallbackWindowNs) return false;
+    if (now == 0 || now - since < kFollowFallbackWindowNs ||
+        since != g_unservedSinceNs.load(std::memory_order_acquire) ||
+        lockedAt != g_lockedAtNs.load(std::memory_order_acquire)) return false;
 
-    // 有实际鼠标活动、却一个相对样本都没有 ⇒ 本设备在钉住模式下确实不上报 rawDelta。
-    // 视角完全消失比"有边界"严重得多，因此降级回跟随模式并闩住。
+    // 只证明本轮有真实 MOVE 但没有可用位移，不能断言硬件故障或游戏已经消费。
+    // 一次性试用跟随模式，避免两个模式来回震荡。
     bool expected = false;
     if (!g_followFallbackLatched.compare_exchange_strong(
             expected, true, std::memory_order_acq_rel,
@@ -305,9 +311,8 @@ extern "C" bool amcl_cursor_lock_watchdog_tick(void) {
     g_followMovement.store(true, std::memory_order_release);
     OH_LOG_ERROR(LOG_APP,
                  "cursor lock watchdog: %{public}d pointer events reached the "
-                 "window layer within %{public}lld ms of pinning yet not one "
-                 "produced a relative sample; falling back to follow=1 (the "
-                 "cursor will drift again, but look keeps working)",
+                 "window layer over %{public}lld ms without an accepted "
+                 "relative sample; retrying with follow=1",
                  g_pointerActivitySinceLock.load(std::memory_order_relaxed),
                  static_cast<long long>(kFollowFallbackWindowNs / 1000000));
     // 调用方需要重新加锁一次，新模式才会真正生效。

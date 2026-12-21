@@ -8,9 +8,20 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {loader, fileIo, productionPathPolicy} from './mod-install-test-runtime.mjs';
+import {loader, fileIo, productionPathPolicy, ts} from './mod-install-test-runtime.mjs';
 import {createHostTestScope} from './lib/host-test-lifecycle.mjs';
 import {resolveWorkspacePath} from './lib/workspace-paths.mjs';
+// Node 的 await 会自动采用悬空 Promise，不能复现鸿蒙并发函数的跨线程序列化拒绝。
+// 对这两处异步工作入口单独检查返回边界，下面的真实 ZIP 用例仍执行完整发现和展开过程。
+const workerSource=fs.readFileSync(path.join(import.meta.dirname,'../mods/src/main/ets/ModpackFileWork.ets'),'utf8');
+const workerAst=ts.createSourceFile('worker.ts',workerSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+for(const name of ['unpack','expand']){
+  const fn=workerAst.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);
+  const ret=fn?.body?.statements.find(ts.isReturnStatement);
+  const awaited=fn?.body?.statements.flatMap(s=>ts.isVariableStatement(s)?[...s.declarationList.declarations]:[])
+    .find(d=>ts.isIdentifier(ret.expression)&&d.name.getText(workerAst)===ret.expression.text&&d.initializer&&ts.isAwaitExpression(d.initializer));
+  assert.ok(awaited,'TaskPool must await discovery before transferring '+name+' result');
+}
 const parent=process.env.AMCL_TEST_OUTPUT_DIR||resolveWorkspacePath('run','modpack-package-install');
 fs.mkdirSync(parent,{recursive:true});const report=fs.mkdtempSync(path.join(parent,'run-'));
 const scope=createHostTestScope('fixtures-',{parent:report,automatic:false});
@@ -38,11 +49,13 @@ const archiveLoad=loader({'@kit.CoreFileKit':{fileIo:io},commons:common,'./Maven
  '../download/DownloadManager':{DownloadManager:{instance:()=>dm}},'../download/SourceProber':{},
  '@kit.BasicServicesKit':{zlib:{decompressFile(zip,dest,callback){try{execFileSync(python,[helper,'extract',zip,dest],{stdio:'pipe'});callback();}catch(e){callback({message:e.message});}}}}});
 const archive=archiveLoad('feature_core/src/main/ets/modloader/ForgeInstallerUtils.ets');
-const core={...productionPathPolicy(),...U,...lease,...identity,McVersionTask:Base,isSupportedInstallerLoader:()=>true,
+const phases=loader({commons:common})('feature_core/src/main/ets/download/PhaseRunner.ets');
+const core={...phases,...productionPathPolicy(),...U,...lease,...identity,McVersionTask:Base,isSupportedInstallerLoader:()=>true,
  ModLoaderType:{FABRIC:'fabric',FORGE:'forge',NEOFORGE:'neoforge',QUILT:'quilt'},
  DownloadTaskRegistry:{instance:()=>({notifyChange(){}})},DownloadManager:{instance:()=>dm},decompressFile:archive.decompressFile,
  computeFileSha1:async p=>digest(p),computeFileSha512:async p=>crypto.createHash('sha512').update(fs.readFileSync(p)).digest('hex')};
-const load=loader({'@kit.CoreFileKit':{fileIo:io},commons:common,feature_core:core});
+// 与系统文件摘要返回同样的十六进制，真实读写仍由生产覆盖批次完成。
+const load=loader({'@kit.CoreFileKit':{fileIo:io,hash:{hash:async p=>digest(p)}},commons:common,feature_core:core});
 const {ModpackInstallTask:Task}=load('mods/src/main/ets/ModpackInstallTask.ets');
 const Sessions=load('mods/src/main/ets/ModpackInstallSession.ets');
 const make=(name,id=name)=>({title:name,sessionId:id,archivePath:fixture+'/'+name+'.zip',mcDir:fixture+'/run-'+id+'/mc',filesDir:fixture+'/run-'+id+'/files',existingVersions:[],requireConfirmation:false,

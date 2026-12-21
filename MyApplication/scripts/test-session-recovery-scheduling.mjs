@@ -33,11 +33,13 @@ function withLegacyMethods(source, names) {
     return { start: member.getStart(ast), end: member.end, text: original.originalMethod };
   }).sort((left, right) => right.start - left.start);
   for (const change of changes) source = source.slice(0, change.start) + change.text + source.slice(change.end);
-  // 旧recover方法调用原公共后继API；新源码移除该import后反控仍使用真实实现，不造类型桩。
-  const imported = ast.statements.some(node => compiler.isImportDeclaration(node)
-    && node.moduleSpecifier?.text === 'commons'
-    && node.importClause?.namedBindings?.elements?.some(entry => entry.name?.text === 'ledgerNextLaunchAtAsync'));
-  if (names.includes('recover_') && !imported) source = "import { ledgerNextLaunchAtAsync } from 'commons';\n" + source;
+  // 反控只替换旧生产方法；按方法补回已移除的真实导入，避免新实现必须保留死依赖。
+  for (const [method, symbol] of [['recover_', 'ledgerNextLaunchAtAsync'], ['bootstrap_', 'ledgerLaunchManifestsAsync']]) {
+    const imported = ast.statements.some(node => compiler.isImportDeclaration(node)
+      && node.moduleSpecifier?.text === 'commons'
+      && node.importClause?.namedBindings?.elements?.some(entry => entry.name?.text === symbol));
+    if (names.includes(method) && !imported) source = "import { " + symbol + " } from 'commons';\n" + source;
+  }
   return source;
 }
 

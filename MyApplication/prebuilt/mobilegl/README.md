@@ -3,7 +3,20 @@
 源码以 Git 子模块形式锁定在 `src/`。完整的 fork 身份、第三方依赖和制品指纹见 [deps.lock](../../deps.lock) 的 `[mobilegl]` 节。
 
 <!-- mobilegl-source:begin -->
-当前公开快照的源码提交和基线见上述依赖锁。
+
+上游标签 `v26.11-alpha.2`，基线 `a54c7b49`。消费分支 `amcl/v26.11-alpha.2-ohos-geometry`，提交 `a44c60eb`。
+
+SPIRV-Tools `33e02568`，SPIRV-Headers `2a611a97`，tl::expected `v1.3.1`。
+
+| 序号 | 提交 | 职责 |
+| --- | --- | --- |
+| 1 | `89422d7c` | [Feat, Fix, Build] (OHOS integration): port the alpha renderer to OpenHarmony |
+| 2 | `4f5254a4` | [Fix, Test] (MG_Backend/DirectVulkan, tools/host-tests): pack converted texture regions with texel-aligned staging |
+| 3 | `1f24b056` | [Fix, Test] (MG_State/GLState, tools/cts): retain shared program executables across concurrent context bindings |
+| 4 | `fe139367` | [Test] (MG_Test/Buffer): construct mapped ranges using the portable constructor |
+| 5 | `71765c25` | [Test] (MG_Test/Buffer): exercise a published shadow map when backend residency becomes available |
+| 6 | `a44c60eb` | [Fix, Test] (MG_Backend/DirectVulkan, MG_Test/Swapchain): preserve logical extents across OHOS window swapchain rebuilds |
+
 <!-- mobilegl-source:end -->
 
 ## 普通 HAP 使用随仓的锁定输入

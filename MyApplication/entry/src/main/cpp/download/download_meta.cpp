@@ -151,6 +151,8 @@ std::string buildJson(const DownloadMeta& m) {
     os << ",\"check\":{";
     os << "\"sha1\":" << jsonEscape(m.check.expected_sha1);
     os << ",\"size\":" << m.check.expected_size;
+    // 只为新增的结构约束写标志，旧记录缺省为普通文件，不能交叉继承断点。
+    if (m.check.require_jar) os << ",\"jar\":1";
     os << "}";
     os << ",\"created_at\":" << jsonEscape(m.created_at);
     os << ",\"segments\":[";
@@ -286,7 +288,7 @@ private:
 
 bool parseCheck(JsonParser& p, FileChecker& out) {
     if (!p.expect('{')) return false;
-    bool saw_sha1 = false, saw_size = false;
+    bool saw_sha1 = false, saw_size = false, saw_jar = false;
     while (true) {
         p.skipWs();
         if (p.peek() == '}') { p.expect('}'); return saw_sha1 && saw_size; }
@@ -299,6 +301,11 @@ bool parseCheck(JsonParser& p, FileChecker& out) {
         } else if (key == "size") {
             if (saw_size || !p.readInt64(out.expected_size)) return false;
             saw_size = true;
+        } else if (key == "jar") {
+            int64_t flag = 0;
+            if (saw_jar || !p.readInt64(flag) || flag != 1) return false;
+            out.require_jar = true;
+            saw_jar = true;
         } else {
             if (!p.skipValue()) return false;
         }
@@ -645,6 +652,7 @@ bool isMetaCompatible(const DownloadMeta& meta,
         if (!isBoundedText(url, kMaxUrlBytes, false)) return false;
     }
     if (meta.check.expected_sha1 != current_check.expected_sha1 ||
+        meta.check.require_jar != current_check.require_jar ||
         meta.check.expected_size != current_check.expected_size) return false;
     std::unordered_set<std::string> curr(current_urls.begin(), current_urls.end());
     for (const auto& old_url : meta.url_sources) {

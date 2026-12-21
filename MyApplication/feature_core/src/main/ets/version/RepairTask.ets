@@ -137,14 +137,12 @@ export class RepairTask implements UnifiedDownloadAdapter {
       this.view.canCancel = false;
       this.view.canRetry = false;
     } else if (succeeded > 0) {
-      // 部分成功：assets 等已补全，但有阶段（多为 Forge 库）无法自动补全 —— 标 DONE 并提示。
-      this.view.state = UnifiedTaskState.DONE;
-      this.view.progress = 100;
-      this.view.currentLabel = '已补全可修复文件；' + failed.join('、') + '无法自动补全（可能是 Forge 安装产物，需重装该版本）';
-      this.view.canCancel = false;
-      this.view.canRetry = true;
+      // 其余阶段已真正执行，保留成功写入的文件。失败阶段必须让卡片可重试，不能交给预检当成全部成功。
+      this.fail_('已补全部分文件，' + failed.join('、') + '未能通过校验或下载，请重试');
+      return;
     } else {
-      this.fail_('修复失败：' + failed.join('、') + ' 均无法补全（无可用下载源）');
+      this.fail_('修复失败：' + failed.join('、') + '未能通过校验或下载，请检查来源后重试');
+      return;
     }
     this.notify_();
   }

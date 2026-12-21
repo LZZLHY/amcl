@@ -66,7 +66,8 @@ export class NeoForgeService implements IModLoaderService {
     let versions = await this.getAllNeoForgeVersions();
     let result: ModLoaderVersion[] = [];
     for (let v of versions) {
-      if (v.indexOf(prefix) !== 0) continue;
+      // 数字前缀只作初筛。加载器自身的 beta/rc 不代表目标游戏是预发布版。
+      if (v.indexOf(prefix) !== 0 || NeoForgeService.neoVersionToGameVersion(v) !== gameVersion) continue;
       let mlv: ModLoaderVersion = {
         loader: ModLoaderType.NEOFORGE,
         loaderVersion: v,
@@ -181,6 +182,8 @@ export class NeoForgeService implements IModLoaderService {
    *     改以段数区分（四段=YEARLY，三段=CLASSIC）。
    */
   private static neoVersionToGameVersion(neoVersion: string): string {
+    // parseMcVersionParts 供排序使用，允许宽松前缀；目标识别不能让损坏的制品名通过。
+    if (!/^\d+\.\d+\.\d+(?:\.\d+)?(?:-(?:beta|alpha|rc)(?:\.\d+)?)?(?:\+[a-z]+-\d+)?$/.test(neoVersion)) return '';
     let nums = NeoForgeService.numericParts(neoVersion);
     if (nums === null) return '';
     if (nums.length === 4) {
@@ -189,12 +192,18 @@ export class NeoForgeService implements IModLoaderService {
       if (yy < 22) return '';   // 四段但首段非年份 → 异常，跳过
       let d = nums[1];
       let h = nums[2];
-      return h === 0 ? (yy + '.' + d) : (yy + '.' + d + '.' + h);
+      const release: string = h === 0 ? (yy + '.' + d) : (yy + '.' + d + '.' + h);
+      // 官方 Maven 的 26.1.0.0-alpha.7+snapshot-3 明确指向 26.1-snapshot-3。
+      // 未知构建标记不能降格为正式目标。仅按制品明确声明的后缀匹配。
+      const target: string[] = neoVersion.split('+');
+      if (target.length === 1) return release;
+      return target.length === 2 && /^(?:pre|snapshot|rc)-[1-9][0-9]*$/.test(target[1])
+        ? release + '-' + target[1] : '';
     }
     // CLASSIC（三段）
     let minor = nums[0];
     let patch = nums[1];
-    if (!NeoForgeService.isSupportedMc(minor, patch)) return '';
+    if (neoVersion.includes('+') || !NeoForgeService.isSupportedMc(minor, patch)) return '';
     return patch === 0 ? ('1.' + minor) : ('1.' + minor + '.' + patch);
   }
 

@@ -29,7 +29,7 @@
 import {
   DownloadTaskRegistry, RegistryListener, getDownloadTaskRegistry,
 } from 'feature_core';
-import { UnifiedTaskView, TaskCategory } from 'feature_core';
+import { UnifiedTaskView, TaskCategory, aggregateProgress } from 'feature_core';
 import { DistributionPolicy, ThemeColors } from 'commons';
 import { getGameExportCoordinator } from '../export/GameExportCoordinator';
 import { AppIconName } from 'commons';
@@ -38,6 +38,8 @@ import { ImmersiveTitleScaffold } from './ImmersiveTitleScaffold';
 import { TaskCard } from './TaskCard';
 import { LauncherSkillBus } from '../launcherskill/LauncherSkillBus';
 import { isQueuedRetry } from '../launcherskill/LibraryResult';
+import { ModpackQueue } from '../runtime/ModpackQueue';
+import { DownloadTaskControls } from '../runtime/DownloadTaskControls';
 import { TaskPanelSkill } from '../launcherskill/TaskPanelSkill';
 import { TaskDetailView } from './TaskDetailView';
 import { DownloadTaskSnapshot, makeDownloadTaskSnapshot } from './DownloadTaskSnapshot';
@@ -56,6 +58,11 @@ const STEP_DETAIL = 'detail'
 export struct DownloadTasksSheet {
   /** 新建整合包直接进入同一任务详情，清单准备完成后在此确认而不依赖原浏览页。 */
   @Prop @Watch('openInitialTask_') initialTaskId: string = ''
+  @Prop filesDir: string = ''
+  @Prop modSource: string = 'auto'
+  @Prop cacheRemoteMeta: boolean = true
+  @State private restoreFailed_: boolean = false
+  @State private restoring_: boolean = false
   @Prop theme: ThemeColors = {} as ThemeColors
   @Prop bottomSafeHeight: number = 0
   @Prop topSafeHeight: number = 0
@@ -65,23 +72,62 @@ export struct DownloadTasksSheet {
   @State private currentStep: string = STEP_LIST
   @State private selectedTaskId: string = ''
   @State private filter: string = FILTER_ALL
-  /**
-   * detail 选中的 view —— 直接作为 TaskDetailView 的 @ObjectLink 源。
-   * 它是 registry 里的 @Observed UnifiedTaskView 同一引用，字段变化会被 ObjectLink 捕获。
-   */
+  /** @State 只交给详情订阅。命令持有打开时的注册对象，不能把 ArkUI 的观察代理作为执行身份。 */
   @State private selectedView: UnifiedTaskView | null = null
+  private selectedSource_: UnifiedTaskView | null = null
 
   /** 关闭 sheet（用户点击 ✕ 或所有任务已 purge） */
   onClose: () => void = () => {}
 
   private registry_: DownloadTaskRegistry = getDownloadTaskRegistry()
-  private listener_: RegistryListener = () => { this.refresh() }
+  // 高频进度只刷新顶部汇总。分组和对象引用未变时，卡片与详情依靠已有的 @ObjectLink 独立更新。
+  @State private liveProgress_: number = 0
+  private listener_: RegistryListener = (progressOnly?: boolean): void => {
+    if (progressOnly) this.liveProgress_ = aggregateProgress(this.snapshot.inProgress)
+    else this.refresh()
+  }
 
-  private skillAlive_: boolean = false;
+  private packQueue_: ModpackQueue = new ModpackQueue(this.registry_)
+  private controls_: DownloadTaskControls = new DownloadTaskControls(this.registry_)
+  private skillAlive_: boolean = false
+
+  /** 进入统一面板后才扫描一次，直接打开运行中任务时不阻塞详情首帧。 */
+  private restorePacks_(): void {
+    if (!this.filesDir) return
+    this.restoreFailed_ = false
+    this.restoring_ = true
+    this.packQueue_.open(this.filesDir, this.modSource, this.cacheRemoteMeta).catch((): void => {
+      if (this.skillAlive_) this.restoreFailed_ = true
+    }).finally((): void => {
+      if (this.skillAlive_) this.restoring_ = false
+    })
+  }
+
+  private async confirmRecord_(label: string): Promise<boolean> {
+    const answer = await this.getUIContext().getPromptAction().showDialog({ title: label,
+      buttons: [{ text: '取消', color: this.theme.textSecondary as string },
+        { text: '确认', color: this.theme.errorText as string }] }).catch((): undefined => undefined)
+    return this.skillAlive_ && answer?.index === 1
+  }
+
+  private removeRecord_(view: UnifiedTaskView): void {
+    if (!this.skillAlive_ || this.registry_.get(view.id) !== view) return
+    if (!view.resumableInstall) { this.registry_.remove(view.id); return }
+    this.packQueue_.dismiss(view, (label: string): Promise<boolean> => this.confirmRecord_(label)).then((state: string): void => {
+      if (!this.skillAlive_ || state === 'ready' || state === 'cancelled') return
+      this.getUIContext().getPromptAction().showToast({ message: state === 'cleanupPending' ?
+        '已移除任务，部分临时文件已保留' : '安装任务已变化，请重新检查' })
+    }).catch((): void => {
+      if (this.skillAlive_) this.getUIContext().getPromptAction().showToast({ message: '安装记录未移除，请稍后重试' })
+    })
+  }
+
   aboutToAppear(): void {
     this.skillAlive_=true
+    this.controls_.bind((message: string): void => { this.getUIContext().getPromptAction().showToast({ message: message }) })
     const active=():boolean=>this.skillAlive_ && AppStorage.get<boolean>('appInForeground')===true
-    const skill=new TaskPanelSkill(this.registry_,{active:active,detail:(id:string):void=>this.openDetail_(id),recover:(view:UnifiedTaskView):Promise<Record<string,Object>>=>this.recoverTask_(view),
+    this.restorePacks_()
+    const skill=new TaskPanelSkill(this.registry_,{active:active,packQueue:this.packQueue_,detail:(id:string):void=>this.openDetail_(id),recover:(view:UnifiedTaskView):Promise<Record<string,Object>>=>this.recoverTask_(view),
       confirm:async(label:string):Promise<boolean>=>{
         const decision=await this.getUIContext().getPromptAction().showDialog({title:label,buttons:[
           {text:'取消',color:this.theme.textSecondary as string},{text:'确认',color:this.theme.actionText as string}]}).catch(():undefined=>undefined)
@@ -99,6 +145,8 @@ export struct DownloadTasksSheet {
 
   aboutToDisappear(): void {
     this.skillAlive_=false
+    this.controls_.bind()
+    this.packQueue_.close()
     LauncherSkillBus.unbind('taskPanel',this)
     this.registry_.removeListener(this.listener_)
   }
@@ -109,15 +157,9 @@ export struct DownloadTasksSheet {
 
   private refresh(): void {
     this.snapshot = makeDownloadTaskSnapshot(this.registry_.listAll())
-    // detail 字段级刷新由 TaskDetailView 的 @ObjectLink 处理，这里只负责数组级
-    // 变化。如果正看的任务已被 purge（不在 snapshot 里）→ 回列表，避免悬空详情。
-    if (this.currentStep !== STEP_LIST) {
-      let exists = false
-      for (let v of this.snapshot.all) {
-        if (v.id === this.selectedTaskId) { exists = true; break }
-      }
-      if (!exists) this.backToList_()
-    }
+    this.liveProgress_ = this.snapshot.progress
+    // 即使任务 ID 被复用，上一张详情也不能继续控制新的注册对象。
+    if (this.currentStep !== STEP_LIST && this.registry_.get(this.selectedTaskId) !== this.selectedSource_) this.backToList_()
   }
 
   private filteredSnapshot(): UnifiedTaskView[] {
@@ -130,17 +172,20 @@ export struct DownloadTasksSheet {
   // 注：ArkTS @Component 下某些名字会与内部 binder 冲突（如 activeCount），
   // 这里为全部 stats getter 加 get 前缀 + _ 后缀。
 
-  private getAggregateProgress_(): number { return this.snapshot.progress }
+  private getAggregateProgress_(): number { return this.liveProgress_ }
   private getActiveCount_(): number   { return this.snapshot.activeCount }
   private getWaitingCount_(): number  { return this.snapshot.waitingCount }
   private getFinishedCount_(): number { return this.snapshot.done.length }
-  private hasAnyFinished_(): boolean  { return this.snapshot.done.length + this.snapshot.failed.length > 0 }
+  private hasAnyFinished_(): boolean {
+    return this.snapshot.done.concat(this.snapshot.failed).some((v: UnifiedTaskView): boolean => !v.resumableInstall)
+  }
 
   private openDetail_(id: string): void {
     let v = this.registry_.get(id)
     // 卡片和外部深链都经过同一能力门，禁止将无详情模型的修复任务强转为普通下载。
     if (!v || !v.canViewDetail) return
     this.selectedTaskId = id
+    this.selectedSource_ = v
     this.selectedView = v
     this.currentStep = STEP_DETAIL
   }
@@ -148,7 +193,19 @@ export struct DownloadTasksSheet {
   private backToList_(): void {
     this.currentStep = STEP_LIST
     this.selectedTaskId = ''
+    this.selectedSource_ = null
     this.selectedView = null
+  }
+
+  /** 跨 @ObjectLink 的回调只校验展示中的任务与活动号。实际操作始终回到打开详情时
+   * 保存的原对象，并与 Registry 再次对照，不能仅凭相同名称、ID 或旧按钮认领新任务。 */
+  private detailAction_(shown: UnifiedTaskView, command: string): void {
+    const source = this.selectedSource_
+    if (!this.skillAlive_ || this.currentStep !== STEP_DETAIL || !source || this.selectedTaskId !== shown.id ||
+      source.id !== shown.id || source.startedAtMs !== shown.startedAtMs || this.registry_.get(source.id) !== source) return
+    if (command === 'remove') this.removeRecord_(source)
+    else if (command === 'external') this.recoverTask_(source)
+    else this.controls_.run(source, command)
   }
 
   // ============================================================
@@ -163,11 +220,13 @@ export struct DownloadTasksSheet {
         // 详情屏：@ObjectLink 订阅 selectedView 字段级变化 → 实时刷新
         TaskDetailView({
           view: this.selectedView,
+          onControl: (view: UnifiedTaskView, command: string): void => { this.detailAction_(view, command) },
+          onRemove: (view: UnifiedTaskView): void => { this.detailAction_(view, 'remove') },
           theme: this.theme,
           bottomSafeHeight: this.bottomSafeHeight,
           onBack: () => { this.backToList_() },
           onClose: () => { this.onClose() },
-          onExternalRecovery: () => { if (this.selectedView !== null) this.recoverTask_(this.selectedView) },
+          onExternalRecovery: () => { if (this.selectedView !== null) this.detailAction_(this.selectedView, 'external') },
         })
       }
     }
@@ -255,7 +314,8 @@ export struct DownloadTasksSheet {
     Scroll() {
       Row({ space: 8 }) {
         this.FilterChip(FILTER_ALL,    (): string => '全部 (' + this.snapshot.all.length + ')')
-        this.FilterChip(FILTER_ACTIVE, (): string => '进行中 (' + (this.getActiveCount_() + this.getWaitingCount_()) + ')')
+        // 暂停和冷恢复项都属于未完成，不能把这些卡片算在实际占用的下载槽里。
+        this.FilterChip(FILTER_ACTIVE, (): string => '未完成 (' + this.snapshot.inProgress.length + ')')
         this.FilterChip(FILTER_DONE,   (): string => '已完成 (' + this.getFinishedCount_() + ')')
         this.FilterChip(FILTER_ERROR,  (): string => '失败 (' + this.getErrorCount_() + ')')
       }
@@ -392,9 +452,15 @@ export struct DownloadTasksSheet {
 
       // ============ Filter Chips ============
       this.FilterChips()
+      if (this.restoreFailed_) {
+        Button('未能读取未完成的整合包，点此重试').fontSize(13).fontColor(this.theme.errorText)
+          .backgroundColor(this.theme.errorBg).onClick((): void => { this.restorePacks_() })
+      }
 
       // ============ 任务列表 / 空态 ============
-      if (this.snapshot.all.length === 0) {
+      if (this.restoring_ && this.snapshot.all.length === 0) {
+        Text('正在读取未完成的任务…').fontSize(14).fontColor(this.theme.textSecondary).layoutWeight(1)
+      } else if (this.filteredSnapshot().length === 0) {
         this.EmptyState()
       } else {
         Scroll() {
@@ -404,12 +470,12 @@ export struct DownloadTasksSheet {
                 view: v,
                 theme: this.theme,
                 onTap: () => { this.openDetail_(v.id) },
-                onPause: () => { this.registry_.pause(v.id) },
-                onResume: () => { this.registry_.resume(v.id) },
-                onCancel: () => { this.registry_.cancel(v.id, false) },
-                onRetry: () => { this.registry_.retry(v.id) },
+                onPause: () => { this.controls_.run(v, 'pause') },
+                onResume: () => { this.controls_.run(v, 'resume') },
+                onCancel: () => { this.controls_.run(v, 'cancel') },
+                onRetry: () => { this.controls_.run(v, 'retry') },
                 onExternalRecovery: () => { this.recoverTask_(v) },
-                onRemove: () => { this.registry_.remove(v.id) },
+                onRemove: () => { this.removeRecord_(v) },
               })
             // ⚠️ key 必须只用 v.id，不能拼 listRev！
             // listRev 进入 key 会导致每次 registry 通知都让所有卡片"key 全变"→

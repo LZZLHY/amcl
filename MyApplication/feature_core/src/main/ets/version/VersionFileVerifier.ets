@@ -9,8 +9,8 @@
  *   - 主 jar    ：downloads.client.{sha1,size}
  *   - 依赖库    ：libraries[].downloads.artifact.{path,sha1,size}
  *   - 资源对象  ：assets/indexes/<assetIndex>.json → objects{name:{hash,size}}
- *                 资源对象的【文件名本身就是 sha1】（assets/objects/<hash前2位>/<hash>），
- *                 因此"存在 + size 匹配"已等价于内容校验，无需再 hash（省掉数千次哈希）。
+ *                 现代资源按哈希、旧资源按逻辑名定位。预检只检查普通文件和声明长度，
+ *                 实际内容摘要由下载器核对，文件名和长度不能证明内容完全一致。
  *
  * 性能取向（关键）：
  *   - sha1 计算【昂贵】（主 jar 几十 MB、依赖库累计上百 MB），故：
@@ -27,6 +27,8 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { formatError } from 'commons';
+import { VersionParser } from './VersionParser';
+import { safeBaseName, safeRelPath, isValidSha1, isValidJarFile } from '../modloader/MavenUtils';
 
 const TAG = 'VersionFileVerifier';
 
@@ -35,7 +37,7 @@ export interface LibVerifyMeta {
   path: string;   // 相对 libraries/ 的路径
   sha1: string;
   size: number;
-  generated: boolean;  // true = Forge 安装器本地生成产物（磁盘 sha1 与 json 声明天然不一致，只验存在 + ZIP 头）
+  generated: boolean;  // true = Forge 安装器本地生成产物（磁盘 sha1 与 json 声明天然不一致，只验完整 ZIP 结构）
 }
 
 /** 从 version.json 提取的可校验元数据。字段缺失（如自定义/模组版本无 downloads）时为空。 */
@@ -68,40 +70,6 @@ export type VerifyProgress = (done: number, total: number, label: string) => voi
 
 export class VersionFileVerifier {
   /**
-   * library rules 判定（与 VersionParser.checkLibraryRules 等价，HarmonyOS 伪装为 linux）。
-   * 在原始 JSON 对象上评估，避免类型耦合。返回 true = 该库应包含（应在磁盘上）。
-   *
-   * 为什么必须有这个：版本详情的完整性校验若不过滤 rules，会把【平台专属、本就不该下载】
-   * 的库（如 natives-macos / natives-windows，1.19+ 原版 json 里以独立 artifact + rules 出现）
-   * 当成"缺失" → 明明完整的版本被误报不完整。这是本次修复的核心。
-   */
-  private static libRulesPass_(rulesObj: Object | undefined): boolean {
-    if (!Array.isArray(rulesObj)) return true;
-    let rules = rulesObj as Object[];
-    if (rules.length === 0) return true;
-    let dominated = false;
-    let dominatedByAllow = false;
-    for (let r of rules) {
-      let rule = r as Record<string, Object>;
-      let action = typeof rule['action'] === 'string' ? rule['action'] as string : '';
-      let os = rule['os'] as Record<string, Object>;
-      if (os && typeof os['name'] === 'string') {
-        let osMatch = (os['name'] as string) === 'linux';
-        if (action === 'allow') {
-          if (osMatch) dominatedByAllow = true;
-          dominated = true;
-        } else if (action === 'disallow') {
-          if (osMatch) return false;
-        }
-      } else {
-        if (action === 'allow') dominatedByAllow = true;
-        dominated = true;
-      }
-    }
-    return dominated ? dominatedByAllow : true;
-  }
-
-  /**
    * 复用 McDownloader.downloadLibraries 的既有 Maven 坐标判据：OHOS 的 LWJGL
    * 由自带运行时提供，jinput/jutils 的桌面输入实现也不参与实际 classpath。
    * 下载器本就不落盘这些上游 PC 制品，完整性元数据必须保持同一边界，否则
@@ -120,7 +88,7 @@ export class VersionFileVerifier {
    * 是否为 Forge 安装器【本地生成产物】（forge -client/-universal、mc -extra/-srg）。
    * 这类文件由安装器在设备上处理生成，磁盘 sha1 与 version.json 声明的 sha1【天然不一致】
    * （json 里的 sha1 是上游 Maven 件的，设备上是 binpatch/合并后的产物）。因此只验"存在 +
-   * 合法 ZIP 头"，不做 sha1/size 比对——否则会把完整安装误判为损坏。
+   * 合法 ZIP 结构"，不做 sha1/size 比对——否则会把完整安装误判为损坏。
    * 与 LaunchProfileBuilder.filterForgeGeneratedArtifacts 保持同一判定口径。
    */
   static isGeneratedArtifact_(path: string): boolean {
@@ -132,25 +100,6 @@ export class VersionFileVerifier {
     let isMcExtra = p.indexOf('net/minecraft/client/') >= 0 && p.indexOf('-extra.jar') >= 0;
     let isMcSrg = p.indexOf('net/minecraft/client/') >= 0 && p.indexOf('-srg.jar') >= 0;
     return isForgeClient || isForgeUniversal || isMcExtra || isMcSrg;
-  }
-
-  /** 读 jar 前两字节判断是否为合法 ZIP（"PK"）。用于生成产物的存在性+完整性快检。 */
-  private static zipHeaderOk_(path: string): boolean {
-    let file: fs.File | null = null;
-    try {
-      let st = fs.statSync(path);
-      if (st.size < 4) return false;
-      file = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      let buf = new ArrayBuffer(2);
-      let n = fs.readSync(file.fd, buf, { offset: 0, length: 2 });
-      if (n < 2) return false;
-      let h = new Uint8Array(buf);
-      return h[0] === 0x50 && h[1] === 0x4B;   // 'P' 'K'
-    } catch (e) {
-      return false;
-    } finally {
-      if (file) { try { fs.closeSync(file) } catch (_) { /* ignore */ } }
-    }
   }
 
   /** 流式计算文件摘要（小写 hex）。分块读，避免大文件 OOM。 */
@@ -232,10 +181,10 @@ export class VersionFileVerifier {
         let lib = l as Record<string, Object>;
         // 关键：先按 rules 过滤（伪装 linux）。平台专属库（natives-macos/windows 等）
         // 本就不该下载到本机，跳过它们，避免误报"缺失"。
-        if (!VersionFileVerifier.libRulesPass_(lib['rules'])) continue;
         // rules 之后对齐下载/启动的 OHOS 替代边界；未声明 name 的 artifact 仍走
         // 原校验流程，不以路径或文件名相似为由跳过未知的真实依赖。
         let coordinate = typeof lib['name'] === 'string' ? lib['name'] as string : '';
+        if (!VersionParser.checkLibraryRules(lib['rules'], coordinate)) continue;
         if (VersionFileVerifier.isRuntimeProvidedLibrary_(coordinate)) continue;
         let dl = lib['downloads'] as Record<string, Object>;
         if (!dl) continue;
@@ -257,36 +206,55 @@ export class VersionFileVerifier {
     return meta;
   }
 
+  /** 下载、补全和校验按同一索引标志选择布局，不能用现代哈希副本替代旧版逻辑名。 */
+  static usesNamedAssets(virtual?: boolean, mapped?: boolean): boolean {
+    return virtual === true || mapped === true;
+  }
+
+  static assetRoot(mcDir: string, named: boolean): string {
+    return mcDir + (named ? '/assets/virtual/legacy' : '/assets/objects');
+  }
+
+  /** 无效哈希和非规范逻辑名一律不产生文件路径；相同摘要可对应多个独立的旧资源名。 */
+  static assetPath(root: string, named: boolean, name: string, rawHash: string): string {
+    if (typeof rawHash !== 'string' || !isValidSha1(rawHash)) return '';
+    const hash = rawHash.toLowerCase();
+    const relative = named ? safeRelPath(name) : hash.substring(0, 2) + '/' + hash;
+    return relative.length > 0 ? root + '/' + relative : '';
+  }
+
   /**
    * 检查 assets 资源完整性（存在 + size，不 hash）。
    * @param assetIndexId 资源索引 id（由 readMeta 提供）。空 → 视为无 assets（indexExists=false, total=0）。
    */
   static checkAssets(mcDir: string, assetIndexId: string): AssetsCheckResult {
     let res: AssetsCheckResult = { indexExists: false, total: 0, missing: 0 };
-    if (!assetIndexId || assetIndexId.length === 0) return res;
+    if (!assetIndexId || safeBaseName(assetIndexId).length === 0) return res;
+    let named: boolean = false;
     let indexPath = mcDir + '/assets/indexes/' + assetIndexId + '.json';
     let objects: Record<string, Object>;
     try {
       let root = JSON.parse(fs.readTextSync(indexPath)) as Record<string, Object>;
       objects = root['objects'] as Record<string, Object>;
-      if (!objects) return res;   // 索引存在但无 objects 字段
+      if (!objects || typeof objects !== 'object' || Array.isArray(objects)) return res;
+      named = VersionFileVerifier.usesNamedAssets(root['virtual'] as boolean, root['map_to_resources'] as boolean);
       res.indexExists = true;
     } catch (e) {
       // 索引文件缺失 / 解析失败 → indexExists=false
       return res;
     }
-    let objectsDir = mcDir + '/assets/objects';
+    const objectsDir = VersionFileVerifier.assetRoot(mcDir, named);
     let names = Object.keys(objects);
     res.total = names.length;
     for (let name of names) {
       let o = objects[name] as Record<string, Object>;
       let hash = o ? (o['hash'] as string) : '';
-      if (typeof hash !== 'string' || hash.length < 2) { res.missing++; continue; }
+      const objPath = VersionFileVerifier.assetPath(objectsDir, named, name, hash);
+      if (objPath.length === 0) { res.missing++; continue; }
       let expectSize = (o && typeof o['size'] === 'number') ? (o['size'] as number) : -1;
-      let objPath = objectsDir + '/' + hash.substring(0, 2) + '/' + hash;
       try {
         let st = fs.statSync(objPath);
-        if (st.size <= 0 || (expectSize >= 0 && st.size !== expectSize)) res.missing++;
+        if (!st.isFile() || st.size <= 0 || (expectSize > 0 && st.size !== expectSize)) res.missing++;
       } catch (e) {
         res.missing++;
       }
@@ -328,10 +296,10 @@ export class VersionFileVerifier {
     for (let t of targets) {
       done++;
       if (onProgress) onProgress(done, total, t.label);
-      // Forge 本地生成产物：磁盘 sha1 与 json 声明天然不一致，只验"存在 + 合法 ZIP 头"。
+      // Forge 本地生成产物：磁盘 sha1 与 json 声明天然不一致，只验"存在 + 合法 ZIP 结构"。
       if (t.generated) {
-        if (!VersionFileVerifier.zipHeaderOk_(t.path)) {
-          // 文件不存在或 ZIP 头损坏 → 区分缺失 vs 损坏
+        if (!isValidJarFile(t.path)) {
+          // 按文件是否存在区分缺失与损坏，不能仅凭开头两个字节确认容器完整。
           let present = false;
           try { present = fs.statSync(t.path).size > 0; } catch (e) { present = false; }
           if (present) report.corrupted.push(t.label); else report.missing.push(t.label);
@@ -380,7 +348,7 @@ export class VersionFileVerifier {
    * Forge 安装器【生成产物】是否损坏/缺失：检查 libraries 下的
    * `forge-<game>-<loader>-client.jar`（binpatch 客户端）。这是安装器本地生成、
    * version.json 里**没有下载 URL** 的产物——只能重跑安装器重建，统一下载器补不了。
-   * 返回 true 表示缺失或 ZIP 头损坏（需走 Forge 重建修复）。
+   * 返回 true 表示缺失或 ZIP 容器损坏（需走 Forge 重建修复）。
    *
    * ⚠️ **仅对新版 Forge（≥1.13）有意义。** 旧版 Forge（≤1.12，FML legacy）没有
    * binarypatcher、根本不产出 `-client.jar`，本方法对它恒返回 true。调用方必须先用
@@ -391,21 +359,8 @@ export class VersionFileVerifier {
   static forgeClientArtifactBroken(mcDir: string, gameVersion: string, loaderVersion: string): boolean {
     let p = mcDir + '/libraries/net/minecraftforge/forge/' + gameVersion + '-' + loaderVersion
       + '/forge-' + gameVersion + '-' + loaderVersion + '-client.jar';
-    let file: fs.File | null = null;
-    try {
-      let st = fs.statSync(p);
-      if (st.size < 4) return true;
-      file = fs.openSync(p, fs.OpenMode.READ_ONLY);
-      let buf = new ArrayBuffer(4);
-      let n = fs.readSync(file.fd, buf, { offset: 0, length: 4 });
-      if (n < 4) return true;
-      let h = new Uint8Array(buf);
-      return !(h[0] === 0x50 && h[1] === 0x4B);   // 非 PK → 损坏
-    } catch (e) {
-      return true;   // 不存在 / 读失败 → 视为损坏
-    } finally {
-      if (file) { try { fs.closeSync(file) } catch (_) { /* ignore */ } }
-    }
+    // 两字节 PK 头不代表中央目录已落盘。与首次安装、修复复用及完整性校验共享结构判据。
+    return !isValidJarFile(p);
   }
 }
 

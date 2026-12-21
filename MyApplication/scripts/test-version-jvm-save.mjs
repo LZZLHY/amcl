@@ -236,6 +236,23 @@ for (const firstKind of ['resolution', 'jvm']) {
   gate.resolve(); await save; passed('负控移除共享getter屏障，会命中新manager读取确认值断言');
 }
 
+// 整合包推荐值按同一实际确认屏障提交，内存与参数缺项不互相清除。
+{
+  const f=fixture(),s=f.storage(),m=f.manager();
+  await m.saveVersionJvmArgs('a','',4096,true);
+  assert.equal(raw(s,'a',true).customJvmArgs,'-Dold=1');assert.equal(raw(s,'a',true).xmx,4096);
+  const prior=raw(s,'a',true);s.failReads(1);
+  await assert.rejects(m.saveVersionJvmArgs('a','-Dpack=1',8192,true));
+  assert.deepEqual(raw(s,'a',true),prior);
+  const gate=deferred();s.flushes.push(gate);let valid=true;
+  const pending=m.saveVersionJvmArgs('a','-Dpack=1',8192,true,()=>valid);
+  await settle();valid=false;gate.resolve();await assert.rejects(pending,/回读/);
+  assert.deepEqual(raw(s,'a',true),prior);
+  await m.saveVersionJvmArgs('a','-Dpack=1',8192,true);
+  assert.deepEqual(raw(s,'a',true),{...prior,xmx:8192,customJvmArgs:'-Dpack=1'});
+  passed('推荐参数仅提交实际字段，目标失效恢复原值');
+}
+
 assert.deepEqual(hashes(), sourceHashes, '测试期间生产源码或夹具身份发生变化');
 fs.writeFileSync(path.join(output, 'receipt.json'), JSON.stringify({ status: 'PASS', startedAt, finishedAt: new Date().toISOString(),
   groups, sourceHashes, scope: 'actual production PreferenceManager and Index callback; controlled platform cache/disk/flush',

@@ -70,6 +70,8 @@ function loaderInfoForChoice(idx: number): LoaderInfo {
 
 @Component
 export struct VersionConfigPanel {
+  /** 悬浮卡片不显示抽屉的拖动指示条，也不占用标题上方的空间。 */
+  @StorageProp('launcherLandscapeSheetDepth') private landscapeSheetDepth_: number = 0;
   /** Fabric API 根文件也遵守当前来源/缓存偏好，不能先映射成镜像再交给依赖安装器。 */
   @Prop modSource: string = 'auto'
   @Prop cacheRemoteMeta: boolean = true
@@ -95,6 +97,7 @@ export struct VersionConfigPanel {
 
   @State loaderChoice: number = 0
   @State loaderVersions: ModLoaderVersion[] = []
+  @State loaderVersionsExpanded: boolean = false
   @State loaderVersionsLoading: boolean = false
   /** 非空 = 上一次加载失败（区别于"该 MC 版本确实没有该加载器"）。 */
   @State loaderVersionsError: string = ''
@@ -194,6 +197,7 @@ export struct VersionConfigPanel {
     this.isNameEdited = false
     this.nameError = ''
     this.loaderVersions = []
+    this.loaderVersionsExpanded = false
     this.selectedLoaderVersion = ''
     // 异步抓版本说明 —— 失败 / 文章 missing 都返回 description=null，UI 自动隐藏卡片
     this.versionDesc = ''
@@ -272,6 +276,7 @@ export struct VersionConfigPanel {
       .width('100%')
       .justifyContent(FlexAlign.Center)
       .padding({ top: 10, bottom: 6 })
+      .visibility(this.landscapeSheetDepth_ > 0 ? Visibility.None : Visibility.Visible)
 
       // ============== Scroll 内容区 ==============
       Scroll() {
@@ -699,6 +704,7 @@ export struct VersionConfigPanel {
       }
       this.loaderChoice = idx
       this.loaderVersions = []
+      this.loaderVersionsExpanded = false
       this.selectedLoaderVersion = ''
       this.loaderVersionsEpoch_ += 1  // 作废上一个 loader 仍在飞的版本列表请求
       this.updateAutoName()
@@ -730,6 +736,26 @@ export struct VersionConfigPanel {
     return key === 'vanilla' ? '' : key
   }
 
+  /** 折叠时固定显示当前选择，其余仍按目录顺序。展开后保留完整排序，切换不会重设推荐。 */
+  private visibleLoaderVersions(): ModLoaderVersion[] {
+    if (this.loaderVersionsExpanded || this.loaderVersions.length <= 8) return this.loaderVersions
+    const visible = this.loaderVersions.slice(0, 8)
+    const selected = this.loaderVersions.find((item: ModLoaderVersion): boolean =>
+      item.loaderVersion === this.selectedLoaderVersion)
+    if (selected && !visible.some((item: ModLoaderVersion): boolean => item.loaderVersion === this.selectedLoaderVersion)) {
+      visible[7] = selected
+    }
+    return visible
+  }
+
+  /** 只接受仍属于当前游戏和加载器列表的项，防止旧列表的延迟点击覆盖新选择。 */
+  private chooseLoaderVersion(ver: ModLoaderVersion): void {
+    if (this.loaderVersionsLoading || !this.loaderVersions.some((item: ModLoaderVersion): boolean =>
+      item.loader === ver.loader && item.gameVersion === ver.gameVersion && item.loaderVersion === ver.loaderVersion)) return
+    this.selectedLoaderVersion = ver.loaderVersion
+    this.updateAutoName()
+  }
+
   @Builder
   LoaderVersionCard() {
     Column({ space: 10 }) {
@@ -741,9 +767,11 @@ export struct VersionConfigPanel {
         Column().layoutWeight(1)
         if (this.loaderVersionsLoading) {
           LoadingProgress().width(14).height(14).color(this.theme.actionText)
-        } else if (this.loaderVersions.length > 0) {
-          Text('查看全部')
+        } else if (this.loaderVersions.length > 8) {
+          Text(this.loaderVersionsExpanded ? '收起' : '查看全部（' + this.loaderVersions.length + '）')
             .fontSize(11).fontWeight(600).fontColor(this.theme.actionText)
+            .padding({ top: 6, bottom: 6, left: 8, right: 4 })
+            .onClick(() => { this.loaderVersionsExpanded = !this.loaderVersionsExpanded })
         }
       }
       .width('100%')
@@ -768,7 +796,7 @@ export struct VersionConfigPanel {
           .fontColor(this.theme.textHint)
       } else {
         Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.loaderVersions.slice(0, 8), (ver: ModLoaderVersion) => {
+          ForEach(this.visibleLoaderVersions(), (ver: ModLoaderVersion) => {
             this.LoaderVersionChip(ver)
           })
         }
@@ -816,10 +844,7 @@ export struct VersionConfigPanel {
     .backgroundColor(this.chipBgColor(ver))
     .margin({ right: 6, bottom: 6 })
     .alignItems(VerticalAlign.Center)
-    .onClick(() => {
-      this.selectedLoaderVersion = ver.loaderVersion
-      this.updateAutoName()
-    })
+    .onClick(() => { this.chooseLoaderVersion(ver) })
   }
 
   // ============================================================
@@ -1179,12 +1204,16 @@ export struct VersionConfigPanel {
     this.loaderVersionsEpoch_ += 1
     let myEpoch = this.loaderVersionsEpoch_
     this.loaderVersionsLoading = true
+    this.loaderVersionsExpanded = false
     this.loaderVersionsError = ''
     this.modLoaderManager.getLoaderVersions(loaderType, this.gameVersion)
       .then((versions: ModLoaderVersion[]) => {
         if (myEpoch !== this.loaderVersionsEpoch_) return  // 已切换到别的 loader，丢弃陈旧结果
         this.loaderVersions = versions
         this.loaderVersionsLoading = false
+        // 同一加载器重新排序不能抹掉仍可用的手选项。换类型时已清空，继续沿用首个稳定版策略。
+        if (versions.some((item: ModLoaderVersion): boolean => item.loaderVersion === this.selectedLoaderVersion)) return
+        this.selectedLoaderVersion = ''
         for (let v of versions) {
           if (v.stable) {
             this.selectedLoaderVersion = v.loaderVersion

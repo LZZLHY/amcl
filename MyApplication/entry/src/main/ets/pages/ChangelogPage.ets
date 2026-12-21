@@ -36,7 +36,7 @@ import { changelogTone } from '../components/SemanticColors';
 import { PreferenceManager } from 'feature_system';
 import {
   ChangelogService, ChangelogSnapshot, ChangelogRelease, ChangelogEntry,
-  UpdateChecker, noteTypeLabel, noteTypeRank,
+  UpdateChecker, AppUpdatePolicy, noteTypeLabel, noteTypeRank,
   onChangelogUpdated, offChangelogUpdated,
 } from 'update';
 
@@ -169,7 +169,9 @@ struct ChangelogPage {
   }
 
   private latestRelease_(): ChangelogRelease | null {
-    return this.releases.length > 0 ? this.releases[0] : null
+    // 保留可阅读的历史预览，但正式订阅的推荐和链接只取正式记录。
+    const preview = !this.storeTrack && this.prefManager.appUpdateChannel === 'preview'
+    return this.releases.find((r: ChangelogRelease): boolean => preview || !r.prerelease) ?? null
   }
 
   private latestVersionName_(): string {
@@ -180,7 +182,12 @@ struct ChangelogPage {
   private hasUpdate_(): boolean {
     let latest = this.latestRelease_()
     if (latest === null || this.currentCode <= 0) return false
-    return latest.versionCode > this.currentCode
+    const installed = UpdateChecker.currentVersionName() || APP_VERSION
+    if (!AppUpdatePolicy.automaticAllowed(installed)) return false
+    // 日志页比较发布进度，不把用户可手动选择的同码降回稳定版说成有新版本。
+    if (latest.versionCode !== this.currentCode) return latest.versionCode > this.currentCode
+    return AppUpdatePolicy.compare(latest.versionName, installed) > 0 &&
+      AppUpdatePolicy.canInstall(this.currentCode, installed, latest.versionCode, latest.versionName, this.prefManager.appUpdateChannel)
   }
 
   /** 无目录时页面提供发布列表，有更新时打开该条记录。两种调用沿用同一渠道检查。 */
@@ -355,7 +362,7 @@ struct ChangelogPage {
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
               .borderRadius(6)
               .backgroundColor(this.theme.primary)
-          } else if (r.versionCode === this.currentCode) {
+          } else if (r.versionCode === this.currentCode && r.versionName === (UpdateChecker.currentVersionName() || APP_VERSION)) {
             Text('当前')
               .fontSize(10).fontWeight(600).fontColor(this.theme.textSecondary)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })

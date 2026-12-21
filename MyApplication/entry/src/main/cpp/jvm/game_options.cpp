@@ -78,10 +78,41 @@ bool writeContents(int fd, const std::string &text) {
     return fsync(fd) == 0;
 }
 
-} // namespace
+// fml.toml 的四个键必须在第一个表头之前。其余表中的同名选项、注释和其他行保留。
+std::string forgeText(const std::string &text) {
+    static const char *keys[] = {"earlyWindowControl", "earlyWindowShowCPU", "earlyWindowSquir", "earlyWindowLogHelpMessage"};
+    std::string top, sections;
+    bool inTable = false;
+    for (size_t i = 0; i < text.size();) {
+        const size_t nl = text.find('\n', i);
+        const size_t end = nl == std::string::npos ? text.size() : nl + 1;
+        const std::string line = text.substr(i, end - i);
+        i = end;
+        const size_t start = line.find_first_not_of(" \t\r\n");
+        if (start != std::string::npos && line[start] == '[') {
+            if (line.compare(start, 11, "[fmlClient]") == 0) {
+                const size_t tail = line.find_first_not_of(" \t\r\n", start + 11);
+                if (tail == std::string::npos || line[tail] == '#') continue;
+            }
+            inTable = true;
+        }
+        if (inTable) { sections += line; continue; }
+        bool managed = false;
+        if (start != std::string::npos) for (const std::string key : keys) {
+            if (line.compare(start, key.size(), key) != 0) continue;
+            const size_t at = line.find_first_not_of(" \t", start + key.size());
+            if (at != std::string::npos && line[at] == '=') { managed = true; break; }
+        }
+        if (!managed) top += line;
+    }
+    if (!top.empty() && top.back() != '\n') top += '\n';
+    for (const auto *key : keys) { top += key; top += " = false\n"; }
+    return top + sections;
+}
 
-bool updateGameOptions(const std::string &gameDir, const std::string &lang, bool forceWindowed) {
-    const std::string path = gameDir + "/options.txt";
+// 两种启动配置共用完整读取、同目录写入和原件身份复核。转换失败不对玩家文件做截断操作。
+template<class Transform>
+bool updateFile(const std::string &path, Transform transform) {
     const int source = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     const bool existing = source >= 0;
     struct stat before{};
@@ -93,13 +124,13 @@ bool updateGameOptions(const std::string &gameDir, const std::string &lang, bool
         return false;
     }
 
-    const std::string changed = updatedText(original, lang, forceWindowed);
+    const std::string changed = transform(original);
     if (changed == original) return true;
     // 同目录改名不能绕开玩家给原文件设定的只读权限。
     if (existing && access(path.c_str(), W_OK) != 0) return false;
 
     // 临时文件和目标同目录，仅在写满、同步、关闭均成功后发布；故障不能截断原件。
-    std::string tmp = gameDir + "/.amcl-options-XXXXXX";
+    std::string tmp = path.substr(0, path.find_last_of('/')) + "/.amcl-options-XXXXXX";
     const int output = mkstemp(tmp.data());
     if (output < 0) return false;
     // 有些公共目录不支持 chmod，仍可用同目录临时文件完整替换。
@@ -115,5 +146,16 @@ bool updateGameOptions(const std::string &gameDir, const std::string &lang, bool
     }
     if (!ok) unlink(tmp.c_str());
     return ok;
+}
+} // namespace
+
+bool updateGameOptions(const std::string &gameDir, const std::string &lang, bool forceWindowed) {
+    return updateFile(gameDir + "/options.txt", [&](const std::string &original) {
+        return updatedText(original, lang, forceWindowed);
+    });
+}
+
+bool updateForgeOptions(const std::string &gameDir) {
+    return updateFile(gameDir + "/config/fml.toml", forgeText);
 }
 } // namespace amcl

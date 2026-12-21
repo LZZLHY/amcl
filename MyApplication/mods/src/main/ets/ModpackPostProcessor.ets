@@ -66,7 +66,7 @@ export function processModpackLaunchConfig(versionDir: string): ModpackPostResul
   }
   result.recommendedJvmArgs = filtered.join(' ');
   if (result.recommendedJvmArgs.length === 0 && result.recommendedMaxMemMb === 0) return result;
-  result.notes.push('已解析整合包推荐 JVM 参数（user_jvm_args.txt）并应用到该版本');
+  result.notes.push('已解析整合包推荐 JVM 参数（user_jvm_args.txt），请在实例设置中查看生效值');
   AppLogger.info(TAG, `parsed user_jvm_args.txt: args="${result.recommendedJvmArgs}" xmx=${result.recommendedMaxMemMb}MB`, LOG_DOMAIN_DOWNLOAD);
   return result;
 }

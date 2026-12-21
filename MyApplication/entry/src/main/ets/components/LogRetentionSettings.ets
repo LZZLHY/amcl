@@ -178,7 +178,7 @@ export struct LogRetentionSettings {
     Column({ space: 12 }) {
       Row() {
         Text('每个版本保留').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1);
-        Text((this.sliderDraft_ ?? this.retained) + ' 局').fontSize(16).fontWeight(600).fontColor(this.theme.actionPrimary);
+        Text((this.sliderDraft_ ?? this.retained) + ' 局').fontSize(16).fontWeight(600).fontColor(this.theme.actionText);
       }.width('100%').constraintSize({ minHeight: 32 }).alignItems(VerticalAlign.Center);
       Slider({ value: this.sliderDraft_ ?? this.retained, min: 5, max: 100, step: 1 })
         .enabled(!this.saving && !this.loading_)
@@ -192,18 +192,15 @@ export struct LogRetentionSettings {
         Blank();
         Text('100 局').fontSize(14).fontColor(this.theme.textSecondary);
       }.width('100%');
-      Text('每个版本保留最近的完整游戏日志；另保留最近 ' + EARLY_SESSION_RETENTION
-        + ' 次早期启动记录。减少数量时先确认清理范围。')
+      Text('按版本保留最近的完整日志，另存最近 ' + EARLY_SESSION_RETENTION + ' 次早期启动记录。')
         .fontSize(14).lineHeight(22).fontColor(this.theme.textSecondary).width('100%');
       Divider().color(this.theme.divider).strokeWidth(0.5);
       Row({ space: 12 }) {
-        Text('日志实际占用').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1);
+        Text('已归档 ' + this.sessionCount + ' 局').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1);
         Text(this.loading_ ? '读取中…' : this.actualBytes < 0 ? '暂不可读' : formatLogBytes(this.actualBytes))
           .fontSize(14).fontColor(this.theme.textSecondary).textAlign(TextAlign.End)
           .constraintSize({ maxWidth: 150 });
       }.width('100%').constraintSize({ minHeight: 32 }).alignItems(VerticalAlign.Center);
-      Text('已归档 ' + this.sessionCount + ' 局').fontSize(14).lineHeight(22)
-        .fontColor(this.theme.textSecondary).width('100%');
       if (this.loading_) {
         Text('正在读取日志占用与空间预估…').fontSize(14).lineHeight(22)
           .fontColor(this.theme.textSecondary).width('100%');
@@ -214,7 +211,7 @@ export struct LogRetentionSettings {
           .fontSize(14).lineHeight(22).fontColor(this.theme.textSecondary).width('100%');
       }
       if (this.saving) {
-        Text('正在保存…').fontSize(14).lineHeight(22).fontColor(this.theme.actionPrimary).width('100%');
+        Text('正在保存…').fontSize(14).lineHeight(22).fontColor(this.theme.actionText).width('100%');
       }
       if (this.errorText.length > 0) {
         Text(this.errorText).fontSize(14).lineHeight(22).fontColor(this.theme.errorText).width('100%');

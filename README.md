@@ -10,18 +10,19 @@ AMCL 是面向 HarmonyOS NEXT 手机、平板和电脑的独立第三方 Minecra
 
 **AMCL Launcher 是独立第三方项目，未经 Mojang 或 Microsoft 批准，也不代表 Mojang、Microsoft、Xbox、网易或华为。**
 
-## 微软登录与 AppID 迁移
+## 公开源码与安装包的账号范围
 
-**本页的账号说明只适用于公开源码。** 公开分支仅支持微软登录。官网和 GitHub 上的安装包有各自的来源和账号功能，请以对应版本的发布说明为准。使用此分支构建的应用无法复现包含其他登录方式的安装包。
+**1.0.9 的公开源码仅支持微软登录。** 官方通用侧载包沿用 1.0.8 的微软登录方式，另有离线玩家、第三方皮肤站和本地外观功能。两者使用不同的微软应用注册，账号功能不能互相替代。
 
-公开 main 当前包含微软登录整改候选。该候选使用微软设备授权，并在每次新游戏启动前在线核对 Java Edition 游戏资格和玩家档案。替代认证路径、认证代理和非官方披风路径已从候选源码移除。
+公开版本通过微软设备授权登录，每次启动新游戏前均在线核实 Java 版游戏资格和对应的玩家档案。
 
-本次提交用于把已有的 Minecraft Services AppID 迁移到新的个人账号 AppID。原开发者租户正在退役，新 AppID 仍等待 Mojang 审核。源码、测试和验证范围见[微软登录审查说明](docs/account-review.zh-CN.md)和 [English review guide](docs/account-review.md)。
+技术流程与核验范围见[微软登录审查说明](docs/account-review.zh-CN.md)和 [English review guide](docs/account-review.md)。审查说明仅适用于公开源码。
 
-现有公开发布原件保留其原始发布身份。本次源码合并不会自动重建或替换已经发布的安装包。
+构建公开版本前请阅读[构建说明](MyApplication/docs/BUILD_SNAPSHOT.md)。源码清单中的来源提交指微软专用导出源。
 
 更换游戏账号前请备份世界。玩家 UUID 变化可能影响背包、位置和服务器进度的关联。不要分享密码、登录码、令牌或完整授权链接。
-## 使用已发布的 1.0.8
+
+## 安装与首次使用
 
 1. **安装通用侧载包。** 在官网下载页选稳定版，或在 GitHub 稳定版的附件里下载名称含 `sideload` 和 `unsigned.hap` 的文件。首次安装需要用自己的签名将 HAP 装到设备上，官网有带截图的操作步骤。想体验预览版时，可在发行列表中找标有 **Pre-release** 的版本。[侧载安装图文](https://amcl.lovedhy.cn/docs/install-hokit) · [全部发行版本](https://github.com/LZZLHY/amcl/releases)
 2. **选择游戏账号。** 在首页点击头像，使用拥有 Minecraft Java 版资格的微软账户登录。

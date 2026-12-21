@@ -20,6 +20,7 @@
  * 创建日期：2026-07-30
  */
 
+import { readRecoveryIndex, saveRecoveryIndex, recoveryPathVersion } from './LedgerRecoveryIndex';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util, process } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -314,6 +315,8 @@ export interface LedgerReadSnapshot { entries: LedgerEntry[]; manifests: Map<num
 export interface LedgerGameTerminal { schema: number; activityId: number; runNonce: string; pid: number; outcome: LedgerOutcome; }
 export interface LedgerEndOptions { nextLaunchAt?: number; inputKey?: string; expectedManifestRevision?: number;
   capturePrepared?: boolean; repairArtifacts?: boolean;
+  /** 旧局或重启后无法证明归属时，只消费按局固定的材料。 */
+  allowSharedSources?: boolean;
   /** 仅恢复owner传入，等待native/IO后复核边界与锁；真正新游戏准入另由owner fence覆盖在途发布。 */
   commitGuard?: () => boolean; }
 export interface LedgerCommitResult { changed: boolean; outcomeRevision: number; evidenceRevision: number; indexDirty: boolean; }
@@ -333,6 +336,8 @@ export function ledgerMaintenanceCounters(): LedgerMaintenanceCounters {
 /** 由进程装配显式设置；SDK消费者和宿主测试缺装配时保持原单进程兼容。 */
 let maintenanceOwner: boolean = true;
 let maintenanceAllowed: (() => boolean) | undefined = undefined;
+/** 首页开放时历史保护可能仍未知；仅删除或清空要等初次保护恢复。 */
+let deletionReady: (() => boolean) | undefined = undefined;
 /** root按filesDir隔离，防止验证夹具/多个应用根共享派生缓存。 */
 const indexCaches: Map<string, LedgerEntry[]> = new Map<string, LedgerEntry[]>();
 /** 磁盘索引变化仍使内存投影失效；缺失也是明确身份，避免无索引时每次重新全量扫描。 */
@@ -384,7 +389,8 @@ function serializeCanonicalAsync_<T>(filesDir: string, activityId: number, opera
 }
 
 /** 游戏进程必须在任何ledger调用前设false；guard未知/活跃时只保留待维护请求。 */
-export function configureLedgerMaintenanceOwner(owner: boolean, canMaintain?: () => boolean): void {
+export function configureLedgerMaintenanceOwner(owner: boolean, canMaintain?: () => boolean, canDelete?: () => boolean): void {
+  deletionReady = canDelete;
   maintenanceOwner = owner; maintenanceAllowed = canMaintain;
 }
 
@@ -994,6 +1000,57 @@ async function activityDirectoriesAsync_(filesDir: string, cancelled?: () => boo
 
 /** 只读活动集合给恢复发现使用，绝不借账本占用索引递归扫描日志。 */
 export async function ledgerActivityIdsAsync(filesDir: string): Promise<number[]> { return await listActivityIdsAsync_(filesDir); }
+/** 候选目录只保存归属所需的字段。行上的版本绑定清单本身，同名原位更正也会失效。 */
+export interface LedgerRecoveryRow {
+  activityId: number; category: string; state: LedgerState; startedAt: number; endedAt: number;
+  runNonce: string; ownerPid: number; version: string; deleted?: boolean;
+}
+
+/** 冷发现只打开首次或发生变化的清单。高精度不可用的设备仍后台读原件。 */
+export async function ledgerRecoveryDirectoryAsync(filesDir: string): Promise<LedgerRecoveryRow[]> {
+  const name = 'activity-directory-v1.json';
+  const old = await readRecoveryIndex<LedgerRecoveryRow>(filesDir, name);
+  const cached = new Map<number, LedgerRecoveryRow>();
+  for (const row of old) if (row && Number.isSafeInteger(row.activityId)) cached.set(row.activityId, row);
+  const result: LedgerRecoveryRow[] = [];
+  const ids = await listActivityIdsAsync_(filesDir);
+  let changed = false;
+  for (const id of ids) {
+    const path = manifestPath(filesDir, id);
+    const before = await recoveryPathVersion(path);
+    const hit = cached.get(id);
+    if (before !== '' && before !== '-' && hit?.version === before) { result.push(hit); continue; }
+    if (before === '-') continue;
+    const manifest = await ledgerManifestAsync(filesDir, id);
+    if (manifest === null) continue;
+    if (manifest.activityId !== id) throw new Error('活动清单身份不符，保留原件');
+    const after = await recoveryPathVersion(path);
+    if (before !== after) throw new Error('发现期间活动身份变化，稍后重试');
+    result.push({ activityId: id, category: manifest.category, state: manifest.state, startedAt: manifest.startedAt,
+      endedAt: manifest.endedAt, ownerPid: manifest.ownerPid ?? 0, runNonce: manifest.runNonce ?? '', version: before });
+    changed = true;
+  }
+  // 删除后保留每段缺失区间的第一个后继起点，阻止较早游戏在重启后跨过已经发生的下一局。
+  const present = new Set<number>(result.map((row: LedgerRecoveryRow): number => row.activityId));
+  const boundaries = old.filter((row: LedgerRecoveryRow): boolean => row.category === 'launch' && !present.has(row.activityId));
+  for (const row of boundaries) result.push({ activityId: row.activityId, category: 'launch', state: row.state,
+    startedAt: row.startedAt, endedAt: row.endedAt, runNonce: '', ownerPid: 0, version: '', deleted: true });
+  result.sort((left: LedgerRecoveryRow, right: LedgerRecoveryRow): number => left.activityId - right.activityId);
+  let retainedLaunch = false;
+  for (let i = 0; i < result.length; ) {
+    const row = result[i];
+    if (row.category === 'launch') {
+      if (row.deleted === true && !retainedLaunch) { result.splice(i, 1); continue; }
+      retainedLaunch = row.deleted !== true;
+    }
+    i++;
+  }
+  if (changed || old.length !== result.length || boundaries.some((row: LedgerRecoveryRow): boolean => !row.deleted)) {
+    await saveRecoveryIndex(filesDir, name, result);
+  }
+  return result;
+}
+
 /** 冷启动轻量历史身份发现；损坏清单保留目录原件但不猜造launch身份。 */
 export async function ledgerLaunchManifestsAsync(filesDir: string): Promise<LedgerManifest[]> {
   const out: LedgerManifest[] = [];
@@ -1195,9 +1252,9 @@ async function endInternalAsync_(filesDir: string, activityId: number, outcome: 
     if (!options.capturePrepared && manifest.category === 'launch') {
       const next: number = options.nextLaunchAt ?? await ledgerNextLaunchAtAsync(filesDir, activityId);
       await checkpointSessionCaptureAsync(filesDir, activityId, manifest.endedAt, next, true, options.commitGuard,
-        manifest.endTimeEstimated !== true);
+        manifest.endTimeEstimated !== true, options.allowSharedSources !== false);
     }
-    await archiveLegacySessionOutputAsync_(filesDir, manifest, options.commitGuard);
+    if (options.allowSharedSources !== false) await archiveLegacySessionOutputAsync_(filesDir, manifest, options.commitGuard);
     const files: LedgerFile[] = [];
     await scanDirAsync_(ledgerDirOf(filesDir, activityId), '', files, 0);
     manifest.files = files;
@@ -1345,6 +1402,16 @@ export function ledgerResolveStale(filesDir: string, pendingUpdateIds: number[] 
   return n;
 }
 
+/** 会话边界包含两端，只有真正落在窗口内的事件才需要打开进程记录。 */
+function platformTimeMatches_(eventAt: number, start: number, end: number, nextStart: number): boolean {
+  return eventAt >= start && eventAt <= Math.min(end > 0 ? end : Number.MAX_SAFE_INTEGER, nextStart);
+}
+
+/** 平台分发的显式主键必须和该轮非空 nonce 一起使用，身份不合不能再去试配其他局。 */
+function explicitPlatformMatch_(manifest: LedgerManifest | null, nonce: string): boolean {
+  return manifest !== null && manifest.category === 'launch' && nonce.length > 0 && nonce === manifest.runNonce;
+}
+
 /**
  * 把迟到的HiAppEvent按真实事件时刻、PID或显式活动身份归档；不使用接收时刻猜最近一局。
  *
@@ -1356,7 +1423,9 @@ export function archivePlatformEventFiles_(filesDir: string): void {
   if (!isDir(root)) return;
   let names: string[] = [];
   try { names = fs.listFileSync(root); } catch (e) { return; }
-  const ids: number[] = listActivityIds(filesDir).sort((a: number, b: number): number => a - b);
+  // 先解析事件，整批共享一次候选目录及进程身份；零候选不读 capture。
+  let launches: LedgerManifest[] | undefined;
+  const capturePids = new Map<number, number[]>();
   for (const name of names) {
     if (!name.startsWith('event-') || !name.endsWith('.json')) continue;
     const path: string = root + '/' + name;
@@ -1379,31 +1448,41 @@ export function archivePlatformEventFiles_(filesDir: string): void {
     // 前台恢复为每个旧退出通知反复同步读取全部 manifest，挤占首页的 UI 线程。
     // 这不是永久缓存：下次调用仍重新读取事件；带主键/nonce 或完整时间/PID 的
     // 迟到事件继续走原匹配、归档和终态裁决，不能用 receivedAt 猜测缺失事件时间。
-    if (explicitId <= 0 && (eventAt <= 0 || pid <= 0)) continue;
+    const previous = str_(event, 'name') === 'LAST_EXIT_REASON' ? str_(event, 'previousRunNonce') : '';
+    const previousPid = num_(event, 'previousOwnerPid', 0);
+    if (explicitId <= 0 && (eventAt <= 0 || pid <= 0) && !(previous.length > 0 && previousPid > 0)) continue;
     const candidates: LedgerManifest[] = [];
-    for (let index = 0; index < ids.length; index++) {
-      const manifest = ledgerManifest(filesDir, ids[index]);
-      if (manifest === null || manifest.category !== 'launch') continue;
-      if (explicitId > 0) {
-        if (manifest.activityId === explicitId && str_(event, 'runNonce') === manifest.runNonce) candidates.push(manifest);
-        continue;
+    if (explicitId > 0) {
+      const manifest = ledgerManifest(filesDir, explicitId);
+      if (manifest !== null && explicitPlatformMatch_(manifest, str_(event, 'runNonce'))) candidates.push(manifest);
+    } else {
+      if (launches === undefined) {
+        launches = [];
+        for (const id of listActivityIds(filesDir).sort((left: number, right: number): number => left - right)) {
+          const m = ledgerManifest(filesDir, id);
+          if (m?.category === 'launch') launches.push(m);
+        }
       }
-      // 不以接收时间猜测事件时间，也不把事件归到未来启动。
-      if (eventAt <= 0 || pid <= 0) continue;
-      let ownsPid: boolean = manifest.ownerPid === pid;
-      for (const filename of ['capture-host.json', 'capture-game.json']) {
-        try {
-          const capture = JSON.parse(readTextFile(ledgerDirOf(filesDir, manifest.activityId) + '/' + filename)) as Record<string, Object>;
-          if (num_(capture, 'pid', 0) === pid) ownsPid = true;
-        } catch (e) { /* 旧记录缺进程状态 */ }
+      for (let index = 0; index < launches.length; index++) {
+        const m = launches[index];
+        if (previous && previousPid > 0) {
+          if (m.runNonce === previous && m.ownerPid === previousPid && (m.state === LedgerState.RUNNING || m.state === LedgerState.INTERRUPTED)) candidates.push(m);
+          continue;
+        }
+        if (!platformTimeMatches_(eventAt, m.startedAt, m.endedAt, launches[index + 1]?.startedAt ?? Number.MAX_SAFE_INTEGER)) continue;
+        if (m.ownerPid === pid) { candidates.push(m); continue; }
+        let pids = capturePids.get(m.activityId);
+        if (pids === undefined) {
+          pids = [];
+          for (const filename of ['capture-host.json', 'capture-game.json']) {
+            const capturePath = ledgerDirOf(filesDir, m.activityId) + '/' + filename;
+            try { pids.push(num_(JSON.parse(fs.readTextSync(capturePath)) as Record<string, Object>, 'pid', 0)); }
+            catch (error) { if ((error as BusinessError).code !== 13900002) throw error as Error; }
+          }
+          capturePids.set(m.activityId, pids);
+        }
+        if (pids.includes(pid)) candidates.push(m);
       }
-      if (!ownsPid) continue;
-      let upper: number = manifest.endedAt > 0 ? manifest.endedAt : Number.MAX_SAFE_INTEGER;
-      for (const nextId of ids) {
-        const next = ledgerManifest(filesDir, nextId);
-        if (nextId > manifest.startedAt && next?.category === 'launch') { upper = Math.min(upper, nextId); break; }
-      }
-      if (eventAt >= manifest.startedAt && eventAt <= upper) candidates.push(manifest);
     }
     if (candidates.length !== 1) continue; // 无法唯一归属的原始事件保留在 pending。
     const manifest = candidates[0];
@@ -1431,7 +1510,8 @@ export function archivePlatformEventFiles_(filesDir: string): void {
     let gamePid: number = 0;
     try { gamePid = num_(JSON.parse(readTextFile(ledgerDirOf(filesDir, manifest.activityId) + '/capture-game.json')) as Record<string, Object>, 'pid', 0); }
     catch (_) { /* 缺少旧格式游戏进程证明时继续使用已核manifest归属。 */ }
-    if (pid <= 0 || gamePid <= 0 || pid === gamePid) applyPlatformOutcome_(manifest, text);
+    const targetPid = previous ? previousPid : pid;
+    if (targetPid <= 0 || (gamePid > 0 ? targetPid === gamePid : targetPid === manifest.ownerPid)) applyPlatformOutcome_(manifest, text);
     manifest.files = scanDir(filesDir, manifest.activityId);
     if (!writeTextFile(manifestPath(filesDir, manifest.activityId), JSON.stringify(manifest))) continue;
     refreshSessionEvidence(filesDir, manifest.activityId, 'recovered', 'partial',
@@ -1931,6 +2011,7 @@ export function ledgerClearBlockReason(filesDir: string): string {
 /** 删除一条账本。 */
 export function ledgerRemove(filesDir: string, activityId: number): void {
   assertCanonicalIdle_(filesDir, activityId);
+  if (deletionReady !== undefined && !deletionReady()) throw new Error('正在核实旧记录的保护状态，清理已延后');
   if (!maintenanceOwner || maintenanceAllowed !== undefined && !maintenanceAllowed()) throw new Error('游戏进程仍活跃或状态未知，暂时无法清理日志');
   const reason: string = ledgerRemovalBlockReason(filesDir, activityId);
   if (reason.length > 0) throw new Error(reason);
@@ -2257,6 +2338,7 @@ export async function ledgerRemoveAsync(filesDir: string, activityId: number): P
   return await serializeCanonicalAsync_(filesDir, activityId, (): Promise<void> => removeInternalAsync_(filesDir, activityId));
 }
 async function removeInternalAsync_(filesDir: string, activityId: number): Promise<void> {
+  if (deletionReady !== undefined && !deletionReady()) throw new Error('正在核实旧记录的保护状态，清理已延后');
   if (!maintenanceOwner || maintenanceAllowed !== undefined && !maintenanceAllowed()) throw new Error('游戏进程仍活跃或状态未知，暂时无法清理日志');
   if (hasEvidenceLease(filesDir, activityId)) throw new Error('日志正在读取或导出，请稍后删除');
   if (!tryClaimEvidenceDeletion(filesDir, activityId)) throw new Error('日志正在读取或删除，请稍后重试');
@@ -2271,6 +2353,7 @@ async function removeInternalAsync_(filesDir: string, activityId: number): Promi
     // 不借同步可选链把 null 解释成可删，且游戏状态在最后一轮读取结束后再次核实。
     const latestReason: string = manifestRemovalBlockReason_(await ledgerManifestAsync(filesDir, activityId));
     if (latestReason.length > 0) throw new Error(latestReason);
+    if (deletionReady !== undefined && !deletionReady()) throw new Error('活动保护状态已变化，清理已延后');
     if (maintenanceAllowed !== undefined && !maintenanceAllowed()) throw new Error('游戏进程状态已变化，日志未删除');
     const directory: string = ledgerDirOf(filesDir, activityId);
     await removeDirectoryAsync_(directory);
@@ -2289,6 +2372,7 @@ async function syncLedgerDirectoryAsync_(filesDir: string): Promise<void> {
 
 /** 异步保护原因读取；损坏/缺失manifest不能猜成“已结束且未保留”。 */
 export async function ledgerRemovalBlockReasonAsync(filesDir: string, activityId: number): Promise<string> {
+  if (deletionReady !== undefined && !deletionReady()) return '正在核实旧记录的保护状态，清理已延后';
   if (isEvidenceDeleting(filesDir, activityId)) return '活动日志正在删除，请稍后重试';
   if (hasEvidenceLease(filesDir, activityId)) return '日志正在读取或导出，请稍后删除';
   return manifestRemovalBlockReason_(await ledgerManifestAsync(filesDir, activityId));
@@ -2307,6 +2391,7 @@ export async function ledgerClearBlockReasonAsync(filesDir: string): Promise<str
  * 与逐条ledgerRemove不同，整批只在释放后发布一次索引，不做N次全量重建。
  */
 export async function ledgerClearAsync(filesDir: string): Promise<void> {
+  if (deletionReady !== undefined && !deletionReady()) throw new Error('正在核实旧记录的保护状态，清理已延后');
   if (!maintenanceOwner || maintenanceAllowed !== undefined && !maintenanceAllowed()) throw new Error('游戏进程仍活跃或状态未知，暂时无法清理日志');
   const prefix: string = filesDir + '/';
   if (clearingRoots.has(filesDir) || Array.from(canonicalQueues.keys()).some((key: string): boolean => key.startsWith(prefix))
@@ -2340,6 +2425,7 @@ export async function ledgerClearAsync(filesDir: string): Promise<void> {
       const reason: string = manifestRemovalBlockReason_(await ledgerManifestAsync(filesDir, id));
       if (reason.length > 0) throw new Error(reason);
     }
+    if (deletionReady !== undefined && !deletionReady()) throw new Error('活动保护状态已变化，清理已延后');
     if (maintenanceAllowed !== undefined && !maintenanceAllowed()) throw new Error('游戏进程状态已变化，清理已延后');
     for (const id of ids) {
       await removeDirectoryAsync_(ledgerDirOf(filesDir, id));
@@ -2700,6 +2786,64 @@ export async function restorePlatformReportProtectionAsync(filesDir: string): Pr
   await readPlatformReportRetriesAsync_(filesDir + '/logs/platform-events');
 }
 
+/** 鸿蒙异步 readText 可能把缺文件的 errno 报为 EAGAIN。先 stat，只有明确 ENOENT 才允许按缺席处理。 */
+async function readOptionalCaptureAsync_(filesDir: string, id: number, name: string): Promise<string | undefined> {
+  const path = ledgerDirOf(filesDir, id) + '/' + name;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const st = await fs.stat(path);
+      if (!st.isFile() || st.size <= 0 || st.size > 65536) throw new Error('活动进程记录损坏');
+      return await fs.readText(path);
+    } catch (error) {
+      const code = (error as BusinessError).code;
+      if (code === 13900002) return undefined;
+      if (code !== 13900010 || attempt >= 2) {
+        throw new Error('平台事件读取活动 ' + id + ' 的 ' + name + ' 失败，错误码 ' + code
+          + '，尝试次数 ' + (attempt + 1) + '，' + (error as Error).message);
+      }
+      await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, attempt === 0 ? 100 : 500); });
+    }
+  }
+}
+
+interface PlatformEventRow {
+  name: string; version: string; digest: string; activityId: number; nonce: string;
+  at: number; pid: number; conflict: boolean; previousNonce: string; previousPid: number;
+  /** 只记录已核实但不唯一的候选身份。IO失败不会在这里成为无匹配。 */
+  unmatched?: string;
+}
+
+/** 经内容校验的索引只帮助归属，真正写账前仍读取并核对原件。 */
+function platformEventRow_(name: string, version: string, text: string): PlatformEventRow {
+  const event = JSON.parse(text) as Record<string, Object>;
+  const identity = readPlatformEventIdentity(event, platformEventObject(event['params']));
+  return { name: name, version: version, digest: evidenceTextDigest(text), activityId: num_(event, 'activityId', 0),
+    nonce: str_(event, 'runNonce'), at: identity.eventAt, pid: identity.pid, conflict: identity.conflict,
+    previousNonce: str_(event, 'name') === 'LAST_EXIT_REASON' ? str_(event, 'previousRunNonce') : '',
+    previousPid: num_(event, 'previousOwnerPid', 0) };
+}
+
+/** 下一局的开始是前一局的含端点上界，二分后最多需要核实相邻两局。 */
+function timedPlatformRows_(rows: LedgerRecoveryRow[], time: number): LedgerRecoveryRow[] {
+  let left = 0, right = rows.length;
+  while (left < right) {
+    const mid = Math.floor((left + right) / 2);
+    if (rows[mid].startedAt <= time) left = mid + 1; else right = mid;
+  }
+  const result: LedgerRecoveryRow[] = [];
+  for (let i = Math.max(0, left - 2); i < left; i++) {
+    const row = rows[i];
+    if (!row.deleted && platformTimeMatches_(time, row.startedAt, row.endedAt, rows[i + 1]?.startedAt ?? Number.MAX_SAFE_INTEGER)) result.push(row);
+  }
+  return result;
+}
+
+/** 一项坏IO不抹掉同批已提交的其他活动，调度器先登记成功项再保留未完成发布世代。 */
+export class PlatformArchiveIncomplete extends Error {
+  readonly changedIds: number[];
+  constructor(message: string, ids: number[]) { super(message); this.changedIds = ids; }
+}
+
 /** 完整发布批用于首次/新事件发现，retry批只核实已冻结的单局归属，二者共用原采集算法。 */
 async function archivePlatformEventBatchAsync_(filesDir: string, retryBatch?: PlatformReportRetry[]): Promise<number[]> {
   if (!maintenanceOwner) return [];
@@ -2707,75 +2851,113 @@ async function archivePlatformEventBatchAsync_(filesDir: string, retryBatch?: Pl
   if (!await fs.access(root)) return [];
   let retries: PlatformReportRetry[] = retryBatch ?? await readPlatformReportRetriesAsync_(root);
   const events: string[] = retryBatch === undefined ? await fs.listFile(root) : retryBatch.map((entry): string => entry.name);
-  if (events.length === 0) return [];
-  const ids: number[] = retryBatch === undefined ? await listActivityIdsAsync_(filesDir)
-    : Array.from(new Set<number>(retryBatch.map((entry): number => entry.activityId)));
-  ids.sort((left: number, right: number): number => left - right);
-  const manifests: LedgerManifest[] = [];
-  for (const id of ids) { const manifest = await ledgerManifestAsync(filesDir, id); if (manifest?.category === 'launch') manifests.push(manifest); }
+  const names = events.filter((name: string): boolean => /^event-[^/\\\\]+[.]json$/.test(name));
+  const indexName = 'platform-events-v1.json';
+  const saved = retryBatch === undefined ? await readRecoveryIndex<PlatformEventRow>(filesDir, indexName) : [];
+  const headers = new Map<string, PlatformEventRow>();
+  const presentNames = new Set<string>(names);
+  for (const row of saved) if (row && presentNames.has(row.name)) headers.set(row.name, row);
+  let indexDirty = headers.size !== saved.length;
+  let launches: LedgerRecoveryRow[] | undefined;
+  const capturePids = new Map<string, number[]>();
   const changed: Set<number> = new Set<number>();
-  for (const name of events) {
-    if (!name.startsWith('event-') || !name.endsWith('.json')) continue;
-    const path: string = root + '/' + name;
-    let event: Record<string, Object>;
-    let params: Record<string, Object> = {};
-    let text: string;
+  let firstError: Error | undefined;
+  for (const name of names) {
+    const path = root + '/' + name;
     try {
+    const version = await recoveryPathVersion(path);
+    if (version === '-') {
+      const removed = retries.find((entry): boolean => entry.name === name);
+      if (removed !== undefined) {
+        retries = retries.filter((entry): boolean => entry.name !== name);
+        await savePlatformReportRetriesAsync_(root, retries);
+        releaseCompletedPlatformReportLease_(filesDir, removed.activityId, retries);
+      }
+      continue;
+    }
+    let header = headers.get(name);
+    let raw: string | undefined;
+    if (version === '' || header === undefined || header.version !== version) {
       if ((await fs.stat(path)).size > 1024 * 1024) continue;
-      text = await fs.readText(path); event = JSON.parse(text) as Record<string, Object>;
-      const raw = event['params'];
-      if (typeof raw === 'string') params = JSON.parse(raw) as Record<string, Object>;
-      else if (raw !== undefined && raw !== null && typeof raw === 'object') params = raw as Record<string, Object>;
-    } catch (error) {
-      if ((error as BusinessError).code === 13900002) {
-        // 原event只在全部收据耐久后删除；unlink后保存索引前被杀的遗留项可安全清除。
-        const next = retries.filter((entry): boolean => entry.name !== name);
-        if (next.length !== retries.length) {
-          const removed = retries.find((entry): boolean => entry.name === name);
-          retries = next; await savePlatformReportRetriesAsync_(root, retries);
-          if (removed !== undefined) releaseCompletedPlatformReportLease_(filesDir, removed.activityId, retries);
+      raw = await fs.readText(path);
+      header = platformEventRow_(name, version, raw);
+      if (version !== '' && version !== await recoveryPathVersion(path)) throw new Error('平台事件读取期间变化');
+      headers.set(name, header); indexDirty = true;
+    }
+    if (header.conflict) continue;
+    const pid = header.pid;
+    const bound = retryBatch?.find((entry): boolean => entry.name === name);
+    if (bound !== undefined && bound.eventKey !== header.digest) throw new Error('平台补采原件身份已变化');
+    let ids: number[] = [];
+    let checkKey: string = '';
+    if (bound !== undefined || header.activityId > 0) {
+      const id = bound?.activityId ?? header.activityId;
+      const actual = await ledgerManifestAsync(filesDir, id);
+      if (explicitPlatformMatch_(actual, bound?.runNonce ?? header.nonce)) ids.push(id);
+    } else {
+      const fromPrevious = header.previousPid > 0 && header.previousNonce.length > 0;
+      if (!fromPrevious && (pid <= 0 || header.at <= 0)) continue;
+      if (launches === undefined) launches = (await ledgerRecoveryDirectoryAsync(filesDir))
+        .filter((row: LedgerRecoveryRow): boolean => row.category === 'launch');
+      if (fromPrevious) {
+        const nonce = header.previousNonce, previousPid = header.previousPid;
+        ids = launches.filter((r: LedgerRecoveryRow): boolean => !r.deleted && r.ownerPid === previousPid && r.runNonce === nonce
+          && (r.state === LedgerState.RUNNING || r.state === LedgerState.INTERRUPTED)).map((r: LedgerRecoveryRow): number => r.activityId);
+      } else {
+        const candidates = timedPlatformRows_(launches, header.at);
+        if (candidates.length === 0) continue;
+        const keys: string[] = [];
+        for (const r of candidates) {
+          const dir = ledgerDirOf(filesDir, r.activityId);
+          const host = await recoveryPathVersion(dir + '/capture-host.json');
+          const game = await recoveryPathVersion(dir + '/capture-game.json');
+          keys.push(host && game && r.version ? [r.activityId, r.version, host, game].join(':') : '');
         }
-        continue;
+        checkKey = keys.includes('') ? '' : keys.join('|');
+        if (checkKey && header.unmatched === checkKey) continue;
+        for (let i = 0; i < candidates.length; i++) {
+          const r = candidates[i];
+          if (r.ownerPid === pid) { ids.push(r.activityId); continue; }
+          let pids = keys[i] ? capturePids.get(keys[i]) : undefined;
+          if (pids === undefined) {
+            pids = [];
+            for (const file of ['capture-host.json', 'capture-game.json']) {
+              const capture = await readOptionalCaptureAsync_(filesDir, r.activityId, file);
+              if (capture !== undefined) {
+                try { pids.push(num_(JSON.parse(capture) as Record<string, Object>, 'pid', 0)); }
+                catch (_) { throw new Error('活动 ' + r.activityId + ' 的进程身份无法解析，保留事件'); }
+              }
+            }
+            if (keys[i]) capturePids.set(keys[i], pids);
+          }
+          if (pids.includes(pid)) ids.push(r.activityId);
+        }
       }
-      if (error instanceof SyntaxError) continue;
-      throw error as Error;
     }
-    const explicitId: number = num_(event, 'activityId', 0);
-    const identity = readPlatformEventIdentity(event, params);
-    if (identity.conflict) continue;
-    const eventAt: number = identity.eventAt;
-    const pid: number = identity.pid;
-    if (retryBatch !== undefined) {
-      const expected = retryBatch.find((entry): boolean => entry.name === name);
-      if (expected === undefined || expected.eventKey !== evidenceTextDigest(text)) throw new Error('平台补采原件身份已变化，保留双方事实等待重新归属');
+    if (ids.length !== 1) {
+      if (checkKey && header.unmatched !== checkKey) { header.unmatched = checkKey; indexDirty = true; }
+      continue;
     }
-    if (explicitId <= 0 && (eventAt <= 0 || pid <= 0)) continue;
-    const candidates: LedgerManifest[] = [];
-    for (let index: number = 0; index < manifests.length; index++) {
-      const manifest = manifests[index];
-      if (retryBatch !== undefined) {
-        // 归属已经在完整批核实；不能用局部候选的“下一局”重新扩大时间窗或改绑活动。
-        const expected = retryBatch.find((entry): boolean => entry.name === name);
-        if (expected !== undefined && manifest.activityId === expected.activityId && manifest.runNonce === expected.runNonce) candidates.push(manifest);
-        continue;
-      }
-      if (explicitId > 0) { if (manifest.activityId === explicitId && str_(event, 'runNonce') === manifest.runNonce) candidates.push(manifest); continue; }
-      let ownsPid: boolean = manifest.ownerPid === pid;
-      for (const file of ['capture-host.json', 'capture-game.json']) {
-        try { if (num_(JSON.parse(await fs.readText(ledgerDirOf(filesDir, manifest.activityId) + '/' + file)) as Record<string, Object>, 'pid', 0) === pid) ownsPid = true; }
-        catch (error) { if ((error as BusinessError).code !== 13900002 && !(error instanceof SyntaxError)) throw error as Error; }
-      }
-      const upper: number = Math.min(manifest.endedAt > 0 ? manifest.endedAt : Number.MAX_SAFE_INTEGER, manifests[index + 1]?.startedAt ?? Number.MAX_SAFE_INTEGER);
-      if (ownsPid && eventAt >= manifest.startedAt && eventAt <= upper) candidates.push(manifest);
+    const text = raw ?? await fs.readText(path);
+    if (evidenceTextDigest(text) !== header.digest) throw new Error('平台事件匹配期间原件变化');
+    const event = JSON.parse(text) as Record<string, Object>;
+    const params = platformEventObject(event['params']);
+    const targetId = ids[0];
+    const matchedHeader = header;
+    await serializeCanonicalAsync_(filesDir, targetId, async (): Promise<void> => {
+    const manifest = await ledgerManifestAsync(filesDir, targetId);
+    if (manifest === null || manifest.category !== 'launch') return;
+    if (bound !== undefined || matchedHeader.activityId > 0) {
+      if (!explicitPlatformMatch_(manifest, bound?.runNonce ?? matchedHeader.nonce)) return;
+    } else {
+      const candidate = launches?.find((r: LedgerRecoveryRow): boolean => r.activityId === targetId);
+      if (candidate === undefined || candidate.runNonce !== (manifest.runNonce ?? '') || candidate.ownerPid !== (manifest.ownerPid ?? 0)
+        || candidate.endedAt !== manifest.endedAt) throw new Error('平台归属候选已变化');
     }
-    if (candidates.length !== 1) continue;
-    await serializeCanonicalAsync_(filesDir, candidates[0].activityId, async (): Promise<void> => {
-    const manifest = await ledgerManifestAsync(filesDir, candidates[0].activityId);
-    if (manifest === null) return;
     assertEvidenceWritable(filesDir, manifest.activityId);
     acquireEvidenceLease(filesDir, manifest.activityId);
     try {
-      const targetDir: string = ledgerDirOf(filesDir, manifest.activityId) + '/system';
+      const targetDir = ledgerDirOf(filesDir, manifest.activityId) + '/system';
       const crash: boolean = str_(event, 'name') === 'APP_CRASH';
       const destination: string = targetDir + '/' + (crash ? 'crash-report-' : 'exit-event-') + name;
       let externalComplete: boolean = true;
@@ -2811,10 +2993,10 @@ async function archivePlatformEventBatchAsync_(filesDir: string, retryBatch?: Pl
       const nextKey: string = evidenceTextDigest(inputText);
       const previous: string = JSON.stringify(manifest);
       // 与同步恢复一致：父进程的终止是本局背景证据，不证明独立游戏已经结束。
-      let gamePid: number = 0;
-      try { gamePid = num_(JSON.parse(await fs.readText(ledgerDirOf(filesDir, manifest.activityId) + '/capture-game.json')) as Record<string, Object>, 'pid', 0); }
-      catch (error) { if ((error as BusinessError).code !== 13900002 && !(error instanceof SyntaxError)) throw error as Error; }
-      if (pid <= 0 || gamePid <= 0 || pid === gamePid) applyPlatformOutcome_(manifest, text);
+      const gameCapture = await readOptionalCaptureAsync_(filesDir, manifest.activityId, 'capture-game.json');
+      const gamePid = gameCapture === undefined ? 0 : num_(JSON.parse(gameCapture) as Record<string, Object>, 'pid', 0);
+      const targetPid = matchedHeader.previousNonce ? matchedHeader.previousPid : pid;
+      if (targetPid <= 0 || (gamePid > 0 ? targetPid === gamePid : targetPid === manifest.ownerPid)) applyPlatformOutcome_(manifest, text);
       const files: LedgerFile[] = [];
       await scanDirAsync_(ledgerDirOf(filesDir, manifest.activityId), '', files, 0);
       manifest.files = files;
@@ -2826,7 +3008,10 @@ async function archivePlatformEventBatchAsync_(filesDir: string, retryBatch?: Pl
         ledgerMarkDirty(filesDir, manifest.activityId); changed.add(manifest.activityId);
       }
       if (externalComplete) {
+        if (evidenceTextDigest(await fs.readText(path)) !== evidenceTextDigest(text)) throw new Error('平台事件确认期间内容已变化');
         await fs.unlink(path);
+        headers.delete(name); indexDirty = true;
+        changed.add(manifest.activityId);
         const parent = await fs.open(root, fs.OpenMode.READ_ONLY);
         try { await fs.fsync(parent.fd); } finally { await fs.close(parent); }
         const next = retries.filter((entry): boolean => entry.name !== name);
@@ -2835,6 +3020,14 @@ async function archivePlatformEventBatchAsync_(filesDir: string, retryBatch?: Pl
       }
     } finally { releaseEvidenceLease(filesDir, manifest.activityId); }
     });
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && firstError === undefined) firstError = error as Error;
+    }
+  }
+  if (retryBatch === undefined && indexDirty) await saveRecoveryIndex(filesDir, indexName, Array.from(headers.values()));
+  if (firstError !== undefined) {
+    if (changed.size === 0) throw firstError;
+    throw new PlatformArchiveIncomplete(firstError.message, Array.from(changed));
   }
   return Array.from(changed);
 }
@@ -2891,7 +3084,9 @@ async function readStaleProducerOutcomeAsync_(filesDir: string, manifest: Ledger
 export async function ledgerResolveStaleAsync(filesDir: string, pendingUpdateIds: number[] = []): Promise<number> {
   if (!maintenanceOwner || maintenanceAllowed !== undefined && !maintenanceAllowed()) return 0;
   let count: number = 0;
-  for (const id of await listActivityIdsAsync_(filesDir)) {
+  for (const row of await ledgerRecoveryDirectoryAsync(filesDir)) {
+    if (row.deleted || row.state !== LedgerState.RUNNING) continue;
+    const id = row.activityId;
     const manifest = await ledgerManifestAsync(filesDir, id);
     if (manifest === null || manifest.state !== LedgerState.RUNNING || belongsToCurrentLedgerRun_(manifest)
       || manifest.category === 'app_update' && pendingUpdateIds.includes(id)) continue;
@@ -2899,7 +3094,7 @@ export async function ledgerResolveStaleAsync(filesDir: string, pendingUpdateIds
     const terminal = await readStaleProducerOutcomeAsync_(filesDir, manifest);
     await ledgerEndAsync(filesDir, id, terminal ?? { state: LedgerState.INTERRUPTED, source: 'ledger.resolveStale',
       summary: '上次应用退出时该操作尚未结束（进程被结束或崩溃）', endedAt: 0, recoveredAt: Date.now() },
-      { inputKey: 'stale:' + (manifest.runNonce ?? ''), expectedManifestRevision: manifest.revision ?? 0 });
+      { inputKey: 'stale:' + (manifest.runNonce ?? ''), expectedManifestRevision: manifest.revision ?? 0, allowSharedSources: false });
     count++;
     maintenanceCounters.staleCommits++;
   }

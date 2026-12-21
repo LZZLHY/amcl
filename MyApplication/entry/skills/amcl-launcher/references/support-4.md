@@ -1,5 +1,87 @@
 # 分享、用户选择及操作回执
 
+### readActivityFindings
+
+读取该次活动的真实本地诊断线索，返回原文件及行号、严重度和证据缺口。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readActivityFindings' --args '{"arg1":1}')
+```
+
+```json
+{"type":"object","properties":{"arg1":{"type":"integer","description":"本次产品活动号"}},"required":["arg1"],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","findings":[],"gaps":0}`
+- `{"state":"partial","findings":[],"gaps":1}`
+- `{"state":"initializing"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"findings":[],"gaps":0,"state":"ready"}`
+- `{"findings":[],"gaps":1,"state":"partial"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","partial","initializing","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"fileId":{"type":"string"},"line":{"type":"integer"},"endLine":{"type":"integer"},"level":{"type":"integer"},"count":{"type":"integer"},"title":{"type":"string"}},"required":["fileId","line","endLine","level","count","title"]}},"gaps":{"type":"integer"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["findings","gaps"]}},{"if":{"properties":{"state":{"const":"partial"}}},"then":{"required":["findings","gaps"]}},{"if":{"required":["state"],"properties":{"state":{"const":"ready"}}},"then":{"required":["findings","gaps"],"properties":{"gaps":{"const":0}}}},{"if":{"required":["state"],"properties":{"state":{"const":"partial"}}},"then":{"required":["findings","gaps"],"properties":{"gaps":{"minimum":1}}}}]}
+```
+
+### readLauncherDiagnostics
+
+读取启动器脱敏诊断摘要的可用性和版本；具体内容由用户在应用中阅读。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readLauncherDiagnostics' --args '{}')
+```
+
+```json
+{"type":"object","properties":{},"required":[],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","version":"1.0.8-pre2","summaryCharacters":842,"logPanelVisible":false}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","busy","unavailable","unknown","failed"]},"reason":{"type":"string"},"version":{"type":"string"},"summaryCharacters":{"type":"integer"},"logPanelVisible":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["version","summaryCharacters","logPanelVisible"]}}]}
+```
+
+### readSystemBackupStatus
+
+查询本机已安装包的系统备份扩展配置以及应用最近实际收到的备份、恢复回调。备份由系统发起，回调不证明系统归档完成或某个世界已恢复。
+
+执行参数
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'readSystemBackupStatus' --args '{}')
+```
+
+```json
+{"type":"object","properties":{},"required":[],"additionalProperties":false}
+```
+
+执行返回值
+
+- `{"state":"ready","allowed":true,"initiator":"system","lastBackupCallback":{"state":"notObserved"},"lastRestoreCallback":{"state":"notObserved"},"systemOutcome":"notReportedByExtension"}`
+- `{"state":"unavailable","reason":"launcherNotReady"}`
+- `{"state":"unknown","reason":"operationUnconfirmed"}`
+- `{"state":"busy","reason":"anotherRequest"}`
+- `{"state":"failed","reason":"invalidArguments"}`
+
+```json
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","unavailable","unknown","busy","failed"]},"reason":{"type":"string"},"allowed":{"type":"boolean"},"initiator":{"const":"system"},"lastBackupCallback":{"type":"object","properties":{"state":{"enum":["observed","notObserved","unreadable"]},"at":{"type":"integer"}},"required":["state"]},"lastRestoreCallback":{"type":"object","properties":{"state":{"enum":["observed","notObserved","unreadable"]},"at":{"type":"integer"}},"required":["state"]},"systemOutcome":{"const":"notReportedByExtension"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["allowed","initiator","lastBackupCallback","lastRestoreCallback","systemOutcome"]}}]}
+```
+
 ### getActivityShareOutcome
 
 查询原活动及本次预览引用的实际公开分享或作者接收回执，关闭未取得回执时保持未知。

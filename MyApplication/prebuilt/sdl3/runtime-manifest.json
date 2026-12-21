@@ -1,0 +1,22 @@
+{
+  "baseUpstream": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
+  "mainRecipe": "6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+  "gamepadRecipe": "6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+  "imeSource": "a01d910638bfd5c831a343ba7ea042bdf1d164d9",
+  "artifacts": {
+    "libSDL3.so": "07a199cccb5beef135f5d8c73385f03e1781ff76f70ef918c419971af9e1d8d6",
+    "libamcl_sdl_controller.so": "cf6b040dde1e4bcfeb3a08766f554f1eb02224478c138b507f6875f1e0725fff",
+    "lwjgl-sdl.jar": "03602db0c97207e97b9d8290ea7253a378aa1265e58a44faeb574a2cbf990418",
+    "amcl-vulkan-recovery.jar": "0e2af380122fe494f02f7ac5c7ccf3f4f6e4e19be3760e93730603985af5492f"
+  },
+  "lwjglOriginal": {
+    "name": "lwjgl-sdl.jar",
+    "size": 1018409,
+    "sha256": "45d06dd450aa51573934048ee6f6d93650256bd5a9790bf8fdf5c36c539e1500"
+  },
+  "lwjglSource": "30fac9b95f99cda97312232be25ba55297bf9951",
+  "abiCompiler": "OpenJDK javac 25.0.2 --release 8",
+  "modernSlot": "3e49eba23cc5662f8e210b46ed9679ccd8b47b07313063fe1c69128fbc80f8c3",
+  "nativeBuildAbiBase": "f87239e71e42da91ca317a12eefb82cfbf3393eb",
+  "bindingAbiBase": "147a8ee32dbf9ac02f3794964490687b6bbda1bc"
+}

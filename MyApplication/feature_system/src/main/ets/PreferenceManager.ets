@@ -6,11 +6,12 @@
  */
 
 import { ProcessPreferences, LaunchPreferenceStore, LaunchPreferenceValue, LaunchPreferenceSnapshot } from 'commons';
+import { VersionRenamePlan, prepareVersionRename, renameVersion, settleVersionRename, finishVersionRename } from 'commons';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ThemeMode, ThemeAccent, ThemeSelection, THEME_SELECTION_KEY,
   decodeThemeSelection, encodeThemeSelection, normalizeThemeMode, normalizeThemeAccent } from 'commons';
 import { DockLightMode, normalizeDockLightMode } from 'commons';
-import { ImmersiveLightPreferences, migrateImmersiveLightPreferences,
+import { ImmersiveLightPreferences, migrateImmersiveLightPreferences, copyImmersiveLightPreferences,
   validImmersiveLightPreferences, decodeImmersiveLightPreferences, encodeImmersiveLightPreferences } from 'commons';
 import { SUPPORTED_JDK_VERSION, isJdkSlotVersion, JDK_AUTO } from 'commons';
 import { DEFAULT_GAME_LANGUAGE, normalizeGlobalGameLanguage } from 'commons';
@@ -26,6 +27,8 @@ const LAUNCHER_FIELD_DEFAULTS: Record<string, LaunchPreferenceValue> = {
       'gameLanguage':DEFAULT_GAME_LANGUAGE, 'ohosFrameRateCap':0, 'ohosFixedRefreshRate':0,
       'cacheRemoteMeta':true, 'accelDownload':false, 'mcStorageLocation':'sandbox',
       'gameKeepScreenOn':true,'tabletIndependentGameProcess':true,
+      // 纯色不抹掉旧布景。未选过光照的旧档案由缺键识别，手选过的晴日 0 必须保留。
+      'homeSceneBoat':false,'homeScenePlain':false,'homeSceneLight':0,'homeSceneFollow':false,
       'glRenderer':'mobileglues','graphicsProfileExplicit':false,'devRendererOverride':''
     };
 
@@ -306,11 +309,113 @@ export class PreferenceManager {
     if ((typeof value === 'number' && (!Number.isSafeInteger(value) || value < 0)) ||
       (choices[key] && !choices[key].includes(value as string)) ||
       (key === 'jdkVersion' && value !== JDK_AUTO && !isJdkSlotVersion(value as string)) ||
+      (key === 'homeSceneLight' && (value as number) > 3) ||
       (key === 'gameLanguage' && normalizeGlobalGameLanguage(value as string) !== value) ||
       (key === 'ohosFrameRateCap' && this.normalizeOhosFrameRateCap(value as number) !== value) ||
       (key === 'ohosFixedRefreshRate' && this.normalizeOhosFixedRefreshRate(value as number) !== value) ||
       (key === 'resolutionScalePercent' && value !== 0 && normalizeResolutionPreference(value as number) !== value)) throw new Error('偏好值无效');
     return value;
+  }
+
+  /** 跨目录文件与偏好使用同一份待办。两条既有写队列一起排队，游戏快照不能抢读未确认值。 */
+  renameInstance(root: string, from: string, to: string, selected: boolean, active: () => boolean): Promise<void> {
+    const settings = this.frozenSettings, versions = this.resolutionWrites;
+    if (!settings || !versions || ProcessPreferences.isGameProcess()) return Promise.reject(new Error('实例设置暂不可写'));
+    const task = Promise.all([settings.tail, versions.tail]).then(async (): Promise<void> => {
+      if (!active()) throw new Error('实例已变化，请重新确认');
+      const key = 'pendingVersionRename';
+      const saved = this.strictRaw_(key, '') as string;
+      const recovering = !from && !to;
+      if (recovering && !saved) return;
+      if (!recovering && saved) throw new Error('上次改名需要先恢复，请重新打开原存储位置');
+      const plan: VersionRenamePlan = recovering ? JSON.parse(saved) as VersionRenamePlan : prepareVersionRename(root, from, to);
+      if (plan.root !== root) {
+        if (recovering) return;
+        throw new Error('游戏存储位置已经改变');
+      }
+      const oldKey = 'verLaunch.' + plan.from, newKey = 'verLaunch.' + plan.to;
+      const previous = this.readRawIfPresent_(oldKey), target = this.readRawIfPresent_(newKey);
+      const oldOrder = this.readRawIfPresent_('versionOrder'), oldCurrent = this.readRawIfPresent_('mcVersion');
+      const order = this.strictVersionOrder();
+      if (previous !== undefined) this.strictVersionOverride(plan.from);
+      if (target !== undefined && target !== previous) throw new Error('新名称已有独立的启动设置，请使用其他名称');
+      const ticket = JSON.stringify(plan);
+      if (recovering && !settleVersionRename(plan)) {
+        this.pref.deleteSync(key);
+        await this.pref.flush();
+        return;
+      }
+      const wasSelected = recovering ? oldCurrent === plan.from : selected;
+      const restore = (name: string, value: LaunchPreferenceValue | undefined): void => {
+        if (value === undefined) this.pref.deleteSync(name);
+        else this.pref.putSync(name, value);
+      };
+      if (!recovering) {
+        this.pref.putSync(key, ticket);
+        try {
+          await this.pref.flush();
+          if (this.pref.getSync(key, '') !== ticket || !active()) throw new Error('改名目标已变化');
+        } catch (error) {
+          this.pref.deleteSync(key);
+          await this.pref.flush();
+          throw error as Error;
+        }
+        const result = renameVersion(root, plan.from, plan.to, plan);
+        if (!result.ok) {
+          // 不认识的目录和写入故障必须保留现场。只有已恢复原名才撤回日志。
+          if (!settleVersionRename(plan)) { this.pref.deleteSync(key); await this.pref.flush(); }
+          throw new Error(result.error);
+        }
+      }
+      const replacingOrder = order.includes(plan.from) || order.includes(plan.to);
+      const newOrder = JSON.stringify(order.filter((v: string): boolean => v !== plan.to)
+        .map((v: string): string => v === plan.from ? plan.to : v));
+      versions.originals.set(oldKey, previous ?? '');
+      versions.originals.set(newKey, target ?? '');
+      if (wasSelected) settings.originals.set('mcVersion', oldCurrent ?? plan.from);
+      if (replacingOrder) settings.originals.set('versionOrder', oldOrder ?? '');
+      try {
+        restore(newKey, previous);
+        this.pref.deleteSync(oldKey);
+        if (wasSelected) this.pref.putSync('mcVersion', plan.to);
+        if (replacingOrder) this.pref.putSync('versionOrder', newOrder);
+        this.pref.deleteSync(key);
+        await this.pref.flush();
+        if (this.pref.getSync(newKey, '') !== (previous ?? '') || this.pref.getSync(oldKey, '') !== '' ||
+          (wasSelected && this.pref.getSync('mcVersion', '') !== plan.to) ||
+          (replacingOrder && this.pref.getSync('versionOrder', '') !== newOrder) ||
+          this.pref.getSync(key, '') !== '' || !settleVersionRename(plan)) throw new Error('改名结果未确认');
+      } catch (error) {
+        // 先恢复可重放的偏好和凭据，再恢复目录。任何一步不确定时保留原 JSON 和恢复记录。
+        this.pref.putSync(key, ticket);
+        restore(oldKey, previous);
+        restore(newKey, target);
+        if (wasSelected) restore('mcVersion', oldCurrent);
+        if (replacingOrder) restore('versionOrder', oldOrder);
+        await this.pref.flush();
+        settleVersionRename(plan, true);
+        this.pref.deleteSync(key);
+        await this.pref.flush();
+        throw error as Error;
+      } finally {
+        versions.originals.delete(oldKey);
+        versions.originals.delete(newKey);
+        if (wasSelected) settings.originals.delete('mcVersion');
+        if (replacingOrder) settings.originals.delete('versionOrder');
+      }
+      try { finishVersionRename(plan); }
+      catch (_) { hilog.warn(0x0000, TAG, '改名已完成，保留未能确认身份的原配置'); }
+    });
+    const settled = task.then((): void => {}, (): void => {});
+    versions.tail = settled;
+    settings.tail = settled;
+    return task;
+  }
+
+  /** 只在当前根有待办时执行恢复，其他存储位置不读取、不移动。 */
+  async recoverInstanceRename(root: string): Promise<void> {
+    if (this.pref.getSync('pendingVersionRename', '') === '') return;
+    await this.renameInstance(root, '', '', false, (): boolean => true);
   }
 
   strictVersionOrder(): string[] {
@@ -380,7 +485,8 @@ export class PreferenceManager {
     if (typeof raw!=='string') throw new Error('光感设置格式无效');
     const v=JSON.parse(raw) as ImmersiveLightPreferences;
     if(!validImmersiveLightPreferences(v)) throw new Error('光感设置无效');
-    return v;
+    // 老版 v1 未保存收展字段，具名读取与页面使用同一组兼容缺省。
+    return copyImmersiveLightPreferences(v);
   }
 
   /** 跨首页实例的同目录确认队列。只处理启动器已定义的标量设置，关联的 JDK 来源/通道一起提交。 */
@@ -391,6 +497,9 @@ export class PreferenceManager {
     const keys = Object.keys(fields);
     if (keys.length === 0 || keys.some((k: string): boolean => !Object.keys(defaults).includes(k) ||
       typeof defaults[k] !== typeof fields[k])) return Promise.reject(new Error('无效的启动器偏好设置'));
+    if (keys.includes('homeSceneLight') && ![0, 1, 2, 3].includes(fields['homeSceneLight'] as number)) {
+      return Promise.reject(new Error('无效的首页光照'));
+    }
     keys.forEach((key: string): void => { writes[key] = fields[key]; });
     const state = this.frozenSettings;
     if (!state || ProcessPreferences.isGameProcess()) return Promise.reject(new Error('启动器偏好所有者不可用'));
@@ -823,6 +932,29 @@ export class PreferenceManager {
     }
   }
 
+  /** 只有显式关掉模型才用纯底色，旧的花岸和小舟偏好直接沿用。 */
+  get homeScenePlain(): boolean { return this.getBool('homeScenePlain', false) === true; }
+  get homeSceneBoat(): boolean { return this.getBool('homeSceneBoat', false) === true; }
+
+  /** 缺光照键时跟随明暗。首次选光照尚未刷盘时，其他窗口仍应看到此前的自动状态。 */
+  get homeSceneAutomatic(): boolean {
+    if (this.getBool('homeSceneFollow', false) === true) return true;
+    const pending = this.frozenSettings;
+    if (pending?.originals.has('homeSceneLight')) return pending.absent.has('homeSceneLight');
+    return this.getNumber('homeSceneLight', -1) === -1;
+  }
+
+  /** 具名入口只报告已确认的结果，不把读失败或尚未落盘的选择当成自动。 */
+  strictHomeSceneAutomatic(): boolean {
+    const follow = this.strictLauncherField('homeSceneFollow') === true;
+    return this.readRawIfPresent_('homeSceneLight') === undefined || follow;
+  }
+
+  get homeSceneLight(): number {
+    const value = this.getNumber('homeSceneLight', 0);
+    return [1, 2, 3].includes(value) ? value : 0;
+  }
+
   get mcVersion(): string { return this.getString('mcVersion', '1.20.4'); }
   set mcVersion(v: string) { this.put('mcVersion', v); }
 
@@ -1191,7 +1323,8 @@ export class PreferenceManager {
    * 旧确认值。失败重新读取最新记录并只回滚JVM字段，保留同期JDK/语言/内存等修改。
    * 回滚也失败则保留屏障与保护标记，返回拒绝供原编辑器重试；同值也必须实际写盘。
    */
-  saveVersionJvmArgs(versionId: string, value: string): Promise<void> {
+  saveVersionJvmArgs(versionId: string, value: string, recommendedMemory: number = 0,
+    preserveEmpty: boolean = false, active: () => boolean = (): boolean => true): Promise<void> {
     const state: ResolutionWriteState | undefined = this.resolutionWrites;
     if (typeof versionId !== 'string' || versionId.trim().length === 0 || typeof value !== 'string'
       || ProcessPreferences.isGameProcess() || state === undefined) {
@@ -1209,18 +1342,25 @@ export class PreferenceManager {
       // 共用队列进入时仍存在屏障，代表前笔回滚未知。此次仅明确修改JVM，不能顺带
       // 采用缓存中尚未确认的分辨率；其他void字段仍保留最新同步缓存语义。
       if (state.originals.has(key)) next.renderScalePercent = previous.renderScalePercent;
-      next.customJvmArgs = normalized;
+      // 整合包只覆盖实际提供的字段，与玩家设置共用同一条串行队列及刷盘屏障。
+      if (!active() || !Number.isSafeInteger(recommendedMemory) || recommendedMemory < 0) throw new Error('推荐设置的目标已改变');
+      if (!preserveEmpty || normalized) next.customJvmArgs = normalized;
+      if (recommendedMemory > 0) next.xmx = recommendedMemory;
       state.originals.set(key, original);
       state.jvmKeys.add(key);
       try {
         this.writeVersionOverrideSync_(key, next);
         await this.pref.flush();
+        const actual = this.versionOverrideForWrite_(this.pref.getSync(key, ''));
+        if (!active() || actual.customJvmArgs !== next.customJvmArgs ||
+          (recommendedMemory > 0 && actual.xmx !== next.xmx)) throw new Error('单实例启动参数回读不符');
         state.originals.delete(key);
         state.jvmKeys.delete(key);
       } catch (error) {
         try {
           const restored: VersionLaunchOverride = this.versionOverrideForWrite_(this.pref.getSync(key, ''));
           restored.customJvmArgs = previous.customJvmArgs;
+          if (recommendedMemory > 0 && restored.xmx === next.xmx) restored.xmx = previous.xmx;
           // 只投影最新其他字段与原JVM确认值；这仍不证明磁盘已恢复，须等待回滚flush。
           state.originals.set(key, JSON.stringify(restored));
           this.writeVersionOverrideSync_(key, restored);
@@ -1606,9 +1746,13 @@ export class PreferenceManager {
   }
   appUpdateLastCheck(product: string, channel: string): number { return this.getNumber(this.appUpdateKey(product,channel,'checkedAt'),0); }
   appUpdateLatestSeen(product: string, channel: string): number { return this.getNumber(this.appUpdateKey(product,channel,'latestCode'),0); }
+  /** 首页提示出队时和最新成功查询的原件身份比对。无旧缓存不能推导另一份候选。 */
+  appUpdateTarget(product: string, channel: string): string {
+    return this.getString(this.appUpdateKey(product, channel, 'target'), '');
+  }
   /** 目标键已绑定 tag/code/hash；从已保存 tag 恢复发行名，旧缓存无合法名字时只按 code 判断。 */
   appUpdateLatestName(product: string, channel: string): string {
-    const tag = this.getString(this.appUpdateKey(product,channel,'target'),'').split(':')[0];
+    const tag = this.appUpdateTarget(product, channel).split(':')[0];
     return tag.startsWith('v') ? tag.substring(1) : '';
   }
   appUpdateDeferredAt(product: string, channel: string): number { return this.getNumber(this.appUpdateKey(product,channel,'deferredAt'),0); }

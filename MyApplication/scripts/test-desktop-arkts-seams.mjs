@@ -82,6 +82,8 @@ const jdkQualificationWant=load('entry/src/main/ets/devtools/JdkQualificationWan
   throw new Error('Unexpected JDK qualification dependency: '+name);
 });
 const Ability = load('entry/src/main/ets/entryability/EntryAbility.ets', name => {
+  // 生命周期使用真实本地计数逻辑，系统能力只在本测试中隔离。
+  if(name.endsWith('MessageLifecycle'))return load('entry/src/main/ets/announcements/MessageLifecycle.ets',()=>({}));
   if(name.endsWith('RuntimeDownloadValidation'))return runtimeValidation;
   if(name.endsWith('LauncherStartupRuntime'))return launcherStartupRuntime;
   if (name.endsWith('ModAudioRuntime')) return { ModAudioRuntime: {
@@ -189,6 +191,8 @@ for (const version of [20, 21, 22, 23, 26]) {
     } } };
     if (name === '@kit.UIDesignKit') return designKit;
     if (name === 'commons') return dockLight;
+    // 装配真实窗口策略。桌面与旧 API 仍采用原来的边距和材质路径。
+    if (name === './shore/ShorePolicy') return load('entry/src/main/ets/components/shore/ShorePolicy.ets', () => assert.fail());
     throw new Error('Unexpected dependency: ' + name);
   }, globals).LauncherTabsStyle;
   const attributes = { barOverlap: value => calls.push(['overlap', value]),
@@ -203,7 +207,9 @@ for (const version of [20, 21, 22, 23, 26]) {
     assert.deepEqual(calls, [['color', 'transparent'], ['overlap', true], ['blur', 3]]);
     assert.equal(materialReads, 0);
   } else {
-    assert.deepEqual(calls, [['color', 'transparent'], ['blur', 0], ['floating', { barBottomMargin: 38, systemMaterialEffect: { materialType: 11, materialLevel: 12 } }], ['cache', 2, 1]]);
+    // 桌面沿用系统材质和原边距，只透明化全局背板渐变。
+    assert.deepEqual(calls, [['color', 'transparent'], ['blur', 0], ['floating', { barBottomMargin: 38,
+      gradientMask: { maskColor: 'transparent' }, systemMaterialEffect: { materialType: 11, materialLevel: 12 } }], ['cache', 2, 1]]);
   }
 }
 console.log('Desktop ArkTS lifecycle errors and API20–26 tab compatibility PASS');

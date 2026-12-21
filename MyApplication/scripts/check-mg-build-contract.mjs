@@ -137,7 +137,7 @@ export const REQUIRED_TRANSLATOR_EVIDENCE = [
     // GLOBAL_DEBUG is set (gl/log.h), which is why they cannot carry evidence.
     literal: 'Token-aware uniform initializer pass',
     pass: 'ESSL uniform-initializer stripping, token-aware and fail-closed (ESSL 4.3.5)',
-    source: 'MobileGlues-cpp/gl/glsl/uniform_initializer_core.h',
+    source: 'MobileGlues-cpp/gl/glsl/glsl_for_es.cpp',
   },
 ];
 

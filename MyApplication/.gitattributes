@@ -89,3 +89,13 @@ entry/src/main/cpp/javasound/ports_*.h text eol=lf
 entry/src/main/cpp/javasound/midi*.c text eol=lf
 entry/src/main/cpp/javasound/midi*.h text eol=lf
 tests/java-midi/reference/** -text
+prebuilt/sdl3/upstream/*.patch -text
+prebuilt/sdl3/upstream/series* text eol=lf
+prebuilt/sdl3/upstream/source-headers.json text eol=lf
+prebuilt/sdl3/upstream/shared/*.h text eol=lf
+prebuilt/sdl3/upstream/window/*.c text eol=lf
+prebuilt/sdl3/tests/fixtures/d4593c2c1/** -text -whitespace
+prebuilt/sdl3/tests/fixtures/d4593c2c1/manifest.json text eol=lf
+# 下载器根证书与上游头文件按官方字节核对，Windows 检出也保留 LF。
+entry/src/main/resources/rawfile/cacert.pem -text
+entry/src/main/cpp/third_party/curl/include/curl/*.h text eol=lf

@@ -10,7 +10,7 @@
  *   - 新：docs/design/mod_detail_sheet.pen（落地版本）
  *
  * 改版要点（vs 旧实现）：
- *   - Hero 头：64 dp 深色圆角图标 + 标题 + "by xxx · 客户端优化" + 三联徽章
+ *   - Hero 头：64 dp 深色圆角图标 + 标题 + 作者与项目类别 + 三联徽章
  *     （Modrinth · Fabric · MC 1.20.4），徽章用 SymbolGlyph 而非 emoji
  *   - Stats 三列网格：增加 1 px 垂直分隔线（更接近设计稿网格感）
  *     主数字用 textPrimary 加粗（旧实现按色彩区分，对比下显得花）
@@ -94,11 +94,15 @@ interface McVersionGroup {
 
 @Component
 export struct ModDetailSheet {
+  /** 悬浮卡片不显示抽屉的拖动指示条，也不占用标题上方的空间。 */
+  @StorageProp('launcherLandscapeSheetDepth') private landscapeSheetDepth_: number = 0;
   @Prop theme: ThemeColors = {} as ThemeColors
   @Prop bottomSafeHeight: number = 0
 
   /** 当前展示的项目；初始与最终清理均使用字段完整的空态，退出帧也能安全读取。 */
   @Prop project: RemoteProject = makeEmptyRemoteProject()
+  /** 与父页的下载检查共用项目主类型名称，搜索分类可能与项目主类型不同。 */
+  @Prop projectKindLabel: string = ''
 
   /** 当前浏览版本；初次优先推荐目标匹配项，用户随后可自由选择其他发布文件。 */
   @Prop selectedVersion: RemoteVersion | null = null
@@ -220,6 +224,7 @@ export struct ModDetailSheet {
           .id('mod-detail-drag-indicator').accessibilityLevel('no')
       }
       .width('100%').justifyContent(FlexAlign.Center).padding({ top: 10, bottom: 4 })
+      .visibility(this.landscapeSheetDepth_ > 0 ? Visibility.None : Visibility.Visible)
       .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
 
       // 原生 Column 只分配指示条下方的剩余高度；不能让 100% 标题宿主再加一段条高，
@@ -318,9 +323,9 @@ export struct ModDetailSheet {
           } else {
             Text('—').fontSize(12).fontColor(this.theme.textHint)
           }
-          if (this.project.summary && this.project.summary.length > 0) {
+          if (this.projectKindLabel.length > 0 && this.project.summary && this.project.summary.length > 0) {
             Text('·').fontSize(12).fontColor(this.theme.textHint)
-            Text('客户端优化') // TODO: 接 categories 后替换
+            Text(this.projectKindLabel)
               .fontSize(12).fontWeight(500).fontColor(this.theme.textSecondary)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })

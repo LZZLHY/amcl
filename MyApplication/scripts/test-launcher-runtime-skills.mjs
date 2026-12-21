@@ -15,7 +15,7 @@ function component(file,name,methods,other={}) {
   return new (loadActionComponent('entry/src/main/ets/'+file+'.ets',name,{methods,dependencies:deps,
     globals:{AppStorage:{get:()=>true}}}))();
 }
-const tab=component('pages/tabs/DownloadTab','DownloadTab',['runtimeSkill_','manageRuntimeSlot_','runtimeSkillActive_','slotView_','catalogSkillResult_']);
+const tab=component('pages/tabs/DownloadTab','DownloadTab',['runtimeSkill_','manageRuntimeSlot_','runtimeSkillActive_','slotView_','catalogSkillResult_','notifyDockCover_']);
 Object.assign(tab,{hostVisible:true,dlSubTab:5,skillInteractive:()=>true,slotDialogBusy_:false,jdkCatalogStatus:'',
   jdkChecking:false,jdkImporting:false,jdkChannel:'stable',jdkActionEpoch_:0,importRef_:'',importOutcome_:{state:'unavailable'}});
 const row={version:'17',installed:true,available:true,userImported:false,repairRequired:false,rollback:false,updateAvailable:true,

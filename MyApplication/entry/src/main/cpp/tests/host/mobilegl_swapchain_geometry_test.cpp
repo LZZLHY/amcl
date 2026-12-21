@@ -29,6 +29,23 @@ int main() {
     CHECK(!SwapchainSurfaceChanged(caps, stable.surfaceExtent, caps.currentTransform, stable.preTransform, ohos));
 
     caps.supportedTransforms |= VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+    // 真机 SDL 未传 EGL 宽高，首轮按驱动横屏尺寸建链，垂直同步切换时只回显旧缓冲。
+    // 用实际上一轮的选择结果串接，不能每次从测试侧重新补入已知正确的游戏尺寸。
+    const VkExtent2D implicit{1, 1};
+    auto sdl = ChooseSwapchainGeometry(caps, implicit, false, ohos);
+    for (int i = 0; i < 4; ++i) {
+        caps.currentExtent = sdl.imageExtent;
+        sdl = ChooseSwapchainGeometry(caps, implicit, false, ohos, &sdl);
+        CHECK(sdl.surfaceExtent.width == 2688 && sdl.surfaceExtent.height == 1216);
+        CHECK(sdl.imageExtent.width == 1216 && sdl.imageExtent.height == 2688);
+    }
+    // 真正调整比例后，后续重建以新的表面为准，不能退回首个窗口的尺寸。
+    caps.currentExtent = {2016, 912};
+    sdl = ChooseSwapchainGeometry(caps, implicit, false, ohos, &sdl);
+    caps.currentExtent = sdl.imageExtent;
+    sdl = ChooseSwapchainGeometry(caps, implicit, false, ohos, &sdl);
+    CHECK(sdl.surfaceExtent.width == 2016 && sdl.surfaceExtent.height == 912);
+    caps.currentExtent = stable.surfaceExtent;
     const auto rotated = ChooseSwapchainGeometry(caps, {2688, 1216}, false, ohos);
     const auto selected = rotated.preTransform;
     CHECK(selected == caps.currentTransform && (selected & caps.supportedTransforms));

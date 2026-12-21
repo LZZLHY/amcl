@@ -36,7 +36,8 @@ namespace transport_policy_cases {
  */
 class HttpFixture {
 public:
-    enum class Mode { ResumedRedirect, Redirect, Cooldown, Complete, ServerError, Missing, IgnoreResumedRange };
+    enum class Mode { ResumedRedirect, Redirect, Cooldown, Complete, ServerError, Missing, IgnoreResumedRange,
+                      StalledSuffix, ProgressingSuffix, StalledArchive };
     const Mode mode;
     const std::string host;
     std::string payload;
@@ -51,6 +52,7 @@ public:
     std::atomic<int> head_requests{0}, origin_requests{0}, target_requests{0};
     std::atomic<int64_t> target_offset{-1};
     std::atomic<int64_t> last_offset{-1};
+    std::atomic<int> exact_suffix_requests{0};
     std::thread worker;
 
     HttpFixture(size_t bytes, Mode fixture_mode, std::string address, std::string target = {},
@@ -118,6 +120,9 @@ private:
             bool ranged = false;
             const int64_t offset = rangeOffset(request, ranged);
             last_offset.store(offset);
+            // 这轮重连应明确指定已知对象末端，且跳到正文地址时不能退回开放区间。
+            if (request.find("Range: bytes=908012-2005575\r\n") != std::string::npos)
+                ++exact_suffix_requests;
             const bool target = request.find(" " + expected_target + " ") != std::string::npos;
             const bool head = request.compare(0, 5, "HEAD ") == 0;
             if (head) ++head_requests;
@@ -127,13 +132,13 @@ private:
                 const std::string header = "HTTP/1.1 " + status + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 sendBytes(client, header.data(), header.size());
             } else if (target && require_redirect_user_agent &&
-                request.find("\r\nUser-Agent: amcl/0.1 (OHOS; libcurl/8.10.1)\r\n") == std::string::npos) {
+                request.find("\r\nUser-Agent: amcl/0.1 (OHOS; libcurl/" LIBCURL_VERSION ")\r\n") == std::string::npos) {
                 const std::string denied = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 sendBytes(client, denied.data(), denied.size());
             } else if (mode == Mode::Cooldown && request_number == 1) {
                 const std::string header = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 6\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 sendBytes(client, header.data(), header.size());
-            } else if (!target && (mode == Mode::Redirect ||
+            } else if (!target && (mode == Mode::Redirect || mode == Mode::StalledArchive ||
                         ((mode == Mode::ResumedRedirect || mode == Mode::IgnoreResumedRange) && request_number > 1))) {
                 // 第一跳的 Retry-After/Content-Range 不得污染最终200/206响应。
                 const std::string body = "redirect body is not artifact bytes";
@@ -157,7 +162,25 @@ private:
                 if ((mode == Mode::ResumedRedirect || mode == Mode::IgnoreResumedRange) &&
                     !target && request_number == 1) bytes /= 2;
                 if (target) target_offset.store(offset);
-                if (!head) sendBytes(client, payload.data() + response_offset, bytes);
+                if (!head && request_number == 1 && (mode == Mode::StalledSuffix ||
+                    mode == Mode::ProgressingSuffix || mode == Mode::StalledArchive)) {
+                    // 两次平板实测断点分别在内容文件的后半段和单包体的前半段。
+                    // 模拟镜像跳转至正文站点，保持 TCP 存活。慢速对照组每两秒继续交付一块。
+                    const size_t prefix = mode == Mode::StalledArchive ? 908012 : 1374357;
+                    assert(bytes > prefix);
+                    sendBytes(client, payload.data(), prefix);
+                    if (mode != Mode::ProgressingSuffix) {
+                        pollfd peer{client, POLLIN, 0};
+                        ::poll(&peer, 1, 12500);
+                    } else {
+                        for (size_t from = prefix; from < bytes && !stopping.load(); ) {
+                            std::this_thread::sleep_for(std::chrono::seconds(2));
+                            const size_t part = std::min<size_t>(160000, bytes - from);
+                            sendBytes(client, payload.data() + from, part);
+                            from += part;
+                        }
+                    }
+                } else if (!head) sendBytes(client, payload.data() + response_offset, bytes);
             }
             ::shutdown(client, SHUT_RDWR); ::close(client);
         }
@@ -195,6 +218,37 @@ inline void resumedRedirect(download::DownloadEngine& engine, const std::filesys
     assert(saved == server.payload);
     assert(engine.purgeTask(task->taskId()));
     std::cout << "PASS real resumed relative redirect preserves prefix path=" << (small ? "multi" : "worker") << std::endl;
+}
+
+/** 只允许无进展且可准确续传的工件提早重连。持续写入的弱网不能按总耗时断开。 */
+inline void stalledSuffix(download::DownloadEngine& engine, const std::filesystem::path& root, HttpFixture::Mode mode) {
+    const bool archive = mode == HttpFixture::Mode::StalledArchive;
+    const bool progressing = mode == HttpFixture::Mode::ProgressingSuffix;
+    const size_t bytes = archive ? 2005576 : 2023375;
+    HttpFixture server(bytes, mode, archive ? "127.0.0.93" : progressing ? "127.0.0.92" : "127.0.0.91");
+    download::NetFile::Config file;
+    file.local_path = (root / (archive ? "archive-resume" : progressing ? "tail-progress" : "tail-resume")).string();
+    file.allowed_root = root.string(); file.urls = {server.url()}; file.max_connections = 1;
+    file.check.expected_size = bytes;
+    download::Sha1 sha; sha.update(server.payload.data(), bytes); file.check.expected_sha1 = sha.finalizeHex();
+    download::LoaderDownload::Config config; config.name = "verified suffix"; config.files.push_back(file);
+    const auto start = std::chrono::steady_clock::now();
+    auto task = engine.createTask(config); assert(engine.startTask(task->taskId())); waitSettled(engine, task);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    std::cout << "suffix scenario progressing=" << progressing << " GETs=" << server.origin_requests
+              << " offset=" << server.last_offset << " ms=" << elapsed << std::endl;
+    assert(task->state() == download::LoadState::Finished && server.head_requests == 0);
+    if (archive) {
+        std::cout << "archive redirect target GETs=" << server.target_requests
+                  << " bounded=" << server.exact_suffix_requests << std::endl;
+        assert(server.origin_requests == 2 && server.target_requests == 2 && server.exact_suffix_requests == 2);
+        assert(server.last_offset == 908012 && server.target_offset == 908012 && elapsed < 11000);
+    } else if (progressing) assert(server.origin_requests == 1 && elapsed >= 9000);
+    else assert(server.origin_requests == 2 && server.last_offset == 1374357 && elapsed < 11000);
+    std::ifstream input(file.local_path, std::ios::binary);
+    assert(std::string(std::istreambuf_iterator<char>(input), {}) == server.payload);
+    assert(engine.purgeTask(task->taskId()));
+    std::cout << "PASS verified partial file reconnects only without progress" << std::endl;
 }
 
 /** 真实执行器覆盖顺序选择、已知缺失不重试及全部瞬时失败时仅再遍历一次。 */
@@ -558,6 +612,9 @@ inline void halfOpenObservation(download::DownloadEngine& engine) {
 
 /** native.cpp 只需显式调用一次；所有场景复用它已启动的唯一 Engine。 */
 inline void runTransportPolicyCases(download::DownloadEngine& engine, const std::filesystem::path& root) {
+    transport_policy_cases::stalledSuffix(engine, root, transport_policy_cases::HttpFixture::Mode::StalledArchive);
+    transport_policy_cases::stalledSuffix(engine, root, transport_policy_cases::HttpFixture::Mode::StalledSuffix);
+    transport_policy_cases::stalledSuffix(engine, root, transport_policy_cases::HttpFixture::Mode::ProgressingSuffix);
     transport_policy_cases::temporaryRedirectCapacityPreservesHop(engine, root);
     transport_policy_cases::cancelPendingRedirectCapacity(engine, root);
     transport_policy_cases::serverDeadline(engine);

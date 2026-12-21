@@ -295,6 +295,29 @@ test('explicit excerpts allocate budgets per file, preserve crash reports and le
   } finally { await closeEvidenceRuntime(f); }
 });
 
+// 仅有 1 至 4 行的大文件仍需生成可分享的节选，首尾和多字节字符不能因页边界丢失。
+test('少行长正文按字节节选并保留原件、完整字符和真实行预算', async () => {
+  for (const count of [1, 2, 3, 4]) {
+    const f = evidenceRuntime();
+    try {
+      const s = f.load(common('SessionEvidence')), x = f.load(common('EvidenceExportSnapshot'));
+      const original = '开始🚀' + Array(count).fill('中😀'.repeat(16000)).join('\n') + '🚀结束';
+      f.write('logs/ledger/9/game/logs/latest.log', original);
+      const selection = s.evidenceSelectionOf(f.directory, 9);
+      selection.selectedFileIds = s.listSessionEvidence(f.directory, 9).filter(file => file.bytes > 0).map(file => file.fileId);
+      const snapshot = await x.createEvidenceExportSnapshot(f.directory, f.context.tempDir, selection, '');
+      const excerpt = await f.load(common('EvidenceExcerpt')).createEvidenceExcerptSnapshot(snapshot, 65536, 1000);
+      const files = await x.snapshotShareFiles(excerpt, 65536, 1000);
+      const text = files.find(file => file.name === 'game/logs/latest.log').content;
+      assert.match(text, /^开始🚀[\s\S]+中间内容省略[\s\S]+🚀结束$/u);
+      assert(!text.includes('\ufffd')); assert(text.split('\n').length <= count);
+      assert(Buffer.byteLength(text) <= 65536);
+      assert.equal(fs.readFileSync(snapshot.files.find(file => file.role === 'minecraft-main').path, 'utf8'), original);
+      x.disposeEvidenceExportSnapshot(snapshot); x.disposeEvidenceExportSnapshot(excerpt);
+    } finally { await closeEvidenceRuntime(f); }
+  }
+});
+
 test('LogShare uses dynamic limits, gzip, matching id and never reposts unknown outcomes', async () => {
   const f = evidenceRuntime();
   try {

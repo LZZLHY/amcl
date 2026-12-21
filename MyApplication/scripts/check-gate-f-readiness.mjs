@@ -65,7 +65,7 @@ export const GATE_F_SOURCE_PATHS = {
   backendPointerTest: 'entry/src/main/cpp/tests/host/backend_pointer_transaction_test.cpp',
   physicalLegacyTest: 'entry/src/main/cpp/tests/host/gate_f_physical_legacy_contract_test.cpp',
   hostCmake: 'entry/src/main/cpp/tests/host/CMakeLists.txt',
-  sdlSeries: 'prebuilt/sdl3/patches/series',
+  sdlSeries: 'prebuilt/sdl3/upstream/series',
 };
 
 function readText(root, relative, missing) {
@@ -121,7 +121,7 @@ export function analyzeSdlPatchViews(seriesText, patchTexts) {
 }
 
 function readSdlPatchViews(root, seriesText, missing) {
-  const patchRoot = join(root, 'prebuilt/sdl3/patches');
+  const patchRoot = join(root, 'prebuilt/sdl3/upstream');
   const names = seriesText.split(/\r?\n/)
     .map(line => line.trim())
     .filter(line => line !== '' && !line.startsWith('#') && line.endsWith('.patch'));
@@ -129,7 +129,7 @@ function readSdlPatchViews(root, seriesText, missing) {
   for (const name of names) {
     const absolute = join(patchRoot, name);
     if (!existsSync(absolute)) {
-      missing.push(`prebuilt/sdl3/patches/${name}`);
+      missing.push(`prebuilt/sdl3/upstream/${name}`);
       continue;
     }
     patchTexts.set(name, readFileSync(absolute, 'utf8'));
@@ -398,10 +398,10 @@ function backendCombinedPointerGroup(t) {
         GATE_F_SOURCE_PATHS.backendSource),
       oneCheck('sdl-final-patch-unconditional', 'SDL3 Gate F final patch 不得把消费者包进条件编译',
         sdl.length > 0 && !sdlHasConditional,
-        'prebuilt/sdl3/patches/series（最后一个 gate-f-pointer-transaction patch）'),
+        'prebuilt/sdl3/upstream/series（最后一个 gate-f-pointer-transaction patch）'),
       oneCheck('sdl-consumes-combined', 'SDL3 同一 case 发送 motion 后发送 button',
         sdlMotionAt >= 0 && sdlButtonAt > sdlMotionAt,
-        'prebuilt/sdl3/patches/series（最后一个 gate-f-pointer-transaction patch 的 added case）'),
+        'prebuilt/sdl3/upstream/series（最后一个 gate-f-pointer-transaction patch 的 added case）'),
       oneCheck('lwjgl2-consumes-combined', 'LWJGL2 有专用组合 transaction 消费器',
         has(lwjglHeader, /amclConsumeBackendPointerTransactionLwjgl2/) &&
           has(lwjglSource, /amclConsumeBackendPointerTransactionLwjgl2\s*\(/) &&

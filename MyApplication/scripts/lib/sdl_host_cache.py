@@ -20,6 +20,7 @@ import tarfile
 import time
 import uuid
 
+from .sdl_recipe import source_copies
 from .host_cpp import find_host_cmake
 from .workspace_paths import external_output_path, workspace_path, shared_workspace_path
 
@@ -178,8 +179,14 @@ def input_identity(root, pin, cmake=None):
     fixtures = ('sdl_control_production.c.in', 'sdl_look_production.c.in',
         'sdl_owned_text_production.c.in', 'sdl_source_support.cpp.in')
     files.update(root / 'scripts/fixtures/input-consumer' / name for name in fixtures)
-    patches = root / 'prebuilt/sdl3/patches'
-    files.add(patches / 'series')
+    patches = root / 'prebuilt/sdl3/upstream'
+    files.update((patches / 'series', patches / 'source-headers.json', root / 'scripts/lib/sdl_recipe.py'))
+    files.update(source_copies(root).values())
+    # 桌面源码提取还会读取固定上游文件，fixture 或其清单变化必须使组合缓存失效。
+    fixture = root / 'prebuilt/sdl3/tests/fixtures' / pin[:9]
+    fixture_manifest = fixture / 'manifest.json'
+    files.add(fixture_manifest)
+    files.update(fixture / row['path'] for row in json.loads(fixture_manifest.read_bytes())['files'])
     for line in (patches / 'series').read_text(encoding='utf-8').splitlines():
         if line.strip() and not line.startswith('#'):
             patch = (patches / line.strip()).resolve()

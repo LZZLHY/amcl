@@ -2,6 +2,10 @@
  * 活动记录外围的统计、错误提示和确认按钮使用对应状态前景色，配套已有状态浅底；
  * 时间线、记录过滤、日志清理确认与专业日志阅读的配色和行为不在此调整。
  */
+import { fitPhoneSheet, phoneSheetCard } from 'commons';
+import { LauncherSheetLink, trackLauncherSheet } from '../components/LauncherSheetMotion';
+import { launcherSheetBody } from '../components/LauncherSheetSurface';
+import { SessionRecoveryRuntime } from '../runtime/SessionRecoveryRuntime';
 import { applyNativeTheme } from '../components/AppTheme';
 /**
  * DownloadHistoryPage.ets — 活动账本 V2（保留原路由名兼容旧入口）
@@ -73,7 +77,14 @@ const ACTIVITY_FILTERS: ActivityFilter[] = [ActivityFilter.ALL, ActivityFilter.G
 @Entry
 @Component
 struct DownloadHistoryPage {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private storageMotion_: LauncherSheetLink = {};
+  private quickShareMotion_: LauncherSheetLink = {};
+  /** 只虚化卡片背后的页面，系统弹层中的标题、正文和操作保持清晰。 */
+  @StorageProp('launcherLandscapeSheetBlur') private landscapeSheetBlur_: number = 0;
   /** 独立账本页面消费同一已保存比例，手机分享与管理面板不另行固定高度。 */
+  @StorageProp('screenWidthVp') private sheetWindowWidth_: number = 0;
+  @StorageProp('screenHeightVp') private sheetWindowHeight_: number = 0;
   @StorageProp('phoneSheetHeightPercent') private phoneSheetHeightPercent_: number = 80;
   @State records: DownloadHistoryRecord[] = []
   @State loaded: boolean = false
@@ -131,6 +142,20 @@ struct DownloadHistoryPage {
   private availability: Map<number, boolean> = new Map<number, boolean>()
   @State theme: ThemeColors = resolveTheme(ThemeMode.SYSTEM, false)
   /** 顶/底部安全区高度（状态栏 / 导航条避让），与其它全屏 push 页一致。 */
+  /** 历史恢复错误只在诊断页呈现；玩家仍可访问现有记录、回首页或启动游戏。 */
+  @StorageProp('sessionRecoveryIssue') private recoveryIssue_: string = ''
+  @State private retryingRecovery_: boolean = false
+
+  private async retryRecovery_(): Promise<void> {
+    if (this.retryingRecovery_) return
+    this.retryingRecovery_ = true
+    try {
+      await SessionRecoveryRuntime.wake(this.context)
+      if (this.hostVisible) await this.refreshRecords()
+    } catch (_) { /* 进程恢复所有者保留错误、原件和待办。 */ }
+    finally { this.retryingRecovery_ = false }
+  }
+
   @StorageProp('topRectHeight') topSafeHeight: number = 0
   @StorageProp('bottomRectHeight') bottomSafeHeight: number = 0
   /** 系统深浅色：变化时重算主题，跟随全局主题统一。 */
@@ -178,7 +203,10 @@ struct DownloadHistoryPage {
   /** 所有查询均基于实际历史仓库；队列记录、占用统计和持久化历史分别回报。 */
   private async historySkill_(method:string,args:Record<string,Object>):Promise<Record<string,Object>> {
     if (!this.hostVisible || this.selectionBusy || this.clearing || this.confirmingClear_ || this.showStorage || this.showQuickShare) return result('needsUser','historyBusy')
-    if (method==='listActivityHistory' && args['refresh']===true) await this.refreshRecords()
+    if (method==='listActivityHistory' && args['refresh']===true) {
+      if (this.recoveryIssue_) await this.retryRecovery_()
+      else await this.refreshRecords()
+    }
     if (this.refreshing || !this.loaded) return result('initializing')
     if (!this.hostVisible || this.loadError) return result('failed','historyUnavailable')
     if (method==='listActivityHistory') {
@@ -553,11 +581,12 @@ struct DownloadHistoryPage {
     const form = DeviceProfile.form(); const breakpoint = DeviceProfile.breakpointOf(this.viewportWidth)
     const center: boolean = centerSheetForLayout(form, breakpoint)
     const height: number = detailSheetHeightForLayout(form, breakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_)
-    return { height: form !== DeviceForm.PHONE && this.shareMode === 'quick' ? Math.min(height, 440) : height,
+    return fitPhoneSheet({ height: form !== DeviceForm.PHONE && this.shareMode === 'quick' ? Math.min(height, 440) : height,
       width: sheetWidthForLayout(form, breakpoint), preferType: center ? SheetType.CENTER : SheetType.BOTTOM,
       // 内容组件的统一原生标题负责 X；消失收口仍在本宿主，拖拽/系统返回也会执行。
       showClose: false, dragBar: !center, backgroundColor: this.theme.bgPrimary,
-      onDisappear: (): void => { this.showQuickShare = false; this.selectionBusy = false; this.detailRevision++ } }
+      onDisappear: (): void => { this.showQuickShare = false; this.selectionBusy = false; this.detailRevision++ } }, phoneSheetCard(DeviceProfile.form(), this.sheetWindowWidth_, this.sheetWindowHeight_,
+      this.topSafeHeight, this.bottomSafeHeight, this.phoneSheetHeightPercent_))
   }
 
   @Builder
@@ -741,8 +770,12 @@ struct DownloadHistoryPage {
       })
       // 原管理按钮迁入 HDS 菜单后改用稳定零尺寸锚点，不能丢失原存储 Sheet 生命周期。
       Column().width(0).height(0)
-        .bindSheet(this.showStorage, this.Storage_(), this.storageSheetOptions_())
+        .bindSheet(this.showStorage,
+          launcherSheetBody({ motion: this.storageMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.Storage_() } }),
+          trackLauncherSheet(this.storageMotion_, this.storageSheetOptions_()))
     }.width('100%').height('100%').backgroundColor(this.theme.bgPrimary)
+      .blur(this.landscapeSheetBlur_)
       .onAreaChange((_previous: Area, current: Area) => {
         const width: number = Number(current.width)
         const height: number = Number(current.height)
@@ -753,7 +786,10 @@ struct DownloadHistoryPage {
         this.viewportWidth = width
         this.retreatViewportHeight_ = height
       })
-      .bindSheet(this.showQuickShare, this.LedgerShare_(), this.ledgerShareOptions_())
+      .bindSheet(this.showQuickShare,
+        launcherSheetBody({ motion: this.quickShareMotion_, surface: this.theme.bgPrimary,
+          content: (): void => { this.LedgerShare_() } }),
+        trackLauncherSheet(this.quickShareMotion_, this.ledgerShareOptions_()))
   }
 
   /** 管理和快捷分享使用不同的稳定锚点，避免对同一元素重复 bindSheet 覆盖前一个弹层。 */
@@ -985,6 +1021,12 @@ struct DownloadHistoryPage {
   @Builder
   private ImmersiveTitleContent1_() {
     Column({ space: 12 }) {
+      if (this.recoveryIssue_.length > 0) {
+        Row({ space: 8 }) {
+          Text(this.recoveryIssue_).fontSize(14).fontColor(this.theme.textSecondary).layoutWeight(1)
+          Button('重试恢复').height(44).enabled(!this.retryingRecovery_).onClick(() => { this.retryRecovery_() })
+        }.width('100%')
+      }
       if (this.loadError.length > 0 || this.clearError.length > 0) {
         Row({ space: 12 }) {
           Text(this.loadError || this.clearError).fontSize(12).fontColor(this.theme.errorText).layoutWeight(1)

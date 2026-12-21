@@ -2,8 +2,8 @@
   "schema": 1,
   "versionId": "26.3",
   "metadata": "26.3.json",
-  "metadataSource": "https://piston-meta.mojang.com/v1/packages/96c00d95a31328714d3811cfade2804bb050e455/26.3.json",
-  "metadataSha1": "96c00d95a31328714d3811cfade2804bb050e455",
+  "metadataSource": "https://piston-meta.mojang.com/v1/packages/1b9e8c024b5f63994b6fe842d1adec0ea25bc264/26.3.json",
+  "metadataSha1": "1b9e8c024b5f63994b6fe842d1adec0ea25bc264",
   "clientSha1": "e877b6a07acd633fb3bb475002175cec036e7b87",
   "ruleEnvironment": {
     "os": "linux",

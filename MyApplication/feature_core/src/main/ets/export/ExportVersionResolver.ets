@@ -183,7 +183,7 @@ export class ExportVersionResolver {
   }
 
   /** 只认精确 loader 坐标，不从用户目录名、下载历史或“最新版本”猜测。 */
-  private static loader(json: Record<string, Object>, vanilla: string): ExportLoader {
+  static loader(json: Record<string, Object>, vanilla: string): ExportLoader {
     // 新 Forge 的 version.json 只有 fmlloader；NeoForge 26.x 只有 fancymodloader 模块。
     // FML 参数中的产品版本才是安装器/运行产物身份，不能把 loader 模块版本当作 NeoForge 版本。
     const neoVersion = ExportVersionResolver.argumentValue(json, '--fml.neoForgeVersion');

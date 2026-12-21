@@ -1,4 +1,5 @@
-import { DiagnosticPolicy } from 'commons'
+import { DiagnosticPolicy, AtomicFileWriter } from 'commons'
+import { BusinessError } from '@kit.BasicServicesKit'
 /**
  * LaunchProfileBuilder.ets — 构建 MC 启动配置
  *
@@ -18,10 +19,10 @@ import { parseLibraryPathGav, compareMavenVersions, LibraryGav } from 'feature_c
 import { isMcVersionAtLeast } from 'commons';
 import { splitJvmArguments, normalizeResolutionPreference, resolveResolutionPercent,
   withResolutionPolicy, gameResolutionDimension } from 'commons';
-import { resolveInstalledMcVersion, resolveInstalledLoader } from 'mods';
+import { resolveInstalledMcVersion, resolveInstalledGameId, resolveInstalledLoader } from 'mods';
 import { launchNative } from './LaunchNativeBridge';
 import { normalizeManifestJnaTmpdir, jvmArgumentOverrideKey, retainLastJvmArgumentValues } from './RuntimeJvmArgumentPolicy';
-import { applyGameCompatibility } from './GameCompatibility';
+import { applyGameCompatibility, applyVulkanSurfaceRecovery, usesVulkanSurfaceRecovery } from './GameCompatibility';
 import { ActivityLogger } from 'commons';
 import { updateSessionEnvironment, sessionEnvironmentFact, collectHostCpuInfo } from 'commons';
 import { applyCpuCompatibility } from './CpuCompatibility';
@@ -98,6 +99,7 @@ export interface LaunchProfile {
    */
   classpathDelivery: string
   graphicsPlanWire?: string
+  vulkanSurfaceRecovery?: boolean
   graphicsPlan?: ResolvedGraphicsPlan
   /** 新 Builder 必定生成；可选形态只兼容旧的外部 Profile 构造者。 */
   inputPlanWire?: string
@@ -187,7 +189,7 @@ export function matchesPlayerArguments(args: string[], username: string, uuid: s
     const arg = args[i]
     const split = arg.indexOf('=')
     const key = (split < 0 ? arg : arg.substring(0, split)).toLowerCase()
-    if (key !== '--username' && key !== '--uuid' && key !== '--accesstoken' && key !== '--usertype') continue
+    if (key !== '--username' && key !== '--uuid' && key !== '--accesstoken' && key !== '--usertype' && key !== '--session') continue
     if (seen.has(key)) return false
     seen.add(key)
     const value = split < 0 ? args[++i] : arg.substring(split + 1)
@@ -195,6 +197,8 @@ export function matchesPlayerArguments(args: string[], username: string, uuid: s
     if (key === '--username' && value !== username) return false
     if (key === '--uuid' && value.replace(/-/g, '').toLowerCase() !== uuid.replace(/-/g, '').toLowerCase()) return false
     if (key === '--accesstoken' && value !== token) return false
+    // 老版本把令牌和不带连字符的玩家档案 ID 合在一个值里，仍须匹配本轮在线核验结果。
+    if (key === '--session' && value !== 'token:' + token + ':' + uuid.replace(/-/g, '')) return false
     if (key === '--usertype' && value !== 'msa') return false
   }
   return true
@@ -386,8 +390,9 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
     //   早失败分支被绕过 → 一路走到 classpath 校验，崩在"缺 jinput-platform natives jar"
     //   的误导信息上（用户报"完整性校验不通过，疑似检测 bug"——正是这里）。
     //   改为匹配 jar 文件名 'lwjgl-2.'（最稳，不依赖 group 路径层数）+ 兼容旧串。
-    const gameFacts: GraphicsGameFacts = graphicsGameFacts(parsed.libraries,
-      resolveInstalledMcVersion(this.mcDir, this.version))
+    // 精确兼容项和图形路线都认安装元数据中的游戏 ID，搜索用的主版本会丢失预览后缀。
+    const installedGameId: string = resolveInstalledGameId(this.mcDir, this.version)
+    const gameFacts: GraphicsGameFacts = graphicsGameFacts(parsed.libraries, installedGameId)
     const lwjglVersion: number = gameFacts.lwjglVersion
 
     // ============================================================
@@ -464,7 +469,7 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
     // 这与 `platform/input_channel_policy.h` 的优先级表是同一条纪律
     // （「优先级表就是全部策略，改行为只应改那两张表，不要在调用点加特例」）。
     //
-    // `resolveInstalledMcVersion` 带缓存（`InstalledLoaderResolver` 里按 `mcDir|versionId` 记忆），
+    // `resolveInstalledGameId` 带缓存（`InstalledLoaderResolver` 里按 `mcDir|versionId` 记忆），
     // 所以从"两处懒调用"改成"一处无条件调用"不引入额外的文件系统开销。
     const graphicsInput: GraphicsPlanInput = {
       realMcVersion: gameFacts.realMcVersion,
@@ -713,6 +718,7 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
     // any Vulkan WSI call was made (the remote black-screen log showed exactly
     // that shape).
     let mcArgs = this.buildMcArgs(parsed)
+    if (this.lastBuildError.length > 0) return null
     // 预检尚未带入真实账号。派发路径只会接受已联网核验的微软身份。
     if (this.userType === 'msa' && !matchesPlayerArguments(mcArgs, this.username, this.uuid, this.accessToken)) {
       this.lastBuildError = '实例启动参数试图替换已验证玩家的身份，请检查该实例'
@@ -743,8 +749,17 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
       mainClass: parsed.mainClass,
     })
     this.alog.info(TAG, genDecision.logLine, LOG_DOMAIN_LAUNCH)
-    parsed.jvmArgs = applyGameCompatibility(parsed.jvmArgs,
-      resolveInstalledMcVersion(this.mcDir, this.version), genDecision.generation, this.filesDir)
+    parsed.jvmArgs = applyGameCompatibility(parsed.jvmArgs, installedGameId, genDecision.generation, this.filesDir)
+    const vulkanSurfaceRecovery = usesVulkanSurfaceRecovery(installedGameId,
+      genDecision.generation, graphicsPlan.profile, graphicsPlan.windowProvider, graphicsPlan.requirementId)
+    let recoveryError: string = ''
+    if (vulkanSurfaceRecovery) {
+      try {
+        parsed.jvmArgs = applyVulkanSurfaceRecovery(parsed.jvmArgs, this.filesDir, this.loaderVersion_(parsed.libraries, true))
+      } catch (error) {
+        recoveryError = (error as Error).message
+      }
+    }
 
     // 留痕（不只是 verdict）：Phase 0 的检查列表要把这条结论单独显示成一项，
     // 而它**不允许**为此再 build 一次。见 LaunchContractReport 的注释。
@@ -754,6 +769,7 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
       gameClasspathEntries: classpath.length > 0 ? classpath.split(':').length : 0,
       jvmArgs: parsed.jvmArgs,
       jdkMajor: this.jdkVersion,
+      vulkanRecoveryError: recoveryError,
     })
     const verdict: LaunchContractVerdict = this.lastContractReport.verdict
     this.alog.info(TAG, verdict.logLine, LOG_DOMAIN_LAUNCH)
@@ -809,6 +825,7 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
       classpathDelivery: genDecision.contract.classpathDelivery,
       graphicsPlanWire: graphicsPlanWire,
       graphicsPlan: graphicsPlan,
+      vulkanSurfaceRecovery: vulkanSurfaceRecovery,
       inputPlanWire: inputPlanWire,
       inputPlan: inputPlan,
       baseGameVersion: resolveInstalledMcVersion(this.mcDir, this.version),
@@ -821,18 +838,25 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
     return profile
   }
 
-  /** 从实际库坐标读取加载器版本；仅补诊断字段，不参与既有世代/启动决策。 */
-  private loaderVersion_(libraries: string[]): string {
+  /** 从实际启动库读取版本。恢复组件仅接受唯一的 Fabric Loader 主制品。 */
+  private loaderVersion_(libraries: string[], fabricOnly: boolean = false): string {
+    let fabricVersion: string = '';
     for (const library of libraries) {
       const gav = parseLibraryPathGav(library.indexOf('/libraries/') >= 0 ? library : this.mcDir + '/libraries/' + library);
       if (gav === null) continue;
       const key: string = gav.key.split(':').slice(0, 2).join(':');
+      if (fabricOnly) {
+        if (gav.key !== 'net.fabricmc:fabric-loader') continue;
+        if (fabricVersion && fabricVersion !== gav.version) return '';
+        fabricVersion = gav.version;
+        continue;
+      }
       if (['net.fabricmc:fabric-loader', 'org.quiltmc:quilt-loader', 'net.neoforged:neoforge', 'net.minecraftforge:forge'].includes(key)) {
         const base: string = resolveInstalledMcVersion(this.mcDir, this.version) + '-';
         return key === 'net.minecraftforge:forge' && gav.version.startsWith(base) ? gav.version.substring(base.length) : gav.version;
       }
     }
-    return 'unknown (library version not recorded)';
+    return fabricOnly ? fabricVersion : 'unknown (library version not recorded)';
   }
 
   /**
@@ -1327,38 +1351,23 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
       try {
         original = fs.readTextSync(tomlPath)
       } catch (e) {
-        original = ''
+        // 只有明确缺失才创建，不能把暂时不可读的玩家配置当作空文件。
+        if ((e as BusinessError).code !== 13900002) throw e as Error
       }
       let updated = original
       if (updated.length === 0) {
         updated = '# Auto-generated by AMCL for HarmonyOS\n'
       }
-      // ⚠️ 2026-06-06 修复：Forge 1.17+ 的 fml.toml 是【扁平】的——earlyWindow* 是顶层
-      //   key，不存在 [fmlClient] 段。历史代码把 key 写进 [fmlClient] 段 → Forge 顶层
-      //   读不到 earlyWindowControl → 用默认 true → 加载 EarlyDisplay → OHOS 上卡在
-      //   Forge 加载界面（1.21.5）/ 首启失败（1.21.6）。删除历史误加的段头，改为顶层 upsert。
-      updated = updated.replace(/^[ \t]*\[fmlClient\][ \t]*\r?\n?/gm, '')
+      // 历史开头的 [fmlClient] 是启动器误加的表头。其他表以及同名子键均由玩家所有。
+      updated = updated.replace(/^[ \t]*\[fmlClient\][ \t]*(?:#[^\n]*)?\r?\n?/gm, '')
       updated = this.upsertTomlBoolean(updated, 'earlyWindowControl', false)
       updated = this.upsertTomlBoolean(updated, 'earlyWindowShowCPU', false)
       updated = this.upsertTomlBoolean(updated, 'earlyWindowSquir', false)
       updated = this.upsertTomlBoolean(updated, 'earlyWindowLogHelpMessage', false)
 
       if (updated !== original) {
-        // 2026-05-23 ArkTS 严格模式：fs.openSync / writeSync / closeSync 报
-        // 'Function may throw'。包 try-catch + hilog + rethrow，finally 关 fd。
-        // 详见 docs/guides/api-migration-2026-05.md。
-        let f: fs.File | null = null
-        try {
-          f = fs.openSync(tomlPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
-          fs.writeSync(f.fd, updated)
-        } catch (e) {
-          this.alog.warn(TAG, `patch EarlyDisplay ${tomlPath} failed`, e as Object, LOG_DOMAIN_LAUNCH)
-          throw e as Error
-        } finally {
-          if (f) {
-            try { fs.closeSync(f) } catch (_) { /* ignore */ }
-          }
-        }
+        // 同目录完整写入后再替换，短写、关闭或同步失败不能截断原配置。
+        AtomicFileWriter.write(tomlPath, updated)
         this.alog.info(TAG, `Forge: patched EarlyDisplay flags in ${tomlPath}`, LOG_DOMAIN_LAUNCH)
       }
     }
@@ -1367,14 +1376,13 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
   private upsertTomlBoolean(content: string, key: string, value: boolean): string {
     let line = key + ' = ' + (value ? 'true' : 'false')
     let escaped = this.escapeRegExp(key)
-    // ⚠️ 2026-06-15：改为"删除该 key 的全部顶层出现 + 末尾追加唯一一行"，保证幂等且**无重复键**。
-    //   旧实现 replace(首个匹配) 在整合包自带 fml.toml（已含 earlyWindow* 键）+ 多次/多路径
-    //   写入下会残留/追加出重复键 → FML 的 TOML 解析器报 "entry defined twice" → 启动崩溃。
-    //   用 [ \t] 而非 \s 限定行内空白（\s 含换行会跨行误吞）。
-    let stripAll = new RegExp('^[ \\t]*' + escaped + '[ \\t]*=.*(?:\\r?\\n|$)', 'gm')
-    let out = content.replace(stripAll, '')
+    // TOML 键受前一个表头约束。只在首个表之前去重，后续内容保持原字节。
+    const section = content.search(/^[ \t]*\[/m)
+    const cut = section < 0 ? content.length : section
+    const stripAll = new RegExp('^[ \\t]*' + escaped + '[ \\t]*=.*(?:\\r?\\n|$)', 'gm')
+    let out = content.substring(0, cut).replace(stripAll, '')
     if (out.length > 0 && !out.endsWith('\n')) out += '\n'
-    out += line + '\n'
+    out += line + '\n' + content.substring(cut)
     return out
   }
 
@@ -1696,8 +1704,24 @@ export class LaunchProfileBuilder implements ProfileFieldSink {
     let args: string[] = []
 
     if (parsed.gameArgs.length > 0) {
-      // MC 1.13+ 格式
-      for (let arg of parsed.gameArgs) {
+      // 现代参数数组和旧 minecraftArguments 已由解析器归一为同一列。
+      for (let i = 0; i < parsed.gameArgs.length; i++) {
+        const arg = parsed.gameArgs[i]
+        // 只接受旧客户端规定的会话槽，避免残留孤立 --session，或把凭据替换到任意参数中。
+        const key = arg.toLowerCase()
+        if (key === '--session' || key.startsWith('--session=')) {
+          const value: string = key === '--session' ? parsed.gameArgs[++i] : arg.substring('--session='.length)
+          if (value !== '${auth_session}') {
+            this.lastBuildError = '旧版游戏的 --session 参数缺少受支持的会话占位符，请检查版本清单'
+            return []
+          }
+          args.push('--session', 'token:' + this.accessToken + ':' + this.uuid.replace(/-/g, ''))
+          continue
+        }
+        if (arg.includes('${auth_session}')) {
+          this.lastBuildError = '不支持此版本的旧式会话参数，请检查版本清单'
+          return []
+        }
         let replaced = this.replaceVariables(arg, parsed.assetIndex)
         // 过滤掉含未替换变量的参数（如 ${quickPlayMultiplayer}）
         if (replaced.indexOf('${') >= 0) continue

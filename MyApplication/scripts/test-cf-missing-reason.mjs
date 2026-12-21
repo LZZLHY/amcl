@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {fileIo,mocks,productionPathPolicy,root} from './mod-install-test-runtime.mjs';
+import {fileIo,mocks,productionPathPolicy,root,loader} from './mod-install-test-runtime.mjs';
 import {makePureEtsLoader} from './lib/load-pure-ets.mjs';
 import {assertExternalOutputPath,resolveWorkspacePath} from './lib/workspace-paths.mjs';
 import {createHostTestScope} from './lib/host-test-lifecycle.mjs';
@@ -51,6 +51,10 @@ const deps={'@kit.CoreFileKit':{fileIo:io},'@kit.ArkTS':mocks['@kit.ArkTS'],
  './ModSourceProber':{isMcimAvailable:()=>true},commons:common,feature_core:core};
 const base=makePureEtsLoader(deps);deps.commons={...common,...base('commons/src/main/ets/utils/InstancePaths.ets')};
 core.ExportVersionResolver=base('feature_core/src/main/ets/export/ExportVersionResolver.ets').ExportVersionResolver;
+// 当前安装流程在任务池中检查目标，宿主保留真实执行计划和工作函数。历史对照仍按指定源码加载。
+const production=loader(deps);
+Object.assign(core,production('feature_core/src/main/ets/download/PhaseRunner.ets'));
+deps['./ModpackFileWork']=production('mods/src/main/ets/ModpackFileWork.ets');
 const load=makePureEtsLoader(deps,old),M=load('mods/src/main/ets/ModpackManifest.ets');
 const Factory=load('mods/src/main/ets/ModpackSource.ets'),Sessions=load('mods/src/main/ets/ModpackInstallSession.ets');
 const Installer=load(installerPath).ModpackInstaller;
@@ -63,10 +67,20 @@ function setup(projectId=32274,fileId=6706114){
   minecraft:{version:'1.7.10',modLoaders:[{id:'forge-10.13.4.1614',primary:true}]},files:[{projectID:projectId,fileID:fileId,required:true}],overrides:'overrides'})).plan;
  const session={schemaVersion:1,id,mcDir,versionName:'Owner',plan,warnings:[],missing:[],selectedOptional:[],confirmed:true,baseReady:true,overridesApplied:false,complete:false,
   installedFiles:[],overrideFiles:[],projectId:'',sourceVersionId:'',archiveSha1:'a'.repeat(40),archiveSize:0,iconUrl:'',createdAt:1};
+ // 与正常 prepare 一致，解析前就有安装计划。未创建私有工作根时禁止直接启动写入任务。
+ Sessions.saveModpackSession(filesDir,session);
  return{session,filesDir,versionDir,installer:new Installer(),req:{filesDir,mcDir,resolveCfFile:Factory.createModpackFileResolver(false,true)}};
 }
 async function resolve(s){await s.installer.resolveCfFiles_(s.req,s.session,false);}
-async function consume(s){await s.installer.downloadFiles_(s.req,s.session,s.versionDir);assert.equal(handles.size,0);}
+async function consume(s){
+ // 此用例只验已解析的精确文件，不需要虚构覆盖目录。当前生产 execute 在复用基础实例时仍核对原 owner。
+ if(sourceRef&&typeof s.installer.downloadFiles_==='function')await s.installer.downloadFiles_(s.req,s.session,s.versionDir);
+ else {
+  s.session.overridesApplied=true;
+  await s.installer.runPlan_(s.req,s.session,s.versionDir,{add(){},count:()=>0,bytes:0});
+ }
+ assert.equal(handles.size,0);
+}
 function passed(name){cases.push(name);console.log('PASS '+name);}
 
 try{

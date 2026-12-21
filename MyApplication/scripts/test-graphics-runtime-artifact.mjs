@@ -7,7 +7,7 @@ const fixture = () => ({
       'vkGetDeviceProcAddr', 'amclVulkanCreateSurface', 'amclVulkanWindowHasLiveSurface',
       'amclVulkanGetStats', 'amclVulkanGetDeviceProcAddr'] },
   'libamcl_window_host.so': { soname: 'libamcl_window_host.so', machine: 183, runpath: ['$ORIGIN'], needed: ['libc.so', 'libnative_window.so'],
-    exports: ['amclWindowHostPublish', 'amclWindowHostUpdateSize', 'amclWindowHostClear', 'amclWindowHostReadSnapshot',
+    exports: ['amclWindowHostPublish', 'amclWindowHostUpdateSize', 'amclWindowHostRenewEglSurface', 'amclWindowHostClear', 'amclWindowHostReadSnapshot',
       'amclWindowHostGetBroker', 'amclWindowHostAcquire', 'amclWindowHostRelease', 'amclWindowHostGetStats'] },
   'libamcl_gl_host.so': { soname: 'libamcl_gl_host.so', machine: 183, runpath: ['$ORIGIN'], needed: ['libc.so', 'libhilog_ndk.z.so'],
     exports: ['glGetString', 'eglGetProcAddress', 'glXGetProcAddress', 'glXGetProcAddressARB', 'amclGlHostInitializeV1',
@@ -26,6 +26,13 @@ const fixture = () => ({
   'libentry.so': { soname: 'libentry.so', machine: 183, runpath: ['$ORIGIN'], needed: ['libglfw.so', 'libamcl_vulkan_wsi.so', 'libamcl_window_host.so', 'libamcl_graphics_runtime.so'], exports: [] }
 });
 assert.deepEqual(graphicsRuntimeIssues(fixture()), []);
+// 旧窗口库没有同尺寸换面入口，不能与使用新恢复协议的 entry 混装。
+{
+  const images = fixture();
+  images['libamcl_window_host.so'].exports =
+    images['libamcl_window_host.so'].exports.filter(name => name !== 'amclWindowHostRenewEglSurface');
+  assert.ok(graphicsRuntimeIssues(images).some(issue => issue.includes('amclWindowHostRenewEglSurface')));
+}
 // 旧包即使全部中立ABI及依赖存在，提前导出EGL也必须拒绝，避免门禁再次把污染当能力。
 for (const name of ['libamcl_graphics_runtime.so', 'libentry.so', 'libamcl_window_host.so']) {
   const intercepted = fixture(); intercepted[name].exports.push('eglGetProcAddress');

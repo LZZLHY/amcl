@@ -75,7 +75,10 @@ final class OhosMixer implements Mixer {
     public int getMaxLines(Line.Info info) { return isLineSupported(info) ? AudioSystem.NOT_SPECIFIED : 0; }
     /** 只持有当前打开的 line；反复枚举/创建/关闭不能在全局 Mixer 中永久保留对象。 */
     synchronized void opened(OhosDataLine line) { if (!lines.contains(line)) lines.add(line); }
-    synchronized void closed(OhosDataLine line) { lines.remove(line); }
+    synchronized void closed(OhosDataLine line) {
+        // 后端关闭等待期间可能已重开，迟到的旧回调不能移除当前流。
+        if (!line.isOpen()) lines.remove(line);
+    }
     private synchronized Line[] opened(boolean source) {
         List<Line> result = new ArrayList<Line>();
         for (OhosDataLine line : lines) if (line.isOpen() && line.capture != source) result.add(line);

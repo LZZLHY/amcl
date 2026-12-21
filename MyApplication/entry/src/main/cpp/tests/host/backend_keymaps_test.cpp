@@ -187,16 +187,13 @@ int main() {
         }
     }
 
-    // 9. LWJGL2 与 SDL3 的键码表条目数**不同**（105 / 106，差 PRINT_SCREEN）。
-    //    parity 门禁把这个差异钉在注释里，这里用**行为**再钉一次：LWJGL2 必须拒绝
-    //    PRINT_SCREEN，SDL3 必须接受它。哪天有人"顺手补齐"，两条同时红。
-    //    OHOS 2079 是那一条（`MapOhosKey` 里 2079 → GLFW 283，SDL 侧 → 扫描码 70）。
+    // 9. 截屏键对两端都可用，键值分别由 LWJGL2 的 SYSRQ 和 SDL 扫描码定义。
     {
         constexpr uint32_t kOhosPrintScreen = 2079u;
         GlfwMappedKey k{};
         k.key = 91;
-        CHECK(!MapKey(lwjgl2, kOhosPrintScreen, 30u, 4u, &k));
-        CHECK(k.key == 91);
+        CHECK(MapKey(lwjgl2, kOhosPrintScreen, 30u, 4u, &k));
+        CHECK(k.key == 183);
         k = {};
         CHECK(MapKey(sdl3, kOhosPrintScreen, 30u, 4u, &k));
         CHECK(k.key == 70);

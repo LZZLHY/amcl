@@ -47,6 +47,32 @@ export function isModVersionCompatible(v: RemoteVersion, loader: string, game: s
     || (loader === 'quilt' && v.loaders.indexOf('fabric') >= 0);
   return loaderOk && (game.length === 0 || v.gameVersions.indexOf(game) >= 0);
 }
+/**
+ * 新装和已装查询采用相同标签集合。Quilt 兼容 Fabric，拆成两次请求以兼容只取首标签的来源。
+ * 任一请求失败时由调用者报告未知，不能把部分目录说成已是最新。
+ */
+export async function compatibleVersionCandidates(fetcher: VersionsFetcher, source: ModSource, pid: string,
+  loader: string, game: string): Promise<RemoteVersion[]> {
+  const loaders = loader.length > 0 ? [loader] : [];
+  const games = game.length > 0 ? [game] : [];
+  const queries: string[][] = loader === 'quilt' ? [['quilt'], ['fabric']] : [loaders];
+  const requests: Promise<RemoteVersion[]>[] = [];
+  for (const query of queries) requests.push(fetcher(source, pid, query, games));
+  const batches = await Promise.all(requests);
+  const candidates: RemoteVersion[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (const batch of batches) {
+    for (const candidate of batch) {
+      const key = JSON.stringify([candidate.source, candidate.projectId, candidate.id]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push(candidate);
+    }
+  }
+  return candidates.filter((v: RemoteVersion): boolean => v.source === source && v.projectId === pid &&
+    v.isServerPack !== true && isModVersionCompatible(v, loader, game));
+}
+
 export function pickBestVersion(versions: RemoteVersion[], loader: string, game: string): RemoteVersion | null {
   // 服务端分发不参与客户端自动选版，即使它比客户端文件更新。
   return pickLatestModVersion(versions.filter((v: RemoteVersion): boolean => v.isServerPack !== true
@@ -114,22 +140,7 @@ export class ModDependencyResolver {
       const existing = await this.exact(item.source, pid, local.remoteVersionId ?? '');
       if (isModVersionCompatible(existing, opt.loader, opt.gameVersion)) return existing;
     }
-    const loaders = opt.loader.length > 0 ? [opt.loader] : [];
-    const games = opt.gameVersion.length > 0 ? [opt.gameVersion] : [];
-    const queries: string[][] = opt.loader === 'quilt' ? [['quilt'], ['fabric']] : [loaders];
-    const requests: Promise<RemoteVersion[]>[] = [];
-    for (const query of queries) requests.push(this.versionsFetcher_(item.source, pid, query, games));
-    const batches = await Promise.all(requests);
-    const candidates: RemoteVersion[] = [];
-    const seen: Set<string> = new Set<string>();
-    for (const batch of batches) {
-      for (const candidate of batch) {
-        const key = JSON.stringify([candidate.source, candidate.projectId, candidate.id]);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        candidates.push(candidate);
-      }
-    }
+    const candidates = await compatibleVersionCandidates(this.versionsFetcher_, item.source, pid, opt.loader, opt.gameVersion);
     const picked = pickBestVersion(candidates, opt.loader, opt.gameVersion);
     if (picked === null) throw new Error('没有匹配 ' + opt.loader + ' / MC ' + opt.gameVersion + ' 的版本');
     return picked;
@@ -138,6 +149,8 @@ export class ModDependencyResolver {
     const result: ResolveResult = { primary: root, dependencies: [], conflicts: [], depthExceeded: false, hasCompatWarning: false };
     const pins = new Map<string, string>();
     const rows = new Map<string, ResolvedDependency>();
+    // 冲突边可以只给版本号。保留解析后的实际项目，最后同时检查主项和选中的依赖。
+    const incompatible: PendingDependency[] = [];
     const expanded = new Set<string>();
     const queue: PendingDependency[] = [];
     for (const d of root.dependencies) queue.push({ source: root.source, parent: root.projectId, dep: d, depth: 1 });
@@ -165,6 +178,15 @@ export class ModDependencyResolver {
           const local = opt.installed.some((m: LocalMod): boolean => m.enabled && m.remoteSource === item.source
             && m.remoteProjectId === pid && (pin.length === 0 || m.remoteVersionId === pin));
           if (local) { row.errorMessage = item.parent + ' 与已启用的 ' + pid + ' 冲突'; result.conflicts.push(row); }
+          else if (pid === root.projectId && item.source === root.source) {
+            if (!pin || pin === root.id) {
+              row.errorMessage = item.parent + ' 与主模组 ' + pid + ' 冲突';
+              result.conflicts.push(row);
+            }
+          } else {
+            incompatible.push({ source: item.source, parent: item.parent, depth: item.depth,
+              dep: { projectId: pid, versionId: pin, dependencyType: DependencyType.INCOMPATIBLE } });
+          }
           continue;
         }
         if (pid === root.projectId && item.source === root.source) {
@@ -207,8 +229,7 @@ export class ModDependencyResolver {
         result.dependencies.push(row);
       }
     }
-    for (const item of queue) {
-      if (item.dep.dependencyType !== DependencyType.INCOMPATIBLE) continue;
+    for (const item of incompatible) {
       const row = rows.get(item.source + ':' + (item.dep.projectId ?? ''));
       if (row !== undefined && row.selected === true && ((item.dep.versionId ?? '').length === 0 || item.dep.versionId === row.version?.id)) {
         const conflict: ResolvedDependency = { dependencyType: DependencyType.INCOMPATIBLE, parentProjectId: item.parent,

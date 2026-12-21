@@ -606,8 +606,7 @@ export function main(argv = process.argv) {
       console.log('  ' + r.field.padEnd(28) + r.fn.padEnd(36) + verdict.padEnd(34) + '@ ' + r.at);
     }
     console.log('');
-    console.log('  ⇒ 这些不是"漏写一行赋值"。icculus 从 Android 后端照抄了 CreateDevice 骨架，');
-    console.log('    把未实现的部分用 `#if 0 // !!! FIXME` 包住当 TODO 标记。');
+    console.log('  ⇒ 以上回调只出现在禁用的代码段内；当前 CreateDevice 路径未注册它们。');
   }
   console.log('');
 

@@ -14,7 +14,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { floatingDockReserveHeight } from 'commons';
 import { router, promptAction } from '@kit.ArkUI';
 import { ThemeColors } from 'commons';
-import { McVersionService, McVersion } from 'feature_core';
+import { McVersionService, McVersion, McVersionList } from 'feature_core';
 import { JdkManager, JdkVersionInfo, RuntimeCatalogObservation, RuntimeRefreshResult } from 'launch';
 import { LauncherSkillBus } from '../../launcherskill/LauncherSkillBus';
 import { SettingsSkillData, settingKeys, settingText, settingFailure, nextSettingsReceipt } from '../../launcherskill/SettingsSkillValues';
@@ -30,7 +30,7 @@ import { UiMotion } from '../../components/UiMotion';
 import { downloadRowKey, VersionDownloadRowSource, VersionRowCue, versionRowCues, VersionRowsInitialFrame } from '../../components/VersionDownloadRows';
 import { DownloadSearchField } from '../../components/DownloadSearchField';
 
-// 顶级 Tab 元数据（与设计稿对齐：6 个一字排开）
+// 六个内容分类沿用原序号。下载管理与分类共用外观，点击只打开 Sheet。
 interface DlTabMeta {
   idx: number
   icon: AppIconName
@@ -56,6 +56,7 @@ const DL_TABS: DlTabMeta[] = [
   { idx: 4, icon: AppIconName.ModPack,      label: '整合包' },
   { idx: 5, icon: AppIconName.Java,         label: 'JDK' },
 ]
+const QUEUE_ENTRY: DlTabMeta = { idx: -1, icon: AppIconName.CloudDownload, label: '下载管理' }
 
 /** 同一实际仓库与运行时管理器的采样；本机依然可用的槽不会因为云端失败而消失。 */
 export interface RuntimeSlotInventory {
@@ -82,6 +83,7 @@ export struct DownloadTab {
   }
   aboutToDisappear(): void {
     this.versionMounted_ = false
+    this.onDockCovered?.(false)
     this.syncVersionVisibility_()
     LauncherSkillBus.unbind('runtimeSlots',this)
   }
@@ -160,6 +162,7 @@ export struct DownloadTab {
     const identity = this.readSlotIdentity(major);
     if (!identity) return settingFailure('slotChanged');
     this.slotDialogBusy_ = true;
+    this.notifyDockCover_();
     const snapshot = JSON.stringify(this.slotView_(slot));
     try {
       const verb = operation === 'remove' ? '删除' : slot.userImported ? '改用官方包替换' : '重新安装、更新或修复';
@@ -177,7 +180,7 @@ export struct DownloadTab {
         return this.onJdkDelete(major, identity) ? {'state':'ready','major':major,'removed':true} : settingFailure('removalFailed');
       }
       return this.onJdkUpdate(major);
-    } finally { this.slotDialogBusy_ = false; }
+    } finally { this.slotDialogBusy_ = false; this.notifyDockCover_(); }
   }
 
 
@@ -188,6 +191,19 @@ export struct DownloadTab {
   @Prop bottomSafeHeight: number = 0
   /** 手机横屏：true 时分类页签走左侧竖向侧边栏，右侧给内容/模组列表更宽空间。 */
   @Prop isLandscape: boolean = false
+  /** 只允许当前可见分类的正文请求收起。切页后到达的旧列表回调直接丢弃。 */
+  onBrowse?: () => void
+  onDockCovered?: (covered: boolean) => void
+  onDockDialog?: (open: boolean) => void
+  private resourceCovered_: boolean = false
+
+  /** 聚合当前分类的编辑和弹层状态。离开的子页不能替新分类暂停计时。 */
+  private notifyDockCover_(): void {
+    if (!this.versionMounted_) return
+    const covered = this.dlSubTab === 0 ? this.versionSearchFocused_ :
+      this.dlSubTab === 5 ? this.slotDialogBusy_ : this.resourceCovered_
+    this.onDockCovered?.(this.hostVisible && covered)
+  }
 
   // JDK 状态
   @Prop jdkVersions: JdkVersionInfo[] = []
@@ -247,7 +263,7 @@ export struct DownloadTab {
   @State @Watch('filterVersionRows_') filterAprilFools: boolean = false
   @State @Watch('refilterVersionRows_') versionSearch: string = ''
   /** 输入焦点期间保持全部筛选可见，不把键盘编辑当作列表浏览。 */
-  @State private versionSearchFocused_: boolean = false
+  @State @Watch('notifyDockCover_') private versionSearchFocused_: boolean = false
   /** 显式进入版本配置或JDK操作时复位旧展示方向，业务任务仍由原父回调管理。 */
   @State private versionActionEpoch_: number = 0
   @State private jdkActionEpoch_: number = 0
@@ -292,6 +308,15 @@ export struct DownloadTab {
     }.width('100%').height('100%')
   }
 
+  /** Sheet 关闭时仍留在原分类，搜索、筛选、滚动位置和受控导航命令均不变。 */
+  private openDownloadEntry_(tab: DlTabMeta): void {
+    if (tab.idx === QUEUE_ENTRY.idx) {
+      this.onOpenDownloadTask('')
+      return
+    }
+    if (this.dlSubTab !== tab.idx) this.dlSubTab = tab.idx
+  }
+
   /** 竖屏（原布局）：大标题 + 横向滚动 chips + 内容。 */
   @Builder
   private PortraitHeader_() {
@@ -308,19 +333,24 @@ export struct DownloadTab {
       .width('100%')
       .padding({ left: 20, right: 20, top: this.topSafeHeight + 12, bottom: 8 })
 
-      // ============ 横向滚动 6-tab Chips（设计稿 Screen A 核心新增） ============
-      Scroll() {
-        Row({ space: 8 }) {
-          ForEach(DL_TABS, (tab: DlTabMeta) => {
-            this.DlTopTabChip(tab)
-          })
+      // 六个分类继续横滑。管理胶囊与分类同排等高，窄屏也不用滑到最末才能找回任务。
+      Row({ space: 8 }) {
+        Scroll() {
+          Row({ space: 8 }) {
+            ForEach(DL_TABS, (tab: DlTabMeta) => {
+              this.DlTopTabChip(tab)
+            })
+          }.padding({ left: 20, right: 4, top: 4, bottom: 4 })
         }
-        .padding({ left: 20, right: 20, top: 4, bottom: 8 })
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .layoutWeight(1)
+        .align(Alignment.Start)
+        .id('download-category-strip')
+        this.DlTopTabChip(QUEUE_ENTRY)
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
       .width('100%')
-      .id('download-category-strip')
+      .padding({ right: 20, bottom: 4 })
 
     }
     .width('100%')
@@ -344,6 +374,7 @@ export struct DownloadTab {
             ForEach(DL_TABS, (tab: DlTabMeta) => {
               this.DlSideTabChip(tab)
             })
+            this.DlSideTabChip(QUEUE_ENTRY)
           }
           .width('100%')
         }
@@ -394,10 +425,9 @@ export struct DownloadTab {
       ? { radius: 0, color: Color.Transparent }
       : { radius: this.theme.cardShadowRadius, color: this.theme.cardShadowColor })
     .justifyContent(FlexAlign.Center)
-    .onClick(() => {
-      if (this.dlSubTab === tab.idx) return
-      this.dlSubTab = tab.idx
-    })
+    .id(tab.idx === QUEUE_ENTRY.idx ? 'download-open-queue' : 'download-category-' + tab.idx)
+    .accessibilityText(tab.label)
+    .onClick((): void => { this.openDownloadEntry_(tab) })
   }
 
   /** 顶级横向 Tab chip（与设计稿 Screen A 一致：图标 + label + 选中态填充） */
@@ -422,10 +452,10 @@ export struct DownloadTab {
       ? { radius: 0, color: Color.Transparent }
       : { radius: this.theme.cardShadowRadius, color: this.theme.cardShadowColor })
     .alignItems(VerticalAlign.Center)
-    .onClick(() => {
-      if (this.dlSubTab === tab.idx) return
-      this.dlSubTab = tab.idx
-    })
+    .id(tab.idx === QUEUE_ENTRY.idx ? 'download-open-queue' : 'download-category-' + tab.idx)
+    .accessibilityText(tab.label)
+    .responseRegion({ x: 0, y: -2, width: '100%', height: 44 })
+    .onClick((): void => { this.openDownloadEntry_(tab) })
   }
 
   /** 占位 Tab —— 未实现功能用统一空状态展示，对齐设计稿语义 */
@@ -472,6 +502,14 @@ export struct DownloadTab {
       ModBrowsePage({
         theme: this.theme,
         hostVisible: this.hostVisible,
+        onBrowse: (): void => {
+          if (this.hostVisible && this.isLandscape && this.dlSubTab >= 1 && this.dlSubTab <= 4) this.onBrowse?.()
+        },
+        onDockCovered: (covered: boolean): void => {
+          this.resourceCovered_ = covered
+          this.notifyDockCover_()
+        },
+        onDockDialog: this.onDockDialog,
         mcDir: this.mcDir,
         currentMcVersion: this.currentMcVersion,
         versionIsolation: this.versionIsolation,
@@ -511,6 +549,7 @@ export struct DownloadTab {
         preserveRows: true, rowScroller: this.versionScroller_,
         onVisibleRows: (first: number, last: number): void => { this.rememberVersionWindow_(first, last) },
         onRowsScroll: (): void => { this.interruptRowsOnScroll_() },
+        onBrowse: (): void => { if (this.hostVisible && this.isLandscape && this.dlSubTab === 0) this.onBrowse?.() },
         rowsOverlay: () => { this.VersionDepartingRows_() },
         bottomInset: this.dlContentBottomPad(),
         // 箭头闭包固定父页this；直接传@Builder方法会在子组件中以子实例调用。
@@ -997,6 +1036,7 @@ export struct DownloadTab {
   DlJdkTab() {
     DownloadAuxiliaryList({
       theme: this.theme, active: this.hostVisible && this.dlSubTab === 5,
+      onBrowse: (): void => { if (this.hostVisible && this.isLandscape && this.dlSubTab === 5) this.onBrowse?.() },
       resetKey: this.jdkRetreatKey_(),
       blocked: this.jdkChecking || this.jdkImporting, firstEnabled: true, secondEnabled: false,
       itemCount: this.jdkVersions.length + 1 + (this.jdkDownloadMsg ? 1 : 0), hasResults: true,
@@ -1262,6 +1302,7 @@ export struct DownloadTab {
   /** 父层可在同一轮同时发布主 Tab 可见性和二级导航。离开立即失效，进入等属性发完再核实目标。 */
   private onVersionVisibilityInput_(): void {
     if (!this.versionMounted_) return
+    this.notifyDockCover_()
     if (!this.hostVisible || this.dlSubTab !== 0) {
       this.syncVersionVisibility_()
       return
@@ -1321,10 +1362,24 @@ export struct DownloadTab {
       this.applyVersionList_(snapshot?.versions ?? [], entering)
       const hadSnapshot = this.mcVersionList.length > 0
       this.versionSyncText_ = hadSnapshot ? '后台校验中…' : '正在获取…'
-      const fresh = await this.mcVersionService.refreshVersionList()
+      let showingRows = hadSnapshot
+      let showedPreview = false
+      const fresh = await this.mcVersionService.refreshVersionList((preview: McVersionList): void => {
+        if (ticket !== this.versionRequest_) return
+        this.applyVersionList_(preview.versions, !showingRows)
+        showingRows = this.mcVersionList.length > 0
+        showedPreview = true
+        this.versionSyncText_ = '已显示镜像清单 · 正在校验官方源…'
+      })
       if (ticket !== this.versionRequest_) return
-      const added = this.applyVersionList_(fresh.versions, !hadSnapshot)
-      this.versionSyncText_ = !hadSnapshot ? '已载入版本清单'
+      let added = this.applyVersionList_(fresh.versions, !showingRows)
+      if (showedPreview && snapshot !== null) {
+        // 两阶段更新以本次打开或手刷时的快照计数，官方撤回临时行时也能如实反映结果。
+        const original = new Set<string>(snapshot.versions.map((row: McVersion): string => row.id))
+        added = fresh.versions.filter((row: McVersion): boolean => !original.has(row.id)).length
+      }
+      this.versionSyncText_ = fresh.mirrorFallback ? '已从镜像更新 · 官方源暂不可用'
+        : !showingRows ? '已载入版本清单'
         : added > 0 ? '清单新增 ' + added.toString() + ' 个版本' : '已同步'
       hilog.info(0x0000, 'DownloadTab', 'Loaded %{public}d versions', fresh.versions.length)
     } catch (e) {

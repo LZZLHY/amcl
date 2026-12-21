@@ -31,7 +31,7 @@ const LWJGL_322_JARS: LwjglModernJar[] = [
   { name: 'lwjgl.jar', size: 553506, sha256: '72a1b0b2816b21eaf6835739be7e23e1f6e96c118b648a44dcf9af9ff47a7f1b' }
 ];
 const LWJGL_2_JARS: LwjglModernJar[] = [
-  { name: 'lwjgl.jar', size: 1939641, sha256: 'fe0fa781264e3ff98eee7a6e75291c5178bc82ac434b20a3938cc27c710e5981' }
+  { name: 'lwjgl.jar', size: 1939696, sha256: '4b5ea199e982bd87ed1c02785c980c010398c4b64b40f4ef34415f768c9d6fb3' }
 ];
 
 /** 返回完整副本，防止 classpath 调用方排序或改写摘要污染下一次启动。 */
@@ -78,7 +78,7 @@ export function lwjglRuntimeSlot(slotDirectory: string, javaFeature: number = 0)
   if (directory === 'lwjgl-ohos-2') {
     return { id: 'legacy2', version: '2.9.4', deploymentDirectory: directory,
       resourceDirectory: 'lwjgl2', javaFeature: 0,
-      marker: 'amcl.lwjgl.legacy-slot\nversion=2.9.4\nmanifest=fa1dab12a7922887cf1dd0cb7a22d77031d533fa7e40dc406c0368a3c1bdb110\n',
+      marker: 'amcl.lwjgl.legacy-slot\nversion=2.9.4\nmanifest=8361dc629632b13f038fc3c42ec03252e2cef477db45b995260233fbf058cf1f\n',
       jars: copyJars(LWJGL_2_JARS, 'lwjgl2') };
   }
   throw new Error('未知 LWJGL 运行槽目录：' + slotDirectory);

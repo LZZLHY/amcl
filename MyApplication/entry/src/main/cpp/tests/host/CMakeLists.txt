@@ -203,7 +203,19 @@ set_tests_properties(amcl_gles_egl_core_test PROPERTIES LABELS "graphics;egl;lif
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 get_filename_component(AMCL_REVIEW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../.." ABSOLUTE)
 set(AMCL_REVIEW_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/desktop_review")
-file(GLOB AMCL_REVIEW_PATCHES CONFIGURE_DEPENDS "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/patches/*.patch")
+file(GLOB AMCL_REVIEW_PATCHES CONFIGURE_DEPENDS "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/upstream/*.patch")
+# 宿主 ABI 原件也是 SDL 生成测试输入；同一头改动须令两个产品重建。
+file(READ "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/upstream/source-headers.json" AMCL_REVIEW_HEADER_MAP)
+set(AMCL_REVIEW_HEADERS "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/upstream/source-headers.json")
+foreach(role IN ITEMS common window)
+    string(JSON header_count LENGTH "${AMCL_REVIEW_HEADER_MAP}" ${role})
+    math(EXPR last "${header_count} - 1")
+    foreach(index RANGE 0 ${last})
+        string(JSON dest MEMBER "${AMCL_REVIEW_HEADER_MAP}" ${role} ${index})
+        string(JSON src GET "${AMCL_REVIEW_HEADER_MAP}" ${role} "${dest}")
+        list(APPEND AMCL_REVIEW_HEADERS "${AMCL_REVIEW_ROOT}/${src}")
+    endforeach()
+endforeach()
 file(GLOB AMCL_REVIEW_TEMPLATES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/desktop_review/*.cpp.in")
 set(AMCL_REVIEW_SOURCES)
 foreach(unit glfw_context glfw_monitor sdl_profile sdl_owner sdl_hide sdl_fullscreen)
@@ -237,7 +249,7 @@ add_custom_command(OUTPUT ${AMCL_REVIEW_SOURCES}
     COMMAND "${Python3_EXECUTABLE}" "${AMCL_REVIEW_ROOT}/scripts/generate-desktop-review-tests.py"
         --out "${AMCL_REVIEW_GENERATED}"
     DEPENDS "${AMCL_REVIEW_ROOT}/scripts/generate-desktop-review-tests.py"
-        "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/patches/series" ${AMCL_REVIEW_PATCHES} ${AMCL_REVIEW_TEMPLATES}
+        "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/upstream/series" ${AMCL_REVIEW_PATCHES} ${AMCL_REVIEW_HEADERS} ${AMCL_REVIEW_TEMPLATES}
         ../../glfw/glfw_compat.cpp ../../glfw/glfw_callbacks.cpp ../../platform/desktop_host_api.h
     VERBATIM)
 foreach(unit glfw_monitor sdl_profile sdl_owner sdl_hide sdl_fullscreen)
@@ -291,7 +303,7 @@ add_custom_command(OUTPUT "${AMCL_SDL_PHONE_CLIPBOARD_SOURCE}" "${AMCL_SDL_PHONE
     COMMAND "${Python3_EXECUTABLE}" "${AMCL_REVIEW_ROOT}/scripts/generate-desktop-review-tests.py"
         --sdl-phone-clipboard-only --out "${AMCL_SDL_PHONE_CLIPBOARD_DIR}"
     DEPENDS "${AMCL_REVIEW_ROOT}/scripts/generate-desktop-review-tests.py"
-        "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/patches/series" ${AMCL_REVIEW_PATCHES}
+        "${AMCL_REVIEW_ROOT}/prebuilt/sdl3/upstream/series" ${AMCL_REVIEW_PATCHES} ${AMCL_REVIEW_HEADERS}
     VERBATIM)
 add_executable(amcl_sdl_phone_clipboard_test desktop_review/sdl_phone_clipboard_test.c
     "${AMCL_SDL_PHONE_CLIPBOARD_SOURCE}" "${AMCL_SDL_PHONE_CLIPBOARD_HEADER}")
@@ -390,6 +402,7 @@ add_test(NAME amcl_mg_upload_scheduler_core_test COMMAND amcl_mg_upload_schedule
 
 add_executable(amcl_mg_glsl_uniform_initializer_core_test
     mg_glsl_uniform_initializer_core_test.cpp
+    ../../../../../../prebuilt/mobileglues/mg_src/MobileGlues-cpp/gl/glsl/uniform_defaults.cpp
 )
 target_include_directories(amcl_mg_glsl_uniform_initializer_core_test PRIVATE
     ../../../../../../prebuilt/mobileglues/mg_src/MobileGlues-cpp/gl/glsl
@@ -1331,6 +1344,13 @@ set_source_files_properties(
 # 空壳等于承认 typed/ring 的合并逻辑没有断言，而那正是 f5dc4eb 犯过的真错误。
 add_executable(amcl_glfw_runtime_input_bridge_test
     glfw_runtime_input_bridge_test.cpp
+    # 兼容键鼠边沿和待交付的末松键由真实来源账本归约。与触控组合回归共用生产实现，
+    # 不能在宿主替身中吞掉按键或令每次取消都直接成功。
+    ../../input/source/source_control.cpp
+    ../../platform/external_held_registry.cpp
+    ../../platform/external_held_edge_router.cpp
+    ../../platform/legacy_output_runtime.cpp
+    ../../platform/legacy_physical_edge_router.cpp
     ../../platform/input_ledger.cpp
     ../../platform/legacy_ring_discontinuity.cpp
     ../../glfw/input_bridge_ohos.c
@@ -1344,6 +1364,9 @@ target_include_directories(amcl_glfw_runtime_input_bridge_test PRIVATE
     stubs
 )
 target_compile_features(amcl_glfw_runtime_input_bridge_test PRIVATE cxx_std_17)
+# POSIX 上真实 owner 描述符需要能查到可执行文件中导出的 getter。
+set_target_properties(amcl_glfw_runtime_input_bridge_test PROPERTIES ENABLE_EXPORTS ON)
+target_link_libraries(amcl_glfw_runtime_input_bridge_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_definitions(amcl_glfw_runtime_input_bridge_test PRIVATE
     AMCL_INPUT_BRIDGE_HOST_TESTING
     EVENT_WINDOW_SIZE=8
@@ -1581,17 +1604,17 @@ find_program(AMCL_SDL_NODE_EXECUTABLE NAMES node node.exe)
 if(NOT AMCL_SDL_NODE_EXECUTABLE)
     message(FATAL_ERROR "Node is required to extract the canonical SDL presentation helper")
 endif()
-set(AMCL_SDL_PRESENTATION_PATCH "${AMCL_SDL_PROJECT_ROOT}/prebuilt/sdl3/patches/0012-openharmony-presentation-session.patch")
+set(AMCL_SDL_PRESENTATION_SERIES "${AMCL_SDL_PROJECT_ROOT}/prebuilt/sdl3/upstream/series")
 set(AMCL_SDL_PRESENTATION_EXTRACTOR "${AMCL_SDL_PROJECT_ROOT}/scripts/extract-sdl3-presentation-header.mjs")
 set(AMCL_SDL_PRESENTATION_INCLUDE "${CMAKE_CURRENT_BINARY_DIR}/sdl-presentation-generated")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${AMCL_SDL_PRESENTATION_PATCH}" "${AMCL_SDL_PRESENTATION_EXTRACTOR}")
+    "${AMCL_SDL_PRESENTATION_SERIES}" "${AMCL_SDL_PRESENTATION_EXTRACTOR}")
 # header 的后续修改来自完整补丁 series；修改任意后续 patch 都必须重新抽取，防止测旧头。
-file(GLOB AMCL_SDL_PRESENTATION_SERIES_PATCHES CONFIGURE_DEPENDS "${AMCL_SDL_PROJECT_ROOT}/prebuilt/sdl3/patches/*.patch")
+file(GLOB AMCL_SDL_PRESENTATION_SERIES_PATCHES CONFIGURE_DEPENDS "${AMCL_SDL_PROJECT_ROOT}/prebuilt/sdl3/upstream/*.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    ${AMCL_SDL_PRESENTATION_SERIES_PATCHES} "${AMCL_SDL_PROJECT_ROOT}/prebuilt/sdl3/patches/series")
+    ${AMCL_SDL_PRESENTATION_SERIES_PATCHES} "${AMCL_SDL_PROJECT_ROOT}/prebuilt/sdl3/upstream/series")
 execute_process(COMMAND "${AMCL_SDL_NODE_EXECUTABLE}" "${AMCL_SDL_PRESENTATION_EXTRACTOR}"
-    --patch "${AMCL_SDL_PRESENTATION_PATCH}"
+    --series "${AMCL_SDL_PRESENTATION_SERIES}"
     --output "${AMCL_SDL_PRESENTATION_INCLUDE}/SDL_amclpresentation.h"
     RESULT_VARIABLE AMCL_SDL_PRESENTATION_EXTRACT_RESULT)
 if(NOT AMCL_SDL_PRESENTATION_EXTRACT_RESULT EQUAL 0)

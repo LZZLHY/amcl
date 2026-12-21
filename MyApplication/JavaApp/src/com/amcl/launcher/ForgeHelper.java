@@ -14,7 +14,7 @@ import java.nio.charset.StandardCharsets;
  */
 public class ForgeHelper {
 
-    private static final String FML_CLIENT_SECTION = "[fmlClient]";
+    private static final java.util.regex.Pattern TABLE = java.util.regex.Pattern.compile("(?m)^[ \\t]*\\[");
 
     private static final String[][] EARLY_DISPLAY_KEYS = {
         {"earlyWindowControl", "false"},
@@ -87,7 +87,15 @@ public class ForgeHelper {
             String updated = patchContent(content);
 
             if (!updated.equals(content)) {
-                Files.write(tomlPath, updated.getBytes(StandardCharsets.UTF_8));
+                // Java 兜底也只原子发布完整文本，原件发生变化则交还控制，不覆盖后到的编辑。
+                if (Files.isSymbolicLink(tomlPath) || (Files.exists(tomlPath) && !Files.isWritable(tomlPath))) return;
+                Path temporary = Files.createTempFile(configDir, ".amcl-fml-", ".tmp");
+                try {
+                    Files.write(temporary, updated.getBytes(StandardCharsets.UTF_8));
+                    if (Files.exists(tomlPath) && !java.util.Arrays.equals(Files.readAllBytes(tomlPath), content.getBytes(StandardCharsets.UTF_8))) return;
+                    Files.move(temporary, tomlPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } finally { Files.deleteIfExists(temporary); }
                 System.out.println("[ForgeHelper] Patched: " + tomlPath);
             }
         } catch (IOException e) {
@@ -115,7 +123,7 @@ public class ForgeHelper {
 
         // 删除历史上误加的 [fmlClient] 段头（Forge 扁平 schema 下它是非法的，会让 Forge
         // 判定 "not correct" 并把我们段内的 key 一并丢弃 → 重置为默认 true）。
-        result = result.replace(FML_CLIENT_SECTION + "\n", "").replace(FML_CLIENT_SECTION, "");
+        result = result.replaceAll("(?m)^[ \\t]*\\[fmlClient\\][ \\t]*(?:#[^\\n]*)?\\r?\\n?", "");
 
         // 以顶层（扁平）方式设置每个 key
         for (String[] kv : EARLY_DISPLAY_KEYS) {
@@ -125,21 +133,13 @@ public class ForgeHelper {
         return result;
     }
 
-    /**
-     * 顶层（扁平）设置 key = value。
-     * key 已存在（任意位置的顶层行）→ 原地替换；不存在 → 追加到末尾（扁平文件末尾即顶层）。
-     */
+    /** 仅替换顶层全部重复键，配置中其他表的同名键不属于 Forge 的全局设置。 */
     private static String upsertKey(String content, String key, String value) {
-        String line = key + " = " + value;
-
-        // 匹配 "key = ..." 或 "key=..."（行首，允许前导空白）
-        String regex = "(?m)^\\s*" + key + "\\s*=.*$";
-        if (content.matches("(?s).*" + regex + ".*")) {
-            return content.replaceFirst(regex, line);
-        }
-
-        // 不存在 → 追加到末尾（扁平 fml.toml 无 section，末尾即顶层 key）
-        if (!content.endsWith("\n")) content += "\n";
-        return content + line + "\n";
+        java.util.regex.Matcher table = TABLE.matcher(content);
+        int end = table.find() ? table.start() : content.length();
+        String top = content.substring(0, end).replaceAll(
+            "(?m)^[ \\t]*" + key + "[ \\t]*=.*(?:\\r?\\n|$)", "");
+        if (!top.isEmpty() && !top.endsWith("\n")) top += "\n";
+        return top + key + " = " + value + "\n" + content.substring(end);
     }
 }

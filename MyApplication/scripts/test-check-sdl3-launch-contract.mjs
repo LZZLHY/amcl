@@ -85,8 +85,6 @@ reject('slot registration removed before JVM creation', 'source',
   'true', 'sdl-host-runtime-slot-pre-registered');
 reject('bridge publish bypass', 'source', 'publishCallbackBridgeHostV1(session) != JNI_OK',
   'false', 'bridge-descriptor-first');
-reject('patch omitted from build recipe', 'series', '\n0013-openharmony-host-runtime-ownership.patch',
-  '\n#0013-openharmony-host-runtime-ownership.patch', 'host-runtime-patch-active');
 reject('main ready removed', 'patch', '+        SDL_SetMainReady();',
   '+        /* SDL_SetMainReady(); */', 'actual-instance-main-ready');
 reject('init validation ignored', 'patch', '+    if (!SDL_AMCL_PrepareHostRuntime()) {',
@@ -94,7 +92,7 @@ reject('init validation ignored', 'patch', '+    if (!SDL_AMCL_PrepareHostRuntim
 reject('host ABI validation removed', 'patch', 'abi != 1', 'abi != 2', 'host-identity-validated-before-commit');
 reject('host PID validation removed', 'patch', 'pid != current_pid', 'false', 'host-identity-validated-before-commit');
 reject('host TID validation removed', 'patch', 'tid != current_tid', 'false', 'host-identity-validated-before-commit');
-reject('release pump thread guard removed', 'patch', 'mode < 0 || SDL_GetCurrentThreadID() != SDL_MainThreadID',
+reject('release pump thread guard removed', 'patch', 'mode < 0 || SDL_GetCurrentThreadID() != SDL_amclHostThread || SDL_amclHostThread!=SDL_MainThreadID',
   'mode < 0', 'release-pump-thread-identity');
 reject('release pump error swallowed', 'patch', '+    if (!SDL_AMCL_ValidateEventThread(true)) {',
   '+    if (false) {', 'release-pump-guard-before-consumption');

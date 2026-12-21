@@ -15,7 +15,7 @@ import {
   UnifiedDownloadAdapter, UnifiedTaskView, UnifiedTaskState, TaskCategory,
 } from '../download/UnifiedDownloadTask';
 import {
-  DownloadTask, DownloadPhase, DownloadStateModel, PhaseDetailModel, FailedFileBrief,
+  DownloadTask, DownloadPhase, DownloadStateModel, FailedFileBrief,
 } from '../download/DownloadTask';
 import { ModLoaderType, modLoaderDisplayName } from '../modloader/ModLoaderTypes';
 import { DownloadTaskRegistry } from '../download/DownloadTaskRegistry';
@@ -70,12 +70,14 @@ export class McVersionTask implements UnifiedDownloadAdapter {
    * 是字段访问，不能是方法调用返回值）。
    */
   readonly dlState: DownloadStateModel = new DownloadStateModel();
-  /** 跨阶段最大字节数（写历史时取这个，而非当前 phase 的字节）。 */
+  /** 保留峰值查询兼容性。活动记录根据已验证的交付总量单独封账。 */
   private maxBytesEver_: number = 0;
   /** 出队时确定的活动身份；与 view、底层 logger、账本和重试父身份共用，排队前为 0。 */
   get startedAtMs(): number { return this.view.startedAtMs; }
   /** 可选：每次状态变化后回调（供整合包安装转发基础版本下载的细粒度进度）。 */
   onProgress: ((v: UnifiedTaskView) => void) | null = null;
+  /** 作为整合包内部子流程时，由父任务统一通知队列，避免同一帧发出两套刷新。 */
+  embedded: boolean = false;
 
   constructor(
     gameVersion: string,
@@ -88,6 +90,7 @@ export class McVersionTask implements UnifiedDownloadAdapter {
   ) {
     this.view.id = 'mc:' + versionName;
     this.view.category = TaskCategory.MC_VERSION;
+    this.view.phaseWeighted = true;
     // 领域输入由执行owner直接消费；页面离开、排队或卡片重试均沿用同一份固定元信息。
     this.view.activityMcDir = mcDir;
     this.view.activityGameVersion = gameVersion;
@@ -105,6 +108,7 @@ export class McVersionTask implements UnifiedDownloadAdapter {
     this.dlState.versionName = versionName;
     this.dlState.phase = DownloadPhase.PREPARE;
     this.dlState.phaseDetails = this.task_.phaseDetails;
+    this.view.stages = this.task_.phaseDetails;
 
     this.task_.onStateChange = (t: DownloadTask) => this.handleStateChange_(t);
   }
@@ -114,7 +118,7 @@ export class McVersionTask implements UnifiedDownloadAdapter {
     return this.task_;
   }
 
-  /** 跨阶段最大字节（写历史用，调用方：Index.recordHistoryFromAdapter_） */
+  /** 返回曾观察到的最大工作量，供已有诊断调用方使用。 */
   getMaxBytesEver(): number {
     return this.maxBytesEver_;
   }
@@ -139,6 +143,8 @@ export class McVersionTask implements UnifiedDownloadAdapter {
   }
 
   resume(): Promise<void> {
+    // 取消后保留文件再继续时，调度器已分配新活动号。普通暂停恢复仍传回原号。
+    this.task_.setActivityId(this.startedAtMs);
     return this.task_.resume();
   }
 
@@ -161,47 +167,57 @@ export class McVersionTask implements UnifiedDownloadAdapter {
   // ============================================================
 
   private handleStateChange_(t: DownloadTask): void {
-    // 跨阶段最大字节追踪（写历史用）
-    if (t.bytesTotal > this.maxBytesEver_) this.maxBytesEver_ = t.bytesTotal;
+    const previous = this.view.state;
+    const done = t.phase === DownloadPhase.DONE;
+    // 活跃分支的统计在合并时自然归零，交付时改用全计划已验事实。公开视图和详情使用同一份结果。
+    this.view.plannedBytes = t.plannedBytes;
+    this.view.processedBytes = t.processedBytes;
+    this.view.verifiedBytes = t.verifiedBytes;
+    this.view.verifiedFiles = t.verifiedFiles;
+    this.view.receivedBytes = t.receivedBytes;
+    this.view.cachedBytes = t.cachedBytes;
+    const bytesDone = done ? t.verifiedBytes : t.bytesDone;
+    const bytesTotal = done ? t.verifiedBytes : t.bytesTotal;
+    this.maxBytesEver_ = Math.max(this.maxBytesEver_, bytesTotal, t.plannedBytes);
 
     // ---- 同步 dlState（DownloadSheet 用） ----
     this.dlState.phase = t.phase;
     this.dlState.progress = t.progress;
     this.dlState.speed = t.speed;
     this.dlState.phaseDetails = t.phaseDetails;
+    if (this.view.stages !== t.phaseDetails) this.view.stages = t.phaseDetails;
     this.dlState.etaSeconds = t.etaSeconds;
     this.dlState.durationMs = t.durationMs;
-    this.dlState.bytesDone = t.bytesDone;
-    this.dlState.bytesTotal = t.bytesTotal;
+    this.dlState.bytesDone = bytesDone;
+    this.dlState.bytesTotal = bytesTotal;
     this.dlState.errorKind = '';
     this.dlState.errorMessage = t.errorMessage || '';
-    let failed: FailedFileBrief[] = [];
-    for (let f of t.failedFileDetails) failed.push(f);
-    this.dlState.failedFiles = failed;
+    // 明细由版本任务按轮替换；普通进度不再复制数组，收齐后才一次交给详情层。
+    this.dlState.failedFiles = t.failedFileDetails;
 
     // ---- 同步 view（TaskCard 用） ----
     this.view.state = mapPhase(t.phase);
     this.view.progress = t.progress;
-    this.view.bytesDone = t.bytesDone;
-    this.view.bytesTotal = t.bytesTotal;
+    this.view.bytesDone = bytesDone;
+    this.view.bytesTotal = bytesTotal;
     this.view.etaSeconds = t.etaSeconds;
     this.view.durationMs = t.durationMs;
-    this.view.speedBps = parseSpeedBps_(t.speed);
+    this.view.speedBps = t.speedBps;
+    this.view.progressEstimated = !done && t.progressEstimated;
     this.view.errorKind = '';
     this.view.errorMessage = t.errorMessage || '';
 
-    // currentLabel：找当前 running 的阶段
-    let active = this.findActivePhase_(t.phaseDetails);
-    if (active) {
-      this.view.currentLabel = phaseLabel(active.phase);
-      if (active.total > 0) {
-        this.view.currentLabel += ' (' + active.current + ' / ' + active.total + ')';
-      }
-      this.view.filesDone = active.current;
-      this.view.filesTotal = active.total;
-    } else {
-      this.view.currentLabel = phaseLabel(t.phase);
+    // 多分支并行时卡片和整合包父任务必须看到相同的阶段与计数，不能把 JAR 字节数拼成文件数。
+    const labels: string[] = [];
+    for (const detail of t.phaseDetails) {
+      if (detail.status !== 'running') continue;
+      if (detail.phase === DownloadPhase.ASSETS && detail.total === 0) labels.push('准备游戏资源');
+      else if (detail.phase === DownloadPhase.MODLOADER) labels.push(detail.label);
+      else labels.push(phaseLabel(detail.phase));
     }
+    this.view.currentLabel = labels.length > 0 ? labels.join(' · ') : phaseLabel(t.phase);
+    this.view.filesDone = done ? t.verifiedFiles : t.filesDone;
+    this.view.filesTotal = done ? t.verifiedFiles : t.filesTotal;
 
     // 操作可用性
     let phase = t.phase;
@@ -216,7 +232,8 @@ export class McVersionTask implements UnifiedDownloadAdapter {
 
     // 通知 registry（让 stats bar / FAB 跟着刷新）
     try {
-      DownloadTaskRegistry.instance().notifyChange();
+      // 同一状态下的字段变动由 @ObjectLink 观察；只有阶段状态切换才要求重建筛选与业务投影。
+      if (!this.embedded) DownloadTaskRegistry.instance().notifyChange(previous === this.view.state && active2);
     } catch (e) {
       let err = e as Error;
       hilog.warn(0x0000, TAG, 'notifyChange threw: %{public}s', err.message);
@@ -228,33 +245,4 @@ export class McVersionTask implements UnifiedDownloadAdapter {
     }
   }
 
-  private findActivePhase_(details: PhaseDetailModel[]): PhaseDetailModel | null {
-    for (let d of details) {
-      if (d.status === 'running') return d;
-    }
-    return null;
-  }
-}
-
-/**
- * 把 "5.1 MB/s" 这样的字符串反解成字节/秒。
- * 简化实现：单位字母匹配 + 浮点解析；失败则返回 0。
- * 仅给 UI 显示用，不要求精确。
- */
-function parseSpeedBps_(speed: string): number {
-  if (!speed || speed.length === 0) return 0;
-  // 形如 "5.1 MB/s" / "356 KB/s" / "1.2 GB/s"
-  let m = speed.match(/^([\d.]+)\s*([KMGTP]?)B\/s$/i);
-  if (!m) return 0;
-  let n = parseFloat(m[1]);
-  if (isNaN(n)) return 0;
-  let unit = m[2].toUpperCase();
-  switch (unit) {
-    case 'K': return n * 1024;
-    case 'M': return n * 1024 * 1024;
-    case 'G': return n * 1024 * 1024 * 1024;
-    case 'T': return n * 1024 * 1024 * 1024 * 1024;
-    case 'P': return n * 1024 * 1024 * 1024 * 1024 * 1024;
-    default:  return n;
-  }
 }

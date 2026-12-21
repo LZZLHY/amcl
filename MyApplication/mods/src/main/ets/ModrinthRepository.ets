@@ -127,8 +127,15 @@ export class ModrinthRepository implements IRemoteModRepository {
     AppLogger.info(TAG, `search: q="${opt.query}" kind=${opt.kind} gv=${opt.gameVersion !== undefined ? opt.gameVersion : '-'}`, LOG_DOMAIN_DOWNLOAD);
 
     // 短 TTL 缓存（复用 cachedFetch 的 TTL+ETag/304）：同一搜索词/翻页在 TTL 内秒开。
-    let body = await this.cachedFetch(urls, TTL_SEARCH_MS);
-    let raw = this.parseJson<ModrinthSearchResponseRaw>(body);
+    // 先验证查询结果形状再写入 TTL/ETag。有效页面只解析一次，坏缓存只重取本次查询。
+    const raw = await this.cachedFetch<ModrinthSearchResponseRaw>(urls, TTL_SEARCH_MS, (body: string): ModrinthSearchResponseRaw => {
+      const value = this.parseJson<ModrinthSearchResponseRaw>(body);
+      if (!value || !Array.isArray(value.hits) || !Number.isSafeInteger(value.total_hits) || value.total_hits < 0 ||
+        !Number.isSafeInteger(value.offset) || value.offset < 0 || !Number.isSafeInteger(value.limit) || value.limit <= 0) {
+        throw new ModRepoError(ModSource.MODRINTH, ModRepoErrorKind.PARSE, '搜索结果格式无效');
+      }
+      return value;
+    });
     let hits: RemoteProject[] = [];
     for (let h of raw.hits) {
       try { hits.push(mapModrinthHit(h)); }
@@ -149,8 +156,11 @@ export class ModrinthRepository implements IRemoteModRepository {
   async getProject(idOrSlug: string): Promise<RemoteProject> {
     this.assertReady();
     let urls = buildProjectUrl(idOrSlug, this.mode());
-    let body = await this.cachedFetch(urls, TTL_PROJECT_MS);
-    let raw = this.parseJson<ModrinthProjectRaw>(body);
+    const raw = await this.cachedFetch<ModrinthProjectRaw>(urls, TTL_PROJECT_MS, (body: string): ModrinthProjectRaw => {
+      const value = this.parseJson<ModrinthProjectRaw>(body);
+      if (!value || typeof value.id !== 'string' || !value.id) throw new ModRepoError(ModSource.MODRINTH, ModRepoErrorKind.PARSE, '资源元数据格式无效');
+      return value;
+    });
     return mapModrinthProject(raw);
   }
 
@@ -166,8 +176,11 @@ export class ModrinthRepository implements IRemoteModRepository {
     this.assertReady();
     if (ids.length === 0) return [];
     let urls = buildProjectsByIdsUrl(ids, this.mode());
-    let body = await this.cachedFetch(urls, TTL_SEARCH_MS);
-    let arr = this.parseJson<ModrinthProjectRaw[]>(body);
+    const arr = await this.cachedFetch<ModrinthProjectRaw[]>(urls, TTL_SEARCH_MS, (body: string): ModrinthProjectRaw[] => {
+      const value = this.parseJson<ModrinthProjectRaw[]>(body);
+      if (!Array.isArray(value)) throw new ModRepoError(ModSource.MODRINTH, ModRepoErrorKind.PARSE, '资源元数据格式无效');
+      return value;
+    });
     let result: RemoteProject[] = [];
     for (let raw of arr) {
       try { result.push(mapModrinthProject(raw)); }
@@ -187,8 +200,11 @@ export class ModrinthRepository implements IRemoteModRepository {
   ): Promise<RemoteVersion[]> {
     this.assertReady();
     let urls = buildVersionsUrl(projectId, loaders, gameVersions, this.mode());
-    let body = await this.cachedFetch(urls, TTL_VERSIONS_MS);
-    let arr = this.parseJson<ModrinthVersionRaw[]>(body);
+    const arr = await this.cachedFetch<ModrinthVersionRaw[]>(urls, TTL_VERSIONS_MS, (body: string): ModrinthVersionRaw[] => {
+      const value = this.parseJson<ModrinthVersionRaw[]>(body);
+      if (!Array.isArray(value)) throw new ModRepoError(ModSource.MODRINTH, ModRepoErrorKind.PARSE, '资源元数据格式无效');
+      return value;
+    });
     let result: RemoteVersion[] = [];
     let mode = this.mode();
     for (let v of arr) result.push(mapModrinthVersion(v, mode));
@@ -202,8 +218,11 @@ export class ModrinthRepository implements IRemoteModRepository {
   async getVersion(versionId: string): Promise<RemoteVersion> {
     this.assertReady();
     let urls = buildVersionUrl(versionId, this.mode());
-    let body = await this.cachedFetch(urls, TTL_VERSION_MS);
-    let raw = this.parseJson<ModrinthVersionRaw>(body);
+    const raw = await this.cachedFetch<ModrinthVersionRaw>(urls, TTL_VERSION_MS, (body: string): ModrinthVersionRaw => {
+      const value = this.parseJson<ModrinthVersionRaw>(body);
+      if (!value || typeof value.id !== 'string' || !value.id) throw new ModRepoError(ModSource.MODRINTH, ModRepoErrorKind.PARSE, '资源元数据格式无效');
+      return value;
+    });
     return mapModrinthVersion(raw, this.mode());
   }
 
@@ -264,18 +283,22 @@ export class ModrinthRepository implements IRemoteModRepository {
   }
 
   /** 带 TTL + ETag/304 的 GET；命中新鲜缓存直接返回 */
-  private async cachedFetch(urls: UrlSet, ttlMs: number): Promise<string> {
+  private async cachedFetch<T>(urls: UrlSet, ttlMs: number, decode: (body: string) => T): Promise<T> {
     // 修复：用户偏好 cacheRemoteMeta=off 时退化为无缓存请求
     if (!this.cacheEnabledProvider_()) {
-      return this.fetchText(urls);
+      return decode(await this.fetchText(urls));
     }
     // 1. TTL 内直接返回
     let cached = this.cacheStore_.get(urls.primary, ttlMs);
-    if (cached !== null) return cached;
+    let invalid = false;
+    if (cached !== null) {
+      try { return decode(cached); }
+      catch (_) { invalid = true; }
+    }
 
     // 2. TTL 过期但 meta 还在 → 条件请求
     let reqHeaders: Record<string, string> = { 'User-Agent': this.userAgent_ };
-    let meta = this.cacheStore_.getMeta(urls.primary);
+    let meta = invalid ? null : this.cacheStore_.getMeta(urls.primary);
     if (meta !== null) {
       let cond = buildConditionalRequest(meta);
       let keys = Object.keys(cond);
@@ -292,10 +315,12 @@ export class ModrinthRepository implements IRemoteModRepository {
       // 304：用缓存 body + touch
       if (resp.statusCode === 304) {
         let body = this.cacheStore_.getBody(urls.primary);
-        if (body !== null) {
-          this.cacheStore_.touch(urls.primary);
-          AppLogger.info(TAG, `cache 304 hit: ${urls.primary}`, LOG_DOMAIN_DOWNLOAD);
-          return body;
+        if (body !== null && !invalid && meta !== null) {
+          try {
+            const value = decode(body);
+            this.cacheStore_.touch(urls.primary);
+            return value;
+          } catch (_) { /* 无法解析的缓存不续期，改用一次无条件读取。 */ }
         }
         // 304 但磁盘 body 读不到（极端），走一次无条件 GET
         AppLogger.warn(TAG, `304 but body missing; force reload: ${urls.primary}`, null, LOG_DOMAIN_DOWNLOAD);
@@ -305,8 +330,9 @@ export class ModrinthRepository implements IRemoteModRepository {
         let resp2 = await this.downloadManager_.fetchTextEx(
           reloadUrls.primary, reloadUrls.mirrors, FETCH_TIMEOUT_SECONDS, reqPlain, undefined, true);
         if (resp2.statusCode >= 200 && resp2.statusCode < 300) {
+          const decoded = decode(resp2.body);
           this.cacheStore_.put(urls.primary, resp2.body, resp2.headers);
-          return resp2.body;
+          return decoded;
         }
         throw new ModRepoError(ModSource.MODRINTH, ModRepoErrorKind.HTTP_SERVER,
           '304 reload HTTP ' + resp2.statusCode, resp2.statusCode);
@@ -314,8 +340,9 @@ export class ModrinthRepository implements IRemoteModRepository {
 
       // 200：写缓存 + 返回
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        const decoded = decode(resp.body);
         this.cacheStore_.put(urls.primary, resp.body, resp.headers);
-        return resp.body;
+        return decoded;
       }
 
       // 其他非 2xx

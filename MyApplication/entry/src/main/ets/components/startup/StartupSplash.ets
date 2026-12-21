@@ -44,6 +44,8 @@ class StartupFrameCallback extends FrameCallback {
 @Component
 export struct StartupSplash {
   @Prop @Watch('onInputChanged_') ready: boolean = false;
+  // 壁纸只约束开始淡出的时机，不能代替业务成功，也不影响快速聚合的选择。
+  @Prop @Watch('onInputChanged_') sceneReady: boolean = true;
   @Prop @Watch('onInputChanged_') failed: boolean = false;
   @Prop @Watch('onInputChanged_') isDark: boolean = false;
   @Prop @Watch('onActiveChanged_') active: boolean = true;
@@ -189,7 +191,8 @@ export struct StartupSplash {
       }
     }
     const assemblyDone: boolean = this.reducedMotion ? this.elapsedMs_ >= 160 : this.elapsedMs_ >= AXE_ASSEMBLY_MS;
-    if (assemblyDone && this.ready && !this.failed && this.exitStartedMs_ < 0) {
+    if (this.exitStartedMs_ < 0 && this.assemblyClock_.canReveal(
+      assemblyDone && this.ready && !this.failed, this.sceneReady, this.foregroundMs_)) {
       this.exitStartedMs_ = this.elapsedMs_;
       this.exitStartedForegroundMs_ = this.foregroundMs_;
       this.exitingUi_ = true;

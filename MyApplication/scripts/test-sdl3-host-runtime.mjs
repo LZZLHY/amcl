@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * 编译并执行 SDL 宿主归属回归：输入只来自 pinned SDL.c 和下游 0013 补丁。
+ * 编译并执行 SDL 宿主归属回归：输入只来自 锁定的上游 SDL.c 和实际窗口库补丁。
  * 不改第三方源码树、不构建共享 SDL/HAP；测试抽取真实 InitSubSystem、递归计数和
  * host-runtime 函数，仅以宿主桩替代设备子系统，检验初始化入口和失败回滚顺序。
  * --repo 严格指定含锁定 commit 的只读 SDL 仓库；默认无仓库时采用逐字节冻结的上游
  * fixture，--fixture-only 强制离线路径。任何输入损坏或缺编译器均失败，不降级为 PASS。
  */
 // 临时夹具及其清理边界统一使用外部宿主测试区，不修改系统 TEMP，也不回退到源码目录。
+import { readWindowPatches, readSdl3SourceCopies } from './sdl3-patchset-digest.mjs';
 import { workspaceTempRoot } from './lib/workspace-paths.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,14 +20,12 @@ import { loadSdlHostFixture, selectSdlHostSourceRepo, testSdlHostSourceRejection
   verifySdlHostFixture } from './lib/sdl3-host-runtime-sources.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const patchName = '0013-openharmony-host-runtime-ownership.patch';
-const patchFile = path.join(root, 'prebuilt/sdl3/patches', patchName);
 const repoArg = process.argv.indexOf('--repo');
 assert.ok(repoArg < 0 || (process.argv[repoArg + 1] && !process.argv[repoArg + 1].startsWith('--')), '--repo 必须带目录');
 const repo = selectSdlHostSourceRepo({
   explicitRepo: repoArg >= 0 ? path.resolve(process.argv[repoArg + 1]) : undefined,
   fixtureOnly: process.argv.includes('--fixture-only'),
-  candidates: [path.join(root, 'prebuilt/sdl3/sdl3_src'), path.resolve(root, '../sdl3-ohos')],
+  candidates: [path.join(root, 'prebuilt/sdl3/sdl3_src')],
 });
 const pin = fs.readFileSync(path.join(root, 'deps.lock'), 'utf8')
   .match(/^\[sdl3-native\]\s*$[\s\S]*?^commit\s*=\s*([a-f0-9]{40})/m)?.[1];
@@ -59,7 +58,7 @@ function patchedFile(patch, name, original) {
     const after = lines.filter((line) => !line.startsWith('-')).map((line) => line.slice(1)).join('\n') + '\n';
     assert.ok(output.includes(before), `hunk 必须匹配实际基线 ${name}: ${before.slice(0, 90)}`);
     assert.equal(output.indexOf(before), output.lastIndexOf(before), 'hunk 旧正文必须唯一');
-    output = output.replace(before, after);
+    output = output.replace(before, () => after);
   }
   return output;
 }
@@ -100,8 +99,7 @@ function compilerEnvironment() {
   return { compiler: 'cl.exe', env, msvc: true };
 }
 
-const patch = fs.readFileSync(patchFile, 'utf8').replace(/\r\n/g, '\n');
-assert.ok(fs.readFileSync(path.join(root, 'prebuilt/sdl3/patches/series'), 'utf8').split(/\r?\n/).includes(patchName));
+const patch = readWindowPatches(root).map(entry => entry.text).join('\n');
 const header = patchedFile(patch, 'src/core/openharmony/SDL_amclhostruntime.h', null);
 const fixture = loadSdlHostFixture(root, pin);
 testSdlHostSourceRejections(fixture, pin);
@@ -119,17 +117,21 @@ const core = patchedFile(patch, 'src/SDL.c', original);
 const events = patchedFile(patch, 'src/events/SDL_events.c', sources.get('src/events/SDL_events.c').toString('utf8'));
 const init = extractFunction(core, 'SDL_InitSubSystem');
 const pump = extractFunction(events, 'SDL_PumpEventsInternal');
-assert.ok(init.indexOf('SDL_AMCL_PrepareHostRuntime()') < init.indexOf('if (!SDL_MainIsReady)'));
-assert.ok(pump.indexOf('SDL_AMCL_ValidateEventThread(true)') < pump.indexOf('SDL_assert(SDL_IsMainThread())'));
+function assertBefore(source, earlier, later) {
+  const first = source.indexOf(earlier);
+  assert.ok(first >= 0 && source.indexOf(later) > first, earlier + ' must precede ' + later);
+}
+assertBefore(init, 'SDL_AMCL_PrepareHostRuntime()', 'if (!SDL_MainIsReady)');
+assertBefore(pump, 'SDL_AMCL_ValidateEventThread(true)', 'SDL_assert(SDL_IsMainThread())');
 const wait = extractFunction(events, 'SDL_WaitEventTimeoutNS');
-assert.ok(wait.indexOf('SDL_AMCL_ValidateEventThread(false)') < wait.indexOf('if (timeoutNS > 0)'));
-assert.ok(wait.indexOf('SDL_AMCL_ValidateEventThread(false)') < wait.indexOf('SDL_PeepEventsInternal('));
-assert.ok(extractFunction(core, 'SDL_Quit').indexOf('SDL_AMCL_RetireHostRuntime()') < extractFunction(core, 'SDL_Quit').indexOf('SDL_bInMainQuit = true'));
+assertBefore(wait, 'SDL_AMCL_ValidateEventThread(false)', 'if (timeoutNS > 0)');
+assertBefore(wait, 'SDL_AMCL_ValidateEventThread(false)', 'SDL_PeepEventsInternal(');
+assertBefore(extractFunction(core, 'SDL_Quit'), 'SDL_AMCL_RetireHostRuntime()', 'SDL_bInMainQuit = true');
 assert.ok(!/JNI_OnLoad|dlopen\s*\(|__attribute__\s*\(\(constructor/.test(header + core.slice(core.indexOf('static AMCL_SdlHostRuntime'), core.indexOf('// Private helper to increment'))));
 
 const productionFunctions = [
-  'SDL_AMCL_HostError', 'SDL_AMCL_PrepareHostRuntime', 'SDL_AMCL_RetireHostRuntime',
-  'SDL_AMCL_ValidateEventThread', 'SDL_IncrementSubsystemRefCount', 'SDL_DecrementSubsystemRefCount',
+  'SDL_AMCL_CheckProcess', 'SDL_AMCL_HostError', 'SDL_AMCL_AllowVideo', 'SDL_AMCL_PrepareHostRuntime', 'SDL_AMCL_RetireHostRuntime',
+  'SDL_AMCL_ValidateEventThread', 'SDL_AMCL_InitCommit', 'SDL_IncrementSubsystemRefCount', 'SDL_DecrementSubsystemRefCount',
   'SDL_ShouldInitSubsystem', 'SDL_InitOrIncrementSubsystem', 'SDL_SetMainReady', 'SDL_InitSubSystem', 'SDL_Init',
 ].map((name) => extractFunction(core, name)).join('\n\n');
 const harness = fs.readFileSync(path.join(root, 'prebuilt/sdl3/tests/host-runtime-test.cpp'), 'utf8');
@@ -137,6 +139,10 @@ assert.equal(harness.split('/* AMCL_PRODUCTION_FUNCTIONS */').length, 2);
 const temporary = fs.mkdtempSync(path.join(workspaceTempRoot(), 'amcl-sdl-host-'));
 try {
   fs.writeFileSync(path.join(temporary, 'SDL_amclhostruntime.h'), header);
+  const sourceCopy = readSdl3SourceCopies(root).find(row => row.destination === 'src/video/openharmony/sdl_aux_runtime_abi.h');
+  assert.ok(sourceCopy, '宿主测试须使用主窗口库实际同步的 ABI 头');
+  const auxiliaryAbi = fs.readFileSync(path.join(root, sourceCopy.file), 'utf8').replace(/\r\n/g, '\n');
+  fs.writeFileSync(path.join(temporary, 'sdl_aux_runtime_abi.h'), auxiliaryAbi);
   fs.writeFileSync(path.join(temporary, 'host-runtime-test.cpp'), harness.replace('/* AMCL_PRODUCTION_FUNCTIONS */', productionFunctions));
   const compiler = compilerEnvironment();
   const executable = path.join(temporary, compiler.msvc ? 'host-runtime-test.exe' : 'host-runtime-test');

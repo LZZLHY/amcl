@@ -5,7 +5,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "amcl-prebuilts",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "curl_sha256": "PENDING",
@@ -28,12 +28,12 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "cacert",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
-        "sha256": "b6e66569cc3d438dd5abe514d0df50005d570bfc96c14dca8f768d020cb96171",
+        "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
         "upstream": "https://curl.se/ca/cacert.pem",
-        "version": "2026-02-11"
+        "version": "2026-12-03"
       },
       "id": "deps-lock:cacert",
       "kind": "dependency-lock-section",
@@ -44,8 +44,32 @@
       "authority": {
         "normalization": "lf",
         "path": "deps.lock",
+        "section": "curl-native",
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
+      },
+      "declared": {
+        "curl_source_sha256": "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5",
+        "curl_version": "8.23.0",
+        "hap_stripped_sha256": "32d7e56b30decf344f27aa780a180489224403bdde6564b36ae051845b5fbb28",
+        "headers_sha256": "fe2d9f6c1fe3ebbe2cd8db1530ec39369bbe0c6b74f842a8415b157d2bd51d79",
+        "nghttp2_source_sha256": "c0f55121d88650e4b9227aec28cebaf664d2417ca60fe70be0f8d38829f52116",
+        "nghttp2_version": "1.71.0",
+        "openssl_source_sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+        "openssl_version": "3.5.10",
+        "sha256": "d84593f683af3290d3113ccead53176882d2dd530d22b90b0b693e4b874d0169",
+        "size": "6564048"
+      },
+      "id": "deps-lock:curl-native",
+      "kind": "dependency-lock-section",
+      "rebuildValidation": "not-performed-by-this-tool",
+      "sourceIdentity": "not-proven"
+    },
+    {
+      "authority": {
+        "normalization": "lf",
+        "path": "deps.lock",
         "section": "dyncall-native",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "source": "https://dyncall.org/r1.0/dyncall-1.0.tar.gz",
@@ -60,8 +84,30 @@
       "authority": {
         "normalization": "lf",
         "path": "deps.lock",
+        "section": "freetype-native",
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
+      },
+      "declared": {
+        "commit": "37515cf56ba3349656049edbed89ffc6f6466f2d",
+        "hap_sha256": "a4a7c0565a526d12d1aa70d34b3dbad1310639db0cdc37436b18e8778867cc44",
+        "hap_size": "754568",
+        "sha256": "a4a7c0565a526d12d1aa70d34b3dbad1310639db0cdc37436b18e8778867cc44",
+        "size": "754568",
+        "source_sha256": "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5",
+        "source_url": "https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freetype-2.15.0.tar.xz",
+        "version": "2.15.0"
+      },
+      "id": "deps-lock:freetype-native",
+      "kind": "dependency-lock-section",
+      "rebuildValidation": "not-performed-by-this-tool",
+      "sourceIdentity": "commit-declared"
+    },
+    {
+      "authority": {
+        "normalization": "lf",
+        "path": "deps.lock",
         "section": "gl4es",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "144d0dc79855b392e5256dd15fb2dbdedb17141a",
@@ -79,7 +125,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "jemalloc-native",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "81034ce1f1373e37dc865038e1bc8eeecf559ce8",
@@ -101,7 +147,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "jna-runtime",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "manifest": "prebuilt/jna/manifest.json",
@@ -117,7 +163,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "libdrm",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "repo": "https://gitlab.freedesktop.org/mesa/drm.git",
@@ -134,31 +180,31 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "lwjgl-jars",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
-        "lwjgl-egl_sha256": "364e3902337832f7629c6fb7c2b776164f704e295837bd694e27866a488f5732",
-        "lwjgl-freetype_sha256": "cd086dcc53bf9897589a446b58bb990dfaa48136b72ac987e0a757803b9096b7",
-        "lwjgl-glfw_sha256": "2bfd995b5dcc6f707e1f14c10f9b53b7ca43b49e26293b811746acdc44d7a174",
+        "lwjgl-egl_sha256": "a5736907eaae84cca2a20881bc81c32463538dbb1ba5a0d0161a24f3d8399213",
+        "lwjgl-freetype_sha256": "b331b9d2a29c1b330c3887d33c14dab9d7eed3f763bb8f5ca559eec02d73f075",
+        "lwjgl-glfw_sha256": "2a60dbe93711632129a2ce6aa7e073aa58fa5450a88cde48a6af0a4dfeed606d",
         "lwjgl-host-natives-linux_sha256": "eb88f7341461174ec2084c41c0e1bfeeed957158e59ed55d9c34a13efcbe2665",
         "lwjgl-host-natives-windows_sha256": "8e48cf335d308a84d7e782f001a5a89fdc9a30766e82a9056f30300bdff70d01",
-        "lwjgl-jemalloc_sha256": "c5d535f251e5960070c2b9dc0cf8e373c8c2f14046c211f5c0a51fa6c970a164",
-        "lwjgl-nanovg_sha256": "a124e9aa149355fb735b00a5cd9c42dcc43b6501ca1060cc00f4e1db16001284",
-        "lwjgl-openal_sha256": "ec67efd3ec98fd4a6f1cb2fa41e6c9a1493ee167d23ca27d394597b9a06d020c",
-        "lwjgl-opengl_sha256": "b8c655fce5ccb5780287a5bae15cf32353582e76c44f1c77ea2d8fd27f1e1a67",
-        "lwjgl-opengles_sha256": "a11c384eb6b30bc40dfc87772343fb042dffc37b3bcf914042dc5a5eff3a624e",
-        "lwjgl-sdl_sha256": "4acb736e7b2ab0d1b84b651ebac7a5405e25ce7252e830edc647c846bf4eb775",
-        "lwjgl-shaderc_sha256": "aa66fba33fe8a9cef4aea46c515cbcfc1974acf3017506d5b9d840caec6e6cad",
-        "lwjgl-spng_sha256": "9382bda2026fbfe4ddc5246abab6aa0d3d5e7fc59a196bb98e936aa2f9186633",
-        "lwjgl-spvc_sha256": "cd408d04011beadb6edc4e435438021b05f74f0fbc7be31b244d1e5666c5f3db",
-        "lwjgl-stb_sha256": "6ee0b57fb8107e8ae961b981a262d96b97b88eff3ac86b8eb6f55362fbbfd82e",
-        "lwjgl-tinyfd_sha256": "2f7a1b33917e753194e0a429a841ed5a272870d04c948b9abf30b86043bb7c48",
-        "lwjgl-vma_sha256": "8b10a8eb44daba950b453e75388473d4a72f6e5a59a8cfbb2746d777945a7d78",
-        "lwjgl-vulkan_sha256": "373282b9e652ddc36c7cbacb659c889ce071c9fcf7c50ed7077f367c2648fbf3",
-        "lwjgl_sha256": "980072f45e9ece70d77ce8c8c4299075b2f36fa25c3b17b4e98090f7de75d639",
+        "lwjgl-jemalloc_sha256": "f34062b6489454f7e2c3bf5979e37667e62c7c85cd00f73760f441557cb1978a",
+        "lwjgl-nanovg_sha256": "ee560986daef10003c6e2b01738f1489c033897d47949aabf39802a0ecf87c9a",
+        "lwjgl-openal_sha256": "4a0049c8554d6890718fee76507572f2f9f8f3f6144d25d7d2ea76bccc2d9605",
+        "lwjgl-opengl_sha256": "a92cf30f25b6fb6066f3508511f83c5c4fe2a0cff14fc2e7373bc1f6c726374f",
+        "lwjgl-opengles_sha256": "b04d19ca16c17f9a9083294a398aef904e69ca9fc41ffaa1087f5d1b2c5e4318",
+        "lwjgl-sdl_sha256": "dcb33abcbd946553176bb668be80d7adc60cb9d919ab5c71fb01fc51cacc4c8f",
+        "lwjgl-shaderc_sha256": "82c7b5270d2c78458f5720c639459710c8f086ca050eea9ab0c44256fee7a626",
+        "lwjgl-spng_sha256": "41d6295f9b0719709a2676bcd34efd811f0255dc549740852b6cdc1f44a5cb69",
+        "lwjgl-spvc_sha256": "d737eba8512caa2f53db7a8dbea4c08d9c3d94493bb0a244e6d64af95541f742",
+        "lwjgl-stb_sha256": "544753f5e49c53580949b9f1fc341f0e434991303c93d5a428fbaafaacc2cd69",
+        "lwjgl-tinyfd_sha256": "c05382c17c2e107eecd2b11f65d84b7cd7061ed89f33226d7223db66785f3ced",
+        "lwjgl-vma_sha256": "254162ef94bd213663a417368902ea916d51e0e0fa3054d07ea0ce9a8b7ac9e6",
+        "lwjgl-vulkan_sha256": "acdb40767775ed1223dc3b2a8c9d3ce740c9e3c4af074444ce2dfe2ea9ba62e0",
+        "lwjgl_sha256": "46eeca5471833c3cf5da3c1da015b41e3bb3eb16dd3da03f366886da10096751",
         "maven_base": "https://repo1.maven.org/maven2/org/lwjgl",
         "modules": "lwjgl,lwjgl-glfw,lwjgl-opengl,lwjgl-stb,lwjgl-tinyfd,lwjgl-nanovg,lwjgl-openal,lwjgl-vulkan,lwjgl-egl,lwjgl-opengles,lwjgl-freetype,lwjgl-shaderc,lwjgl-spvc,lwjgl-vma,lwjgl-sdl,lwjgl-spng,lwjgl-jemalloc",
-        "version": "3.4.2"
+        "version": "3.4.3"
       },
       "id": "deps-lock:lwjgl-jars",
       "kind": "dependency-lock-section",
@@ -170,7 +216,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "lwjgl-jars-322",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "lwjgl-glfw_sha256": "ef279cdaeede4ca344e756a56f85a85cbd039f7931011975672dc1b900b59c8f",
@@ -194,28 +240,30 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "lwjgl-natives",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
-        "commit": "32593afe25e2f1394c3425673f1b71a0122f5cd4",
+        "commit": "30fac9b95f99cda97312232be25ba55297bf9951",
+        "libffi_source_sha256": "7da3e2d9a171eb0a038f592ecad3ff2bb2550f3496d87b3b29ad0cf4430c0db4",
+        "libffi_version": "3.8.0",
         "liblwjgl_nanovg_sha256": "9b5af83f5a8cf3811ae528fc0f5a80913648036f7bdaaaca53514279764ad227",
         "liblwjgl_nanovg_size": "271312",
-        "liblwjgl_opengl_sha256": "1581bffd7202faebcdcfd4ff6e91014167fc1dddece18cf5680e6a85bdfa2057",
-        "liblwjgl_opengl_size": "343472",
+        "liblwjgl_opengl_sha256": "53a99ae25d071fb003f4bdcbbe23628d943bbff636f04771c7a9e80fe57c493c",
+        "liblwjgl_opengl_size": "345072",
         "liblwjgl_opengles_sha256": "24a2c65bea36d777a6056a4d78c8f441810c133c6dd24d2dd2dcd76220414acc",
         "liblwjgl_opengles_size": "120648",
-        "liblwjgl_sha256": "b996377b2048e8b5933f3c4d0529c1904653dd21abd45c97c953660ba49b16d7",
-        "liblwjgl_size": "496200",
-        "liblwjgl_spng_sha256": "ed87489f0651feeaf268531664fda150df4e8399d73baa3ea3c0ebccfbed95d5",
-        "liblwjgl_spng_size": "154352",
-        "liblwjgl_stb_sha256": "77344c86be745893be35c9653063f230f8e72d97dc1a10d61f3130d0037bc44f",
-        "liblwjgl_stb_size": "413864",
+        "liblwjgl_sha256": "4e74d61c7c40163ab32597757fa8f8237d7f494192586d82fffb97ce8056bb2a",
+        "liblwjgl_size": "496456",
+        "liblwjgl_spng_sha256": "b07d7b6dbf84271657c342d192bcfc1739fd1a1bc1e696a1eb6690d9423a76f9",
+        "liblwjgl_spng_size": "155432",
+        "liblwjgl_stb_sha256": "7f2b9283ad8e30b467d293e1d178876ee182e61429713700c7337f2681862067",
+        "liblwjgl_stb_size": "444336",
         "liblwjgl_tinyfd_sha256": "adbd009a4e9d0b739c5ecd5d987529c8c95a5d74bc7e05de75b31a5c4dc45ba2",
         "liblwjgl_tinyfd_size": "48672",
         "liblwjgl_vma_sha256": "01099dfe0f61192b0860267ca927356e9b256aadfb207b7648762a844ac0a317",
         "liblwjgl_vma_size": "146216",
         "repo": "https://github.com/LWJGL/lwjgl3.git",
-        "tag": "3.4.2",
+        "tag": "3.4.3",
         "upstream": "https://github.com/LWJGL/lwjgl3.git"
       },
       "id": "deps-lock:lwjgl-natives",
@@ -228,7 +276,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "lwjgl-natives-322",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "e41032b23adb2d494e2c492777e99e5d9697a860",
@@ -249,7 +297,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "mc-ohos-resources",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "asset": "jdk17-ohos-full-v5.zip",
@@ -267,7 +315,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "mc-ohos-resources-21",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "asset": "jdk21-ohos-full-v7.zip",
@@ -285,7 +333,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "mc-ohos-resources-25",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "asset": "jdk25-ohos-full-v2.zip",
@@ -303,7 +351,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "mc-ohos-resources-8",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "asset": "jdk8-ohos-full-v4.zip",
@@ -321,7 +369,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "mesa-zink",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "769e51468b49b2a42f0a0eaf71cf9eed5ff4e5de",
@@ -341,14 +389,15 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "mobilegl",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
-        "base_commit": "0d2fceab0eb0776b8e9c10903b50572579de8cc3",
-        "branch": "amcl/ohos-hwc",
-        "commit": "b8139cdd1240143e9a50410184d69635dc263d24",
-        "libmobilegl_stripped_sha256": "c9560e3cf59dcede87828dba8cf50f6fe320c188c5c4ae56feea44466f202661",
-        "libmobilegl_unstripped_sha256": "3ff36a411902b1a0cb32b905e1bc4774461c8f56d73695bc28e47124181b18db",
+        "base_commit": "a54c7b49c9d89d7fe19ab6eaab1e5f0ef26c0ee1",
+        "branch": "amcl/v26.11-alpha.2-ohos-geometry",
+        "commit": "a44c60eba8e06623a9650dc8364e4fdbb061880b",
+        "libmobilegl_stripped_sha256": "16dc384cfd1f1a1f683daa5c9cab4f4d68a1515fe5bf98727abdc92ff3afc76f",
+        "libmobilegl_unstripped_sha256": "ad86043feb76ad603135e355e9e697ab5abac0c8d523321594b44d2806b47b18",
+        "release_tag": "v26.11-alpha.2",
         "repo": "https://github.com/LZZLHY/MobileGL.git",
         "spirv_headers_commit": "2a611a970fdbc41ac2e3e328802aed9985352dca",
         "spirv_tools_commit": "33e02568181e3312f49a3cf33df470bf96ef293a",
@@ -366,30 +415,30 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "mobileglues",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "android_plugin_branch": "dev",
-        "android_plugin_commit": "c0e48848ef3850e326606ba092774edbb7d904ff",
-        "android_plugin_main_commit": "f5105e4ddd1752cccdcc6421c402960d40ec3d9d",
+        "android_plugin_commit": "cf450f32f248894bf4891cafeb17dc135b12f5a2",
+        "android_plugin_main_commit": "2223e5d663fc1ef83f2bb7de9d8d0fcdba3b911f",
         "android_plugin_repo": "https://github.com/MobileGL-Dev/MobileGlues-plugin.git",
-        "android_renderer_commit": "f56af31d3e490d95808b3adc4ace20234249a37a",
-        "base_commit": "fbc4e412e353302607ba36489b2dd573b5becb25",
-        "branch": "amcl/2.0-ohos",
-        "commit": "8b69f7fee6c11a46d325731f29ef6b5008da2878",
-        "fork_release_tag": "amcl/mobileglues-2.0.0-ohos-r3",
-        "fork_release_tag_commit": "8b69f7fee6c11a46d325731f29ef6b5008da2878",
+        "android_renderer_commit": "99c5dbf69077621124bcd8ba97204aa295f7c955",
+        "base_commit": "e341beb88fea57e9e4153d36efa0ba1333f77dc0",
+        "branch": "amcl/2.0.1-ohos",
+        "commit": "7cf33a1d57c529ecfc9fd298c754ff2870b76a7a",
+        "fork_release_tag": "amcl/mobileglues-2.0.1-ohos-r2",
+        "fork_release_tag_commit": "7cf33a1d57c529ecfc9fd298c754ff2870b76a7a",
         "nested_glslang_commit": "f5f664dee8146676b04a332a7233959fc3ce9681",
         "nested_perfetto_commit": "40b529923598b739b2892a536a7692eedbed5685",
         "nested_ska_commit": "21c1cec95abee1beef827e4a7c95f692875d9594",
         "nested_spirv_cross_commit": "a0fba56c34a6700f1724bf9b751da5b488a3775c",
         "nested_xxhash_commit": "c2866db364b6ea3a11933e62235ddc166ba18565",
-        "release_commit": "d0211c4871ac7ccbc624070bc6cd990b2c5ee7f9",
+        "release_commit": "81b12d8e733a4fc5feefc4a45d5b37e4d58aec9e",
         "release_repo": "https://github.com/MobileGL-Dev/MobileGlues-release.git",
-        "release_tag": "V2.0.0",
+        "release_tag": "V2.0.1",
         "repo": "https://github.com/LZZLHY/MobileGlues.git",
         "source_branch": "main",
-        "source_main_commit": "fbc4e412e353302607ba36489b2dd573b5becb25",
+        "source_main_commit": "e341beb88fea57e9e4153d36efa0ba1333f77dc0",
         "source_release_tag": "none",
         "upstream": "https://github.com/MobileGL-Dev/MobileGlues.git"
       },
@@ -403,7 +452,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "openal-soft",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "dc7d7054a5b4f3bec1dc23a42fd616a0847af948",
@@ -421,7 +470,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "openjdk",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "PENDING",
@@ -439,7 +488,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "openjdk-21",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "dfcd8d2eecfe62e91070244d8eb10906dc3c812d",
@@ -457,7 +506,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "openjdk-25",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "e8f9ebe5ea813b675410a89fbfafa22e42c04e6a",
@@ -475,15 +524,15 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "sdl3-controller",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
-        "commit": "e293db30d74cca888eafba4e27f0c894f128e67d",
-        "hap_sha256": "144ddd655fb3afa3d8df45f3f601dde827fc6bf8cb4bbd1212ce0f7d1ef0ba35",
-        "hap_size": "1649120",
-        "patchset_sha256": "e1ea248bf0d8784981e35fe601708d0cc2b741f888113812327401bb3d308c72",
-        "sha256": "3bf40a49213862ba321f9756b21d2413550508297d112135f5b29a21b0f939d3",
-        "size": "2027664"
+        "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
+        "hap_sha256": "cf6b040dde1e4bcfeb3a08766f554f1eb02224478c138b507f6875f1e0725fff",
+        "hap_size": "1619600",
+        "patchset_sha256": "d66147a4df53a6c209f114e555659becb9f45e50d856edd46a3e9560247a7a17",
+        "sha256": "0697eeab4722fafe0a3ecf8a256eef255abb4c4051adf0f7127755957664fe6d",
+        "size": "1992856"
       },
       "id": "deps-lock:sdl3-controller",
       "kind": "dependency-lock-section",
@@ -495,18 +544,17 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "sdl3-native",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
-        "base_commit": "de51952c2ea538241909789926f4d01845ad1bb0",
-        "branch": "sdl3-harmonyos",
-        "commit": "e293db30d74cca888eafba4e27f0c894f128e67d",
-        "hap_sha256": "d48d772c9cb9f1b2d34a415c2646b2b9ead601ffd4043a5bd5459eb53b3a7bf8",
-        "hap_size": "1876096",
-        "patchset_sha256": "d93acd64e6f581e31b5b04f1fb36f176eaba9f31b3bc2cfa9acd60f2e3895e15",
-        "repo": "https://github.com/icculus/SDL.git",
-        "sha256": "fb11b0f89187d18212f7003a5c0c82ac292e4547d4bf1081fd39f2590c619678",
-        "size": "2276192",
+        "branch": "main",
+        "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
+        "hap_sha256": "07a199cccb5beef135f5d8c73385f03e1781ff76f70ef918c419971af9e1d8d6",
+        "hap_size": "1971968",
+        "patchset_sha256": "b3b7160ca24ae0fef0409899e2a53590110418598c97419927995ca1a1fbabad",
+        "repo": "https://github.com/libsdl-org/SDL.git",
+        "sha256": "afd25814862415830e56a401557a70662e52f2c02beed2696c48648ff4d98a3b",
+        "size": "2394464",
         "upstream": "https://github.com/libsdl-org/SDL.git"
       },
       "id": "deps-lock:sdl3-native",
@@ -519,7 +567,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "shaderc-native",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "301b4ede53d59b68bf55f95bb26412d9233c8187",
@@ -538,7 +586,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "spvc-native",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "commit": "11e6d02d379319a4b570f3eb65d4b19ea7b543bf",
@@ -557,7 +605,7 @@
         "normalization": "lf",
         "path": "deps.lock",
         "section": "zstd-jni",
-        "sha256": "481721bd395ee647d57ab20ccfeb09dd98c688f4e12a890a608322cb118fe54c"
+        "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b"
       },
       "declared": {
         "artifacts_sha256": "1081e7b42823c44ea32152bdef659592c190bb6efbe1c99c0cf0d65375c1b7cf",
@@ -606,7 +654,7 @@
       "rebuildValidation": "not-performed-by-this-tool",
       "remoteAvailability": "not-checked",
       "source": {
-        "commit": "32593afe25e2f1394c3425673f1b71a0122f5cd4",
+        "commit": "30fac9b95f99cda97312232be25ba55297bf9951",
         "repository": "https://github.com/LWJGL/lwjgl3.git"
       }
     },
@@ -623,7 +671,7 @@
       "rebuildValidation": "not-performed-by-this-tool",
       "remoteAvailability": "not-checked",
       "source": {
-        "commit": "b8139cdd1240143e9a50410184d69635dc263d24",
+        "commit": "a44c60eba8e06623a9650dc8364e4fdbb061880b",
         "repository": "https://github.com/LZZLHY/MobileGL.git"
       }
     },
@@ -640,7 +688,7 @@
       "rebuildValidation": "not-performed-by-this-tool",
       "remoteAvailability": "not-checked",
       "source": {
-        "commit": "8b69f7fee6c11a46d325731f29ef6b5008da2878",
+        "commit": "7cf33a1d57c529ecfc9fd298c754ff2870b76a7a",
         "repository": "https://github.com/LZZLHY/MobileGlues.git"
       }
     },
@@ -2971,7 +3019,7 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/lwjgl3/extra-jni-build-provenance.json",
-        "sha256": "cd07e4063deb9b427975ec3ff7699397446eee2c59f1221c20fe8f924016d6ee"
+        "sha256": "066417bad5cf7a619382c27cb648c87adc15378a948717babd46ebdb27fa100e"
       },
       "declarations": {},
       "files": [],
@@ -2985,7 +3033,7 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/lwjgl3/jdk-views/manifest.json",
-        "sha256": "339495506d44150c97ade4e434d52f7a027728e84d9c40f08c77aebbbe2f145d"
+        "sha256": "19f6c02a3fd9054a2d20a9434ad19e87ab10a0d3c29f447b944cb343c0995f71"
       },
       "declarations": {},
       "files": [],
@@ -2999,7 +3047,7 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/lwjgl3/tinyfd-build-provenance.json",
-        "sha256": "38c166754dfcc2e4280d069f7ac3fbb6fc2bb1bc0d44f01d38c67a74e3593cbd"
+        "sha256": "4681f776ab33ba716b1c0f08ea58a788515f511e5dbd5b691c461be318ac95f3"
       },
       "declarations": {
         "sha256": "adbd009a4e9d0b739c5ecd5d987529c8c95a5d74bc7e05de75b31a5c4dc45ba2",
@@ -3016,7 +3064,7 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/lwjgl3/vma-build-provenance.json",
-        "sha256": "9dbf98e0dc03ce7657badccd3283f51c4165ca4eddd8d1432460190424a73bbd"
+        "sha256": "9b20c831a80da0a8c214e8d149e425e9b420fd48ceb776641ae12e14f092af4f"
       },
       "declarations": {
         "sha256": "01099dfe0f61192b0860267ca927356e9b256aadfb207b7648762a844ac0a317",
@@ -3069,10 +3117,10 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/mobilegl/dist/build-provenance.json",
-        "sha256": "01bc74199e7e04cd27ff86c335bfec62a66dd8790ed96f50da2f5c641db35ce5"
+        "sha256": "9a3f916d67e0147e946ee485f929f2d6535f86ec773816f55a7a99cad1a244a5"
       },
       "declarations": {
-        "commit": "b8139cdd1240143e9a50410184d69635dc263d24"
+        "commit": "a44c60eba8e06623a9650dc8364e4fdbb061880b"
       },
       "files": [],
       "id": "metadata:prebuilt/mobilegl/dist/build-provenance.json",
@@ -3086,7 +3134,7 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/mobileglues/patches/series",
-        "sha256": "b0f7ec1d6cc0e60b4cf8d3ff552e1f64f716fac9e429d77a1f1350b1465a429a"
+        "sha256": "b34d3557e01a57a86fbbbaf5247061d2c424cc9e86ce0c5b9c158b21e0a85ad2"
       },
       "id": "metadata:prebuilt/mobileglues/patches/series",
       "kind": "patch-series",
@@ -3187,7 +3235,7 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/sdl3/build-provenance.json",
-        "sha256": "be6a0c2af24cd2b5d243fc9a7653b125a9146bb311fe78730920c3ea93cb3888"
+        "sha256": "a2d3e3dcee112a4e707ae484b7268973dcb3e55432a5ebd94203e2aa19f22d77"
       },
       "declarations": {},
       "files": [],
@@ -3195,8 +3243,8 @@
       "kind": "declared-artifact-metadata",
       "slots": [],
       "source": {
-        "commit": "e293db30d74cca888eafba4e27f0c894f128e67d",
-        "repository": "https://github.com/icculus/SDL.git"
+        "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
+        "repository": "https://github.com/libsdl-org/SDL.git"
       },
       "validation": "declarations-only-no-artifact-rebuild"
     },
@@ -3204,7 +3252,7 @@
       "authority": {
         "normalization": "lf",
         "path": "prebuilt/sdl3/controller-build-provenance.json",
-        "sha256": "8ffbefb61ce43ba99d149c64a70614b419c278e0f22e626c3624999ad63dbc29"
+        "sha256": "068230faa970c662bd4146f32878b73f855f8b2ac2994a249d9f80f12a74ff7e"
       },
       "declarations": {},
       "files": [],
@@ -3212,267 +3260,47 @@
       "kind": "declared-artifact-metadata",
       "slots": [],
       "source": {
-        "commit": "e293db30d74cca888eafba4e27f0c894f128e67d",
-        "repository": "https://github.com/icculus/SDL.git"
+        "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
+        "repository": "https://github.com/libsdl-org/SDL.git"
       },
       "validation": "declarations-only-no-artifact-rebuild"
     },
     {
-      "applicationValidation": "not-performed-by-this-tool",
       "authority": {
         "normalization": "lf",
-        "path": "prebuilt/sdl3/patches/series",
-        "sha256": "ee3c4bc7759a8157c5b3bc0df00fca9ad5d9dc33c0e5fa5b2316c9dc53a5ed33"
-      },
-      "id": "metadata:prebuilt/sdl3/patches/series",
-      "kind": "patch-series",
-      "steps": [
-        {
-          "normalization": "none",
-          "order": 1,
-          "path": "prebuilt/sdl3/patches/0001-openharmony-host-window-input-and-backend-fixes.patch",
-          "sha256": "10231434c86acab2b671ca030425886b86dd66b9727d227265796a8c0f264fe0"
-        },
-        {
-          "normalization": "none",
-          "order": 2,
-          "path": "prebuilt/sdl3/patches/0002-openharmony-live-window-generation-recovery.patch",
-          "sha256": "55dd662c5dd26bec189aa5cc792355307b9b985b443dba85a4368e89151300f0"
-        },
-        {
-          "normalization": "none",
-          "order": 3,
-          "path": "prebuilt/sdl3/patches/0003-openharmony-hybrid-multi-window.patch",
-          "sha256": "4acfcb9eaca803fafd8e66871b45bd62105701330a068ea05b48e26698830cf3"
-        },
-        {
-          "normalization": "none",
-          "order": 4,
-          "path": "prebuilt/sdl3/patches/0004-openharmony-typed-input-lifecycle-relative.patch",
-          "sha256": "aeda31ac59b32aa542c18b6ed2a336f0a5ae554adbb103a96935d1de7107690c"
-        },
-        {
-          "normalization": "none",
-          "order": 5,
-          "path": "prebuilt/sdl3/patches/0005-openharmony-pointer-device-identity.patch",
-          "sha256": "087b9f41663699e97a90a313397c037b73c889c183e2777905c718cca7d12c68"
-        },
-        {
-          "normalization": "none",
-          "order": 6,
-          "path": "prebuilt/sdl3/patches/0006-openharmony-typed-text-session.patch",
-          "sha256": "2a8bcd5440cb72310b2d9b5c3b470bcfa0de14f1f59430af797d09fc14ceba47"
-        },
-        {
-          "normalization": "none",
-          "order": 7,
-          "path": "prebuilt/sdl3/patches/0007-openharmony-multi-device-reset.patch",
-          "sha256": "ad37e3235e419397750e41c1c3e2fb86d771eb58d434d60c5b5e577979640b36"
-        },
-        {
-          "normalization": "none",
-          "order": 8,
-          "path": "prebuilt/sdl3/patches/0008-openharmony-relative-authority-surface-context.patch",
-          "sha256": "f24fee81b04341150272e10aabb1d5df61ac07a83c79d8abaf3ac5f6a64befef"
-        },
-        {
-          "normalization": "none",
-          "order": 9,
-          "path": "prebuilt/sdl3/patches/0009-openharmony-grabbed-motion-owner-scope.patch",
-          "sha256": "facfc6ce60b9f7e900f182fc5762823a90327750d65c7080bc0945809cc2296b"
-        },
-        {
-          "normalization": "none",
-          "order": 10,
-          "path": "prebuilt/sdl3/patches/0010-openharmony-desktop-services.patch",
-          "sha256": "48f27fc2be0531b916ac88e5c0000c8aa9e4419245e8ae801732458f74d876fe"
-        },
-        {
-          "normalization": "none",
-          "order": 11,
-          "path": "prebuilt/sdl3/patches/0011-openharmony-desktop-review-fixes.patch",
-          "sha256": "0a380965940ba2826eef36c26a1f57a7a8bc9865bf07b8b42008182012b9b4ee"
-        },
-        {
-          "normalization": "none",
-          "order": 12,
-          "path": "prebuilt/sdl3/patches/0012-openharmony-presentation-session.patch",
-          "sha256": "fffa137c37f1b6f7dcf9e783f0dfcfd1a57f3d03b4f2e70e47d288c0462ad695"
-        },
-        {
-          "normalization": "none",
-          "order": 13,
-          "path": "prebuilt/sdl3/patches/0013-openharmony-host-runtime-ownership.patch",
-          "sha256": "96f9a9341adac7bab9abf002984372aceb983e55e693bc3b35133cfbc3bb1624"
-        },
-        {
-          "normalization": "none",
-          "order": 14,
-          "path": "prebuilt/sdl3/patches/0014-openharmony-resource-geometry-identity.patch",
-          "sha256": "2bcb73a0be896c84cee51fd74ca7e1533908564a35b3d0bcb7276db4d79fa5e2"
-        },
-        {
-          "normalization": "none",
-          "order": 15,
-          "path": "prebuilt/sdl3/patches/0015-openharmony-graphics-observation.patch",
-          "sha256": "c309b454716c399830344f03852deddf92d3fb37b8cb596748357a61a0041cbf"
-        },
-        {
-          "normalization": "none",
-          "order": 16,
-          "path": "prebuilt/sdl3/patches/0016-openharmony-frozen-graphics-runtime.patch",
-          "sha256": "9844298749631f843fe85e22e1c68c85f168b770e481f5eef7a82e8b2177e683"
-        },
-        {
-          "normalization": "none",
-          "order": 17,
-          "path": "prebuilt/sdl3/patches/0017-openharmony-graphics-functional-observation.patch",
-          "sha256": "461907087d23ac1a3e88165ce8b9ad9d3f911b02bbaa2bccb164b10eed3e03a0"
-        },
-        {
-          "normalization": "none",
-          "order": 18,
-          "path": "prebuilt/sdl3/patches/0018-openharmony-context-admission-and-present-evidence.patch",
-          "sha256": "af7f2c6440e412b7fda853f876d38733afe201aa8243647719e7d2592685c815"
-        },
-        {
-          "normalization": "none",
-          "order": 19,
-          "path": "prebuilt/sdl3/patches/0019-openharmony-nativegl-pbuffer-limit-validation.patch",
-          "sha256": "4dbf8ad6795c0c524a716456d22fdd339f3e6672f3059fc3721f3e8c1ef23d6a"
-        },
-        {
-          "normalization": "none",
-          "order": 20,
-          "path": "prebuilt/sdl3/patches/0020-openharmony-context-loss-and-auxiliary-transactions.patch",
-          "sha256": "e1d33ba49cafc7e72afc66c6308165ee1fdc360b26cab721f377a6332e6c433b"
-        },
-        {
-          "normalization": "none",
-          "order": 21,
-          "path": "prebuilt/sdl3/patches/0021-openharmony-input-source-semantics.patch",
-          "sha256": "e8625b2a6d1bf48c47dcb71af54a16a9470f28892d9fe83ec3fd432a954724bc"
-        },
-        {
-          "normalization": "none",
-          "order": 22,
-          "path": "prebuilt/sdl3/patches/0022-openharmony-ordered-input-and-foreground.patch",
-          "sha256": "7f577e19939965c989e78c64fbcb8aba2f748ce4335f5b7abeef6b55ac6a4eff"
-        },
-        {
-          "normalization": "none",
-          "order": 23,
-          "path": "prebuilt/sdl3/patches/0023-openharmony-vulkan-input-generation.patch",
-          "sha256": "c27ea865b50b6a5cb7db010f22eeb11994e224a719757999f6c4d8ce7aa67c47"
-        },
-        {
-          "normalization": "none",
-          "order": 24,
-          "path": "prebuilt/sdl3/patches/0024-openharmony-touch-causal-target.patch",
-          "sha256": "c9a0f9841304bec928c6e6cbd65bbd59cdfb346365e5b8b6fa3eb3618c847c9a"
-        },
-        {
-          "normalization": "none",
-          "order": 25,
-          "path": "prebuilt/sdl3/patches/0025-openharmony-shared-control-delivery.patch",
-          "sha256": "b2ab47c404625ae7ddfdba56c071b8571d9a0ea5213fa739747f04018559579a"
-        },
-        {
-          "normalization": "none",
-          "order": 26,
-          "path": "prebuilt/sdl3/patches/0026-openharmony-ordered-look-prefix.patch",
-          "sha256": "735d41c77dc1f87489fbd76e961070cd8ef8adb4cbcdeb79f2724536c634d329"
-        },
-        {
-          "normalization": "none",
-          "order": 27,
-          "path": "prebuilt/sdl3/patches/0027-openharmony-input-latency-receipts.patch",
-          "sha256": "7689d580e14b6be24acb76590fd499eb582bbde0b0e69945e3920eaed2a17278"
-        },
-        {
-          "normalization": "none",
-          "order": 28,
-          "path": "prebuilt/sdl3/patches/0028-openharmony-desktop-device-gate.patch",
-          "sha256": "7755a3469f454004598aa324db50d53e271345f2cda62befdbff7f99857b92ff"
-        },
-        {
-          "normalization": "none",
-          "order": 29,
-          "path": "prebuilt/sdl3/patches/0029-openharmony-render-resolution-checkpoint.patch",
-          "sha256": "635f7dab3b0fa09f65a9a98c4f3ce0b457762213958151fd86e373469e2d3b2f"
-        },
-        {
-          "normalization": "none",
-          "order": 30,
-          "path": "prebuilt/sdl3/patches/0030-openharmony-auxiliary-sdl-role.patch",
-          "sha256": "464894148deddb717bfe628a106e6c05ef816801f892368130d3ad7c1c83819d"
-        },
-        {
-          "normalization": "none",
-          "order": 31,
-          "path": "prebuilt/sdl3/patches/0031-openharmony-phone-clipboard-write.patch",
-          "sha256": "22f00522615f7956f65281a610abe2a3703c57ed3f61103e6f8443b80a880641"
-        },
-        {
-          "normalization": "none",
-          "order": 32,
-          "path": "prebuilt/sdl3/patches/0034-mobile-gamepad-joystick-subsystem.patch",
-          "sha256": "2ff6f0a91f11b5440f868d8f79a94208af344954ce6ff496dcd5f095c2d651d3"
-        },
-        {
-          "normalization": "none",
-          "order": 33,
-          "path": "prebuilt/sdl3/patches/0032-openharmony-desktop-fullscreen-sync.patch",
-          "sha256": "5729e6c37dab7f8b01c9d9efe72a92d4a21aa20a3255170d81de1bc9eba78bfe"
-        },
-        {
-          "normalization": "none",
-          "order": 34,
-          "path": "prebuilt/sdl3/patches/0033-openharmony-presented-text-input-demand.patch",
-          "sha256": "4eac8db5ff11e31a83eb9a763aef2096d822d306c71b2d37c37376b340deb2f7"
-        },
-        {
-          "normalization": "none",
-          "order": 35,
-          "path": "prebuilt/sdl3/patches/0035-openharmony-carried-menu-cursor-position.patch",
-          "sha256": "bcee2db73a84ab68530cf23d9772f3c87f7930d43928d67505ce886c3da76273"
-        },
-        {
-          "normalization": "none",
-          "order": 36,
-          "path": "prebuilt/sdl3/patches/0036-openharmony-gamepad-change-query.patch",
-          "sha256": "8da4f822f5e6aadf4520630f36d82ad827f40e0fdc9b42e89e7ce9d07dd83892"
-        }
-      ]
-    },
-    {
-      "authority": {
-        "normalization": "lf",
-        "path": "prebuilt/sdl3/tests/fixtures/e293db30d/manifest.json",
-        "sha256": "224b9903252cca00223223988909442b545258d07ddf0e013edb4b5f59bfa19e"
+        "path": "prebuilt/sdl3/tests/fixtures/d4593c2c1/manifest.json",
+        "sha256": "bf6fdd3ccacaa56367c1e8fc2608bc1ffe058cca2e09f74ddca17b89afa49477"
       },
       "declarations": {
         "license": "Zlib"
       },
       "files": [
         {
-          "sha256": "cf3c6c73c1b3ffb0818200ab8a6c93f43fd20913cc36b9fa60153d3d4d19b0cc",
-          "size": 28486
+          "sha256": "48654267164c570b6203951ef1336c2d25ff07f4972ed576894cb5ed65561de8",
+          "size": 30591
         },
         {
-          "sha256": "4381c2503c333f3aa8732cb6b071b6d3fe95595947b59b987b4bd32dc919338c",
-          "size": 71515
+          "sha256": "2e391ec8d1c5961caf7f98dc904b3e0e3401f8bf5bdf8174a57538043eb8f2eb",
+          "size": 73500
         },
         {
-          "sha256": "940c827a99a09c1f55d06b1976980a7f7c61e1448ee2f29c89b011b207d43455",
-          "size": 198801
+          "sha256": "c4b2bb1b23c30a8e7a996290976185541244be72c4c2063e77d53b4b8ef0c5ff",
+          "size": 55083
+        },
+        {
+          "sha256": "48b1c811cc299a88cc8f9f34cbbcbd6fb2fe4cf1ecd14aa7ca1f54e8f6ef4f81",
+          "size": 205666
+        },
+        {
+          "sha256": "7cb3a819b708b413d0a06460e3426a8e62db86049e90a5a2d8f5f78c45c0c09d",
+          "size": 2678
         },
         {
           "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
           "size": 884
         }
       ],
-      "id": "metadata:prebuilt/sdl3/tests/fixtures/e293db30d/manifest.json",
+      "id": "metadata:prebuilt/sdl3/tests/fixtures/d4593c2c1/manifest.json",
       "kind": "declared-artifact-metadata",
       "slots": [],
       "source": {},
@@ -3730,5 +3558,5 @@
   },
   "schemaVersion": 1,
   "scope": "declared-public-dependency-inputs",
-  "sourceCommit": "7f2a1ded3f0cb481f4a826eef97959daa451c413"
+  "sourceCommit": "f701436f86b39f5c97c9da2a2c44fd121dd877ee"
 }

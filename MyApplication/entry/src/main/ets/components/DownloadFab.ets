@@ -43,6 +43,8 @@ export struct DownloadFab {
   @Prop viewportWidth: number = 360
   @Prop viewportHeight: number = 800
   @Prop bottomSafeHeight: number = 0
+  /** 仅手机横屏首页有右侧保留区，拖动也以实际显示点为起点。 */
+  @Prop rightReserved: number = 0
 
   onTap: () => void = () => {}
 
@@ -62,6 +64,10 @@ export struct DownloadFab {
 
   aboutToDisappear(): void {
     this.arrowAnimRunning = false
+  }
+
+  private visibleX_(): number {
+    return DownloadFabLayoutPolicy.displayX(this.fabOffsetX, this.viewportWidth, this.rightReserved)
   }
 
   private startArrowAnim(): void {
@@ -200,7 +206,7 @@ export struct DownloadFab {
       .height(DOWNLOAD_FAB_SIZE)
       .shadow({ radius: 8, color: this.theme.cardShadowColor, offsetX: 0, offsetY: 2 })
       .borderRadius(DOWNLOAD_FAB_SIZE / 2)
-      .position({ x: this.fabOffsetX + this.dragDeltaX, y: this.fabOffsetY + this.dragDeltaY })
+      .position({ x: this.visibleX_() + this.dragDeltaX, y: this.fabOffsetY + this.dragDeltaY })
       .scale({ x: this.fabScale, y: this.fabScale })
       .opacity(this.fabOpacity)
       .gesture(
@@ -216,11 +222,11 @@ export struct DownloadFab {
             })
             .onActionEnd(() => {
               const position: DownloadFabPosition = DownloadFabLayoutPolicy.finishDrag(
-                this.fabOffsetX + this.dragDeltaX,
+                this.visibleX_() + this.dragDeltaX,
                 this.fabOffsetY + this.dragDeltaY,
                 this.viewportWidth,
                 this.viewportHeight,
-                this.bottomSafeHeight)
+                this.bottomSafeHeight, this.rightReserved)
               this.fabOffsetX = position.x
               this.fabOffsetY = position.y
               this.dragDeltaX = 0

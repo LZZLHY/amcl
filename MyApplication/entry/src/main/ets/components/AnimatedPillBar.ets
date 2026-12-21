@@ -14,6 +14,8 @@ import { UiMotion } from './UiMotion';
 @Component
 export struct AnimatedPillBar {
   @Prop labels: string[] = [];
+  /** 需要具名操作的分段可保留原控件标识，不依据可能变化的显示文案定位。 */
+  @Prop controlIds: string[] = [];
   @Prop @Watch('selectionChanged_') selectedIndex: number = 0;
   @Prop theme: ThemeColors = new ThemeColors();
   @Prop filled: boolean = false;
@@ -43,6 +45,8 @@ export struct AnimatedPillBar {
     Stack({ alignContent: Alignment.Start }) {
       Row().width(this.itemWidth_()).height(this.largeControls ? 48 : 44).borderRadius(this.largeControls ? 24 : 22)
         .backgroundColor(this.filled ? this.theme.actionPrimary : this.theme.bgCard)
+        // 读取偏好失败时所有分段仍可操作，不能默认点亮第一档。
+        .opacity(this.selectedIndex >= 0 && this.selectedIndex < this.labels.length ? 1 : 0)
         .translate({ x: this.highlightX }).hitTestBehavior(HitTestMode.None)
       Row() {
         ForEach(this.labels, (label: string, index: number) => {
@@ -50,6 +54,7 @@ export struct AnimatedPillBar {
             .fontWeight(this.selectedIndex === index ? 600 : 400)
             .fontColor(this.selectedIndex === index ? (this.filled ? this.theme.textOnPrimary : this.largeControls ? this.theme.actionText : this.theme.actionText) : this.theme.textSecondary)
             .backgroundColor(Color.Transparent).enabled(!this.disabled)
+            .id(this.controlIds[index] ?? '')
             .accessibilityText(label + (this.selectedIndex === index ? '，已选中' : ''))
             .onClick(() => { if (index !== this.selectedIndex) this.onSelect(index); })
         }, (label: string, index: number): string => index + '-' + label)

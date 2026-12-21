@@ -981,11 +981,16 @@ final class AMCLDisplay implements DisplayImplementation {
 			case 280: return 0x3A; // CAPS_LOCK → CAPITAL
 			case 281: return 0x46; // SCROLL_LOCK → SCROLL
 			case 282: return 0x45; // NUM_LOCK → NUMLOCK
+			// 与当前随包 Keyboard 的 SYSRQ 和 F13–F19 常量一致，按下及释放共用此转换。
+			case 283: return 0xB7; // PRINT_SCREEN
 			case 284: return 0xC5; // PAUSE
 			// 功能键 F1-F12（GLFW 290-301）
 			case 290: return 0x3B; case 291: return 0x3C; case 292: return 0x3D; case 293: return 0x3E;
 			case 294: return 0x3F; case 295: return 0x40; case 296: return 0x41; case 297: return 0x42;
 			case 298: return 0x43; case 299: return 0x44; case 300: return 0x57; case 301: return 0x58;
+			case 302: return 0x64; case 303: return 0x65; case 304: return 0x66;
+			case 305: return 0x67; case 306: return 0x68; case 307: return 0x69;
+			case 308: return 0x71;
 			// 小键盘（GLFW 320-336）
 			case 320: return 0x52; case 321: return 0x4F; case 322: return 0x50; case 323: return 0x51;
 			case 324: return 0x4B; case 325: return 0x4C; case 326: return 0x4D; case 327: return 0x47;

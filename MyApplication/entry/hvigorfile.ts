@@ -186,7 +186,7 @@ function syncPrebuiltJarsPlugin() {
   };
 }
 
-/** 在资源同步前完成 bridge 注入与 3.4.2 现代槽位整体验证。 */
+/** 在资源同步前完成 bridge 注入与 现代槽位整体验证。 */
 function prepareLwjglModernSlotPlugin() {
   return {
     pluginId: 'prepareLwjglModernSlot',

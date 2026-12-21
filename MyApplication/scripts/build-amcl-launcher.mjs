@@ -293,7 +293,9 @@ try {
   execFileSync(python, [join(SCRIPT_DIR, 'build-cpu-agent.py')], { cwd: PROJECT_ROOT, stdio: 'inherit' });
   // Forge 的实际模块加载器需要限定的 SPI 资源桥；独立 Agent 与 launcher 一起按源码身份更新。
   execFileSync(python, [join(SCRIPT_DIR, 'build-audio-service-agent.py')], { cwd: PROJECT_ROOT, stdio: 'inherit' });
+  // 两个独立制品各自验证输入与正式输出，再决定是否复用。主启动 JAR 命中不跳过它们的校验。
   execFileSync(python, [join(SCRIPT_DIR, 'build-game-compat.py')], { cwd: PROJECT_ROOT, stdio: 'inherit' });
+  execFileSync(python, [join(SCRIPT_DIR, 'build-vulkan-recovery.py')], { cwd: PROJECT_ROOT, stdio: 'inherit' });
   main();
 } catch (e) {
   console.error(`[build-amcl-launcher] FAILED: ${e.message}`);

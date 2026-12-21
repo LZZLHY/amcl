@@ -899,7 +899,7 @@ export async function getInsights(id: string, apiBase: string = BASE, filename?:
 export async function deleteLogs(ids: string[], token: string, apiBase: string = BASE): Promise<LogShareDeleteResult> {
   const out: LogShareDeleteResult = { ok: false, deleted: [], failed: [], error: '' };
   if (ids.length === 0) { out.error = '没有要删除的日志'; return out; }
-  if (ids.length > 256 || ids.some((id: string): boolean => !isValidLogShareId(id))) {
+  if (ids.length > 256 || new Set<string>(ids).size !== ids.length || ids.some((id: string): boolean => !isValidLogShareId(id))) {
     out.error = '日志 ID 无效或超过单次删除上限'; return out;
   }
   if (!token || token.length === 0) { out.error = '缺少删除凭据（token）'; return out; }
@@ -914,26 +914,35 @@ export async function deleteLogs(ids: string[], token: string, apiBase: string =
       readTimeout: LOGSHARE_READ_TIMEOUT_MS,
     });
     let body = typeof res.result === 'string' ? res.result : '';
-    if (res.responseCode !== 200) {
-      // 新旧实例均可能用 HTTP 400 包装全部不存在的结果，逐项确认 404 后才视为已撤回。
-      try {
-        const payload = JSON.parse(body) as DeleteResp;
-        const missing = payload.errors ?? payload.failed;
-        if (missing !== undefined && missing.length === ids.length
-          && missing.every((item: string | LogShareDeleteFailure): boolean => typeof item !== 'string' && item.code === 404 && ids.includes(item.id))) {
-          out.ok = true;
-          return out;
-        }
-      } catch (e) { /* 其他失败保留 HTTP 原因与凭据，供用户重试。 */ }
+    // 只承认逐项对应的终态。路由 404、空成功、额外/重复 ID 与错误文案都不能撤销本地记录。
+    if (res.responseCode !== 200 && res.responseCode !== 400 && res.responseCode !== 404) {
       setLogShareError(out, httpFailure(res.responseCode, body));
       return out;
     }
-    let resp = JSON.parse(body) as DeleteResp;
-    out.deleted = resp.deleted ?? [];
-    out.failed = (resp.failed ?? []).map((item: string | LogShareDeleteFailure): string => typeof item === 'string' ? item : item.id);
-    out.ok = resp.success === true && out.failed.length === 0;
-    if (!out.ok) out.error = resp.error ?? '删除失败';
-    else AppLogger.info(TAG, 'deleteLogs ok count=' + out.deleted.length, LOG_DOMAIN_UI);
+    const resp = JSON.parse(body) as DeleteResp;
+    const deleted = resp.deleted ?? [];
+    const failed = resp.failed ?? [];
+    const errors = resp.errors ?? [];
+    if (!Array.isArray(deleted) || !Array.isArray(failed) || !Array.isArray(errors) ||
+      (failed.length > 0 && errors.length > 0)) {
+      out.error = '服务未确认本次撤回，请稍后重试';
+      return out;
+    }
+    const remaining = new Set<string>(ids);
+    let valid = deleted.length === 0 || (res.responseCode === 200 && resp.success === true);
+    for (const id of deleted) {
+      if (typeof id !== 'string' || !remaining.delete(id)) valid = false;
+      else out.deleted.push(id);
+    }
+    const failures: Array<string | LogShareDeleteFailure> = failed.length > 0 ? failed : errors;
+    for (const item of failures) {
+      if (typeof item !== 'string' && item.code === 404 && remaining.delete(item.id)) continue;
+      valid = false;
+    }
+    out.ok = valid && remaining.size === 0;
+    out.failed = Array.from(remaining);
+    if (!out.ok) out.error = '服务未确认本次撤回，请稍后重试';
+    else AppLogger.info(TAG, 'deleteLogs confirmed count=' + ids.length, LOG_DOMAIN_UI);
   } catch (e) {
     setLogShareError(out, logShareTransportError(e as Error));
     AppLogger.warn(TAG, 'deleteLogs failed', e, LOG_DOMAIN_UI);
@@ -1194,7 +1203,7 @@ async function removeShareRecordNow(ctx: common.UIAbilityContext, id: string, ap
 
 /**
  * 撤回一条已分享日志：调 DELETE 并清除本地记录。
- * 服务端已过期（404）时也视为撤回成功并清本地记录，避免用户卡在"删不掉"。
+ * 服务明确逐项确认目标已不存在时也可清理。其他未确认结果保留重试入口。
  */
 export async function revokeShare(ctx: common.UIAbilityContext,
   rec: LogShareRecord): Promise<LogShareDeleteResult> {
@@ -1207,9 +1216,6 @@ export async function revokeShare(ctx: common.UIAbilityContext,
     return { ok: false, deleted: [], failed: [rec.id], error: '该链接命中已有日志，本机没有有效撤回凭据' };
   }
   let r = await deleteLogs(idList, rec.token, instance);
-  if (r.ok || r.error.indexOf('不存在') >= 0 || r.error.indexOf('已过期') >= 0) {
-    await removeShareRecord(ctx, rec.id, instance);
-    r.ok = true;
-  }
+  if (r.ok) await removeShareRecord(ctx, rec.id, instance);
   return r;
 }

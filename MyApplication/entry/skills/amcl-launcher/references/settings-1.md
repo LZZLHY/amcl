@@ -68,7 +68,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 - `{"item":"memory","megabytes":2048,"max":4096,"state":"ready"}`
 
 ```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","unknown","failed","busy","unavailable"]},"reason":{"type":"string"},"item":{"type":"string"},"value":{"type":"string"},"choices":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"enabled":{"type":"boolean"},"title":{"type":"string"}}}},"mode":{"type":"string"},"accent":{"type":"string"},"percent":{"type":"integer"},"enabled":{"type":"boolean"},"checked":{"type":"boolean"},"active":{"type":"boolean"},"independent":{"type":"boolean"},"policy":{"type":"string"},"status":{"type":"string"},"navigation":{"type":"string"},"bottomBar":{"type":"boolean"},"titleButtons":{"type":"boolean"},"manualMaterial":{"type":"boolean"},"saving":{"type":"boolean"},"max":{"type":"integer"},"megabytes":{"type":"integer"},"autoCheck":{"type":"boolean"},"checking":{"type":"boolean"},"available":{"type":"boolean"},"publisherEnabled":{"type":"boolean"},"requested":{"type":"boolean"},"hasCustomArguments":{"type":"boolean"},"summary":{"type":"string"},"relay":{"type":"object","properties":{"sessionReady":{"type":"boolean"},"usable":{"type":"boolean"},"tripped":{"type":"boolean"},"connecting":{"type":"boolean"},"hasNativeCounters":{"type":"boolean"},"fallbacks":{"type":"integer"}}},"currentVersion":{"type":"string"},"delivery":{"type":"string","enum":["appMarket","sideload"]},"saveFailed":{"type":"boolean"},"currentCode":{"type":"integer","description":"系统 BMS 实际安装码，仅身份得到确认时返回"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["item"]}},{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["item"]}},{"if":{"required":["state","item"],"properties":{"state":{"const":"ready"},"item":{"const":"memory"}}},"then":{"required":["megabytes","max"],"properties":{}}}]}
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","needsUser","unknown","failed","busy","unavailable"]},"reason":{"type":"string"},"item":{"type":"string"},"light":{"type":"string","enum":["day","sunset","mist","night"]},"automatic":{"type":"boolean"},"value":{"type":"string"},"choices":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"enabled":{"type":"boolean"},"title":{"type":"string"}}}},"mode":{"type":"string"},"accent":{"type":"string"},"percent":{"type":"integer"},"enabled":{"type":"boolean"},"checked":{"type":"boolean"},"active":{"type":"boolean"},"independent":{"type":"boolean"},"policy":{"type":"string"},"status":{"type":"string"},"navigation":{"type":"string"},"bottomBar":{"type":"boolean"},"titleButtons":{"type":"boolean"},"manualMaterial":{"type":"boolean"},"saving":{"type":"boolean"},"max":{"type":"integer"},"megabytes":{"type":"integer"},"autoCheck":{"type":"boolean"},"checking":{"type":"boolean"},"available":{"type":"boolean"},"publisherEnabled":{"type":"boolean"},"requested":{"type":"boolean"},"hasCustomArguments":{"type":"boolean"},"summary":{"type":"string"},"relay":{"type":"object","properties":{"sessionReady":{"type":"boolean"},"usable":{"type":"boolean"},"tripped":{"type":"boolean"},"connecting":{"type":"boolean"},"hasNativeCounters":{"type":"boolean"},"fallbacks":{"type":"integer"}}},"currentVersion":{"type":"string"},"delivery":{"type":"string","enum":["appMarket","sideload"]},"saveFailed":{"type":"boolean"},"currentCode":{"type":"integer","description":"系统 BMS 实际安装码，仅身份得到确认时返回"},"collapseOnScroll":{"type":"boolean"},"autoHide":{"type":"boolean"},"autoHideSeconds":{"type":"integer","enum":[5,10,15,30,60]}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["item"]}},{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["item"]}},{"if":{"required":["state","item"],"properties":{"state":{"const":"ready"},"item":{"const":"memory"}}},"then":{"required":["megabytes","max"],"properties":{}}}]}
 ```
 
 ### openLauncherSetting
@@ -235,7 +235,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ### setLauncherLightMaterial
 
-设置沉浸光感的总开关、底部栏/标题按钮模块或导航材质。
+设置沉浸光感、导航材质或底部栏行为。横屏滚动收起与自动隐藏相互独立，开启自动隐藏后可调整秒数。
 
 执行参数
 
@@ -243,20 +243,32 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'setLauncherLightMaterial' --args '{"arg1":"enabled","arg2":"on"}')
 ```
 
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'setLauncherLightMaterial' --args '{"arg1":"collapseOnScroll","arg2":"on"}')
+```
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'setLauncherLightMaterial' --args '{"arg1":"autoHide","arg2":"on"}')
+```
+
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'setLauncherLightMaterial' --args '{"arg1":"autoHideSeconds","arg2":"10"}')
+```
+
 ```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"光感设置项","maxLength":16384,"enum":["enabled","bottomBar","titleButtons","material"]},"arg2":{"type":"string","description":"开关用on/off；材质用实际支持的枚举","maxLength":16384,"enum":["on","off","adaptive","exquisite","gentle","smooth"]}},"required":["arg1","arg2"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
+{"type":"object","properties":{"arg1":{"type":"string","description":"光感设置项","maxLength":16384,"enum":["enabled","bottomBar","titleButtons","material","collapseOnScroll","autoHide","autoHideSeconds"]},"arg2":{"type":"string","description":"开关用on/off，材质用支持的枚举，autoHideSeconds用秒数字符串","maxLength":16384,"enum":["on","off","adaptive","exquisite","gentle","smooth","5","10","15","30","60"]}},"required":["arg1","arg2"],"additionalProperties":false,"dependentRequired":{"arg2":["arg1"]}}
 ```
 
 执行返回值
 
-- `{"state":"ready","item":"immersive","enabled":true,"navigation":"adaptive","bottomBar":true,"titleButtons":false}`
+- `{"state":"ready","item":"immersive","enabled":true,"navigation":"adaptive","bottomBar":true,"titleButtons":false,"collapseOnScroll":false,"autoHide":false,"autoHideSeconds":10}`
 - `{"state":"failed","reason":"invalidArguments"}`
 - `{"state":"busy","reason":"anotherRequest"}`
 - `{"state":"unavailable","reason":"launcherNotReady"}`
 - `{"state":"unknown","reason":"operationUnconfirmed"}`
 
 ```json
-{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"item":{"type":"string"},"enabled":{"type":"boolean"},"navigation":{"type":"string"},"bottomBar":{"type":"boolean"},"titleButtons":{"type":"boolean"}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["item","enabled","navigation","bottomBar","titleButtons"]}}]}
+{"type":"object","required":["state"],"properties":{"state":{"enum":["ready","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"item":{"type":"string"},"enabled":{"type":"boolean"},"navigation":{"type":"string"},"bottomBar":{"type":"boolean"},"titleButtons":{"type":"boolean"},"collapseOnScroll":{"type":"boolean"},"autoHide":{"type":"boolean"},"autoHideSeconds":{"type":"integer","enum":[5,10,15,30,60]}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"ready"}}},"then":{"required":["item","enabled","navigation","bottomBar","titleButtons","collapseOnScroll","autoHide","autoHideSeconds"]}}]}
 ```
 
 ### setLauncherMemory

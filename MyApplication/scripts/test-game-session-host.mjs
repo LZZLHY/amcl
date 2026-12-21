@@ -27,6 +27,7 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
   const windows = [];
   class Window {
     constructor() { this.id = windows.length + 1; windows.push(this); }
+    inputWindow() { return mainWindow; }
     enter() { record('window-enter', this.id); const pending = state.deferredEnter; state.deferredEnter = undefined;
       return pending ? pending.promise : Promise.resolve(this.snapshot()); }
     snapshot() { return { windowId: this.id, contextGeneration: this.id, width: 1200, height: 800 }; }
@@ -54,6 +55,7 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
     listeners = new Set();
     start() { record('text-start'); }
     maintain() { record('text-reconcile'); }
+    bindFieldDemandReader(read) { this.readFieldDemand=read; }
     bindPhysicalDemandReader(read) { this.readPhysicalDemand=read; }
     setPhysicalDemandIdentity(identity) { this.physicalDemandIdentity=identity; record('text-demand',identity); }
     stop() { record('text-stop'); return this.snapshot(); }
@@ -79,6 +81,7 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
   const native = { configureInputProduct: () => { record('product-configure'); return state.sourceOwnerUnavailable ? 5 : 0; },
     sendSourceKeyEvent: () => true, sendSourceMouseEvent: () => true, sendSourceScrollEvent: () => true, sendSourceCursorSample: () => true,
     setCursorLocked: (...values) => record('cursor-lock', ...values), desktopGamepadFocus: (focus, routed) => record('pad-focus', focus, routed),
+    noteCursorLockFocusLost: () => record('window-focus-lost'),
     desktopSetGamepadNativeMode: enabled => { record('pad-capture',enabled); return !enabled || state.nativeGamepadCaptureReady === true; },
     onGrabChange: callback => { record(callback ? 'grab-subscribe' : 'grab-unsubscribe'); state.grabCallback = callback; },
     peekSdlTextInputDemand: () => { record('sdl-text-read'); return state.sdlTextIdentity??''; },
@@ -103,6 +106,9 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
   const windowEvents = { WINDOW_SHOWN: 1, WINDOW_ACTIVE: 2, WINDOW_INACTIVE: 3, WINDOW_HIDDEN: 4 };
   const mainWindow = {
     showing: true,
+    focused: true,
+    isFocused() { record('window-focus-read'); return this.focused; },
+    getUIContext() { return {enableEventPassthrough: (enabled, type) => record('mouse-direct',enabled,type)}; },
     keepScreenOn: initialKeepScreenOn,
     listeners: new Set(),
     getWindowProperties() { return { isKeepScreenOn: this.keepScreenOn }; },
@@ -110,6 +116,8 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
     on(event, listener) { assert.equal(event, 'windowEvent'); this.listeners.add(listener); },
     off(event, listener) { assert.equal(event, 'windowEvent'); this.listeners.delete(listener); },
     emit(event) {
+      if (event === windowEvents.WINDOW_INACTIVE) this.focused = false;
+      if (event === windowEvents.WINDOW_ACTIVE) this.focused = true;
       if (event === windowEvents.WINDOW_SHOWN) this.showing = true;
       if (event === windowEvents.WINDOW_HIDDEN) this.showing = false;
       for (const listener of this.listeners) listener(event);
@@ -149,7 +157,7 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
     AppLogger: { warn: (_tag,text,error) => record('fault',text,error?.message ?? String(error)),
       error: noop, info: (tag) => { if (tag === 'GameSession') record('restart-log'); },
       debug: noop, flush: () => record('log-flush') } }, sourceOverrides,
-    globals: { ...timerEdges, AppStorage: { get: key => key === 'desktopGameProcess' ? isolated : undefined } },
+    globals: { ...timerEdges, RawInputEventType:{MOUSE:1,TOUCH:0}, AppStorage: { get: key => key === 'desktopGameProcess' ? isolated : undefined } },
     imports: {
       '@kit.AbilityKit': {},
       '@kit.BasicServicesKit': { systemDateTime: { TimeType: { ACTIVE: 1 }, getUptime: () => { if(state.clockThrows)throw Error('controlled clock failure'); return state.now; } } },
@@ -222,11 +230,17 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
 // 同一真实Host验证主动通知，平台只交换状态/唤醒；失焦、抓取与手机兼容分开覆盖。
 {
   const sdlWire='v=v1;abi=SDL3;slot=LWJGL3;window=SDL3;binding=libSDL3.so;policy=sdl-present-1';
-  for (const [desktop, planWire] of [[true,sdlWire],[true,wire],[false,sdlWire]]) {
+  for (const [desktop, planWire] of [[true,sdlWire],[true,wire],[false,sdlWire],[false,wire]]) {
     const f=fixture({isolated:desktop}); const lease=f.attach();
     f.host.configureProduct(); f.host.prepare(f.store); f.host.bindPlan(planWire); f.host.bindPlan(planWire);
     f.host.markRunning(); f.host.setFrontendState(lease,true,9);
-    if (desktop && planWire===sdlWire) {
+    assert.equal(typeof f.host.textInputRuntime.readFieldDemand,planWire===sdlWire?'function':'undefined');
+    if (planWire===sdlWire) {
+      f.state.sdlTextIdentity='37';
+      assert.equal(f.host.textInputRuntime.readFieldDemand(),'37','软键盘读取真实 SDL 需求');
+      f.state.sdlTextIdentity='';
+    }
+    if (planWire===sdlWire) {
       assert.equal(f.count('sdl-text-subscribe'),1,'单会话单注册');
       const wake=f.state.sdlTextCallback;
       assert.equal(f.host.textInputRuntime.physicalDemandIdentity,'');
@@ -248,12 +262,12 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
       assert.equal(f.count('sdl-text-unsubscribe'),1);
     } else {
       assert.equal(f.count('sdl-text-subscribe'),0);
-      assert.equal(f.count('text-demand'),0,'桌面非SDL与手机SDL均保留原IME策略');
+      assert.equal(f.count('text-demand'),0,'非 SDL 保持原来的物理键盘兼容接线');
       f.host.stop('text-test'); await flush();
     }
   }
 }
-console.log('PASS actual Host desktop SDL text-demand subscription, focus/grab fences, and compatible routes');
+console.log('PASS actual Host mobile and desktop SDL text-demand subscription, focus/grab fences, and compatible routes');
 
 {
   const f = fixture(); let starts = 0;
@@ -310,7 +324,7 @@ for (const isolated of [false, true]) {
   assert.equal(f.count('window-keep-screen-on'), 0, '尚未启动成功的游戏窗口不持有常亮');
   f.host.markRunning(); await flush();
   assert.equal(f.mainWindow.keepScreenOn, true);
-  assert.equal(f.mainWindow.listeners.size, 1);
+  assert.equal(f.mainWindow.listeners.size, 2,'窗口输入与常亮分别拥有监听，失焦不同于隐藏');
   f.mainWindow.emit(f.windowEvents.WINDOW_INACTIVE); await flush();
   assert.equal(f.mainWindow.keepScreenOn, true, '窗口失焦不等同于切到后台');
   f.mainWindow.emit(f.windowEvents.WINDOW_HIDDEN); await flush();
@@ -330,6 +344,126 @@ for (const isolated of [false, true]) {
     [true, false, true, false, true, false]);
 }
 console.log('PASS game keep screen on: embedded/isolated, foreground/background, focus, re-entry and exit');
+
+// 同一主窗口可见但失焦时，游戏仍在运行。核实当前窗口、原租约与鼠标直通分别成对收回。
+for (const api of [24,26]) {
+  const f=fixture({api,keepScreenOn:false});let refocus=0;
+  const lease=f.attach(100,{onState:noop,onMaintenance:noop,onLog:noop,onWindowFocus:()=>refocus++});
+  f.prepare();f.host.markRunning();f.state.grab=true;
+  f.mainWindow.focused=false;
+  const win=await f.host.enterWindow(lease,f.context);
+  f.host.setFrontendState(lease,true,win.windowId);
+  f.run(250);
+  const locks=()=>f.calls.filter(e=>e[0]==='cursor-lock');
+  const direct=()=>f.calls.filter(e=>e[0]==='mouse-direct').map(e=>e.slice(1));
+  assert.equal(f.host.active(),false);assert.equal(locks().at(-1)[2],false);
+  const oldListener=[...f.mainWindow.listeners][0];assert.ok(oldListener);
+  f.mainWindow.emit(f.windowEvents.WINDOW_ACTIVE);f.mainWindow.emit(f.windowEvents.WINDOW_ACTIVE);
+  assert.equal(refocus,1);assert.equal(locks().at(-1)[2],true);
+  for(let i=0;i<8;i++)f.run(250);
+  assert.deepEqual(direct(),api===26?[[true,1]]:[],'只对支持的鼠标打开一次直通');
+  f.mainWindow.emit(f.windowEvents.WINDOW_INACTIVE);
+  assert.equal(f.host.active(),false);assert.equal(locks().at(-1)[2],false);
+  assert.equal(f.count('window-focus-lost'),2,'初值失焦和真实窗口失焦各一次');
+  f.mainWindow.focused=true;
+  for(let i=0;i<4;i++)f.run(250);
+  assert.equal(f.host.active(),true);assert.equal(refocus,2,'一次漏通知由原心跳补回');
+  f.state.grab=false;f.run(250);
+  assert.deepEqual(direct(),api===26?[[true,1],[false,1],[true,1],[false,1]]:[]);
+  f.state.grab=true;f.run(250);
+  f.host.retireWindow(lease,win.windowId);
+  assert.equal(f.mainWindow.listeners.size,0);
+  assert.deepEqual(direct().at(-1),api===26?[false,1]:undefined);
+  const before=f.count('window-focus-lost');oldListener(f.windowEvents.WINDOW_INACTIVE);
+  assert.equal(f.count('window-focus-lost'),before,'注销后迟到事件不触碰新窗口');
+  f.host.stop('focus-recovery');await flush();
+}
+console.log('PASS real game window input: inactive/active, missed event, API 24/26 mouse passthrough and cleanup');
+
+// 平台调用可同步报告失焦。外层的旧 active 不能重新打开页面输入、把指针藏回去或请求焦点。
+{
+  const f=fixture({keepScreenOn:false});let focusRequests=0;
+  const states=[];
+  const lease=f.attach(100,{onState:(_grab,active)=>states.push(active),onMaintenance:noop,onLog:noop,
+    onWindowFocus:()=>focusRequests++});
+  f.prepare();f.host.markRunning();f.mainWindow.focused=false;
+  const win=await f.host.enterWindow(lease,f.context);
+  f.host.setFrontendState(lease,true,win.windowId);f.state.grab=true;f.run(250);
+  const calls=[];
+  f.mainWindow.getUIContext=()=>({enableEventPassthrough(enabled){
+    calls.push(enabled);
+    if(enabled&&calls.length===1)f.mainWindow.emit(f.windowEvents.WINDOW_INACTIVE);
+  }});
+  f.mainWindow.emit(f.windowEvents.WINDOW_ACTIVE);
+  assert.deepEqual(calls,[true,false]);
+  assert.equal(f.host.active(),false);
+  assert.equal(states.at(-1),false,'失焦后不能被旧调用重新投影为前台');
+  assert.equal(f.calls.filter(row=>row[0]==='pointer-sync').at(-1)[1],false);
+  assert.equal(focusRequests,0);
+  f.mainWindow.emit(f.windowEvents.WINDOW_ACTIVE);
+  assert.equal(states.at(-1),true);assert.equal(focusRequests,1);
+  f.host.stop('focus-reentry');await flush();
+  assert.deepEqual(calls,[true,false,true,false]);
+}
+
+// 打开直通的同步回调中，窗口仍获焦，但游戏已返回菜单。不能等下次心跳才撤回。
+{
+  const f=fixture({keepScreenOn:false});const lease=f.attach();f.prepare();f.host.markRunning();
+  const win=await f.host.enterWindow(lease,f.context);f.host.setFrontendState(lease,true,win.windowId);
+  const calls=[];
+  f.mainWindow.getUIContext=()=>({enableEventPassthrough(enabled){
+    calls.push(enabled);
+    if(calls.length===1){
+      f.host.setFrontendState(lease,true,win.windowId);
+      f.state.grabCallback(false);
+    }
+  }});
+  f.state.grabCallback(true);
+  assert.deepEqual(calls,[true,false],'同步返回菜单时只启用一次并立即关闭直通');
+  assert.equal(f.calls.filter(row=>row[0]==='cursor-lock').at(-1)[2],false);
+  f.host.stop('menu-reentry');await flush();
+  assert.deepEqual(calls,[true,false]);
+}
+
+// 关闭失败区别于开启失败。菜单内恢复、销毁时短暂失败、同一窗口接手均应最终归还。
+for(const mode of ['menu','one-failure','next-owner']){
+  const f=fixture({keepScreenOn:false});const lease=f.attach();f.prepare();f.host.markRunning();
+  const win=await f.host.enterWindow(lease,f.context);f.host.setFrontendState(lease,true,win.windowId);
+  let enabled=false,remaining=0;
+  f.mainWindow.getUIContext=()=>({enableEventPassthrough(value){
+    if(!value&&remaining>0){remaining--;throw Error('temporary');}
+    enabled=value;
+  }});
+  f.state.grab=true;f.run(250);assert.equal(enabled,true);
+  remaining=mode==='menu'?3:mode==='one-failure'?1:2;
+  if(mode==='menu'){
+    f.state.grab=false;
+    for(let n=0;n<12;n++)f.run(250);
+  }else{
+    const a=f.host.windowInput;
+    a.close();
+    if(mode==='next-owner'){
+      assert.equal(enabled,true);
+      const next=new a.constructor(f.mainWindow,noop,noop);next.start();next.syncMouse(false);
+      assert.equal(enabled,false);next.syncMouse(true);a.syncMouse(false);assert.equal(enabled,true);
+      next.close();
+    }
+  }
+  assert.equal(enabled,false,mode);f.host.stop('release-test');await flush();
+}
+// 直通接口不可用时仍请求系统锁。一个意图最多重试三次，回到菜单再抓取后可以重试。
+{
+  const f=fixture({keepScreenOn:false});const lease=f.attach();f.prepare();f.host.markRunning();
+  const win=await f.host.enterWindow(lease,f.context);f.host.setFrontendState(lease,true,win.windowId);
+  f.state.throwOn.add('mouse-direct');f.state.grab=true;
+  for(let i=0;i<12;i++)f.run(250);
+  assert.equal(f.count('mouse-direct'),3);
+  assert.equal(f.calls.filter(r=>r[0]==='cursor-lock').at(-1)[2],true);
+  f.state.throwOn.delete('mouse-direct');f.state.grab=false;f.run(250);
+  f.state.grab=true;f.run(250);assert.equal(f.count('mouse-direct'),4);
+  f.host.stop('passthrough-fallback');await flush();
+  assert.equal(f.count('mouse-direct'),5);assert.equal(f.mainWindow.listeners.size,0);
+}
 
 for (const options of [{ keepScreenOn: false }, { initialKeepScreenOn: true }]) {
   const f = fixture(options);
@@ -416,7 +550,8 @@ function abilityLifecycle(relative, f) {
   const members = ['onBackground', 'onForeground'].map(name => owner.members.find(member => member.name?.getText(ast) === name).getText(ast));
   const code = compiler.transpileModule('class Ability {\n' + members.join('\n') + '\n}\nreturn Ability;',
     { compilerOptions: { target: compiler.ScriptTarget.ES2020 } }).outputText;
-  const bindings = { getInputSourceRegistry: () => f.registry, testNapi: f.native,
+  // 计时端口仅记录真正转入后台的时刻，不能影响前台输入源或 Host 的退出次序。
+  const bindings = { MessageLifecycle:{left:time=>{assert.ok(Number.isSafeInteger(time));f.state.backgroundAt=time;}},getInputSourceRegistry: () => f.registry, testNapi: f.native,
     // 组合主线的启动器Ability会通知活动owner；仅隔离此新增平台边缘并核对真实转发值。
     getTaskActivityOwner: () => ({ setForeground: value => { f.state.activityForeground = value; } }),
     // 音频已有独立Ability生命周期端口；本组仅适配它，输入注册表/Host仍使用真实实现。
@@ -437,7 +572,7 @@ for (const relative of ['entry/src/main/ets/entryability/EntryAbility.ets', 'ent
     if (lateRegistration) ability.onBackground();
     f.prepare(); f.host.markRunning(); f.host.setFrontendState(lease, true, 7);
     if (!lateRegistration) ability.onBackground();
-    if (relative.includes('/entryability/')) assert.equal(f.state.activityForeground, false);
+    if (relative.includes('/entryability/')) {assert.equal(f.state.activityForeground,false);assert.ok(f.state.backgroundAt>0);}
     f.host.setFrontendState(lease, true, 7); f.state.grab = true; f.run(250);
     assert.equal(f.host.inputRuntime.isLifecycleActive(), false, '后台或晚注册的真实来源保留Ability墓碑');
     assert.equal(f.host.active(), false, '旧页面/心跳不能伪造Ability前台');
@@ -502,7 +637,7 @@ for (const [api, deviceType, pending, failure, requested] of [
   assert.equal(f.count('force-exit'), qualified ? 0 : 1);
   assert.equal(f.count('decline-restart'), failure && failure !== 'restart-log' ? 1 : 0);
   const requests = f.calls.filter(row => row[0] === 'ui-restart' || row[0] === 'app-restart');
-  assert.deepEqual(requests, requested ? [[requested, { bundleName: 'com.amcl.launcher', abilityName: 'EntryAbility' }]] : []);
+  assert.deepEqual(requests, requested ? [[requested, { bundleName: 'com.amcl.launcher', abilityName: 'EntryAbility', parameters:{amclReturnFromGame:true} }]] : []);
   if (requested) {
     const flushIndex = f.calls.findIndex(row => row[0] === 'log-flush');
     const prepareIndex = f.calls.findIndex(row => row[0] === 'prepare-restart');

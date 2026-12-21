@@ -1,7 +1,7 @@
 """显式下载并校验游戏兼容层输入；可在无 AMCL 根目录的独立公开克隆中使用。"""
 import argparse
 import json
-from lib.game_compat_inputs import LOCK, digest, prepare
+from lib.game_compat_inputs import LOCK, digest, prepare, verified_file, vulkan_client
 
 
 def main():
@@ -11,7 +11,9 @@ def main():
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--include-tests", action="store_true", help="Also prepare the fixed old/new Create control artifacts")
     args = parser.parse_args()
-    result = prepare(args.output, args.download, args.include_tests)
+    result = prepare(args.output, args.download, args.include_tests, include_controlify=True)
+    # 两个模块都是生产构建的必经步骤。快照客户端仅加入准备清单，不泄漏到 26.2 classpath。
+    result["paths"]["vulkan-client"] = verified_file(result["directory"], vulkan_client(), args.download)
     receipt = {"schema": 1, "lockSha256": digest(LOCK.read_text(encoding="utf-8").encode("utf-8")), "files": [
         {"path": str(path), "size": path.stat().st_size, "sha256": digest(path.read_bytes())}
         for path in [*result["paths"].values(), *result["libraries"]]]}

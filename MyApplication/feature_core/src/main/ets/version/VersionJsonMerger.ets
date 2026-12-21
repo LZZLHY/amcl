@@ -35,13 +35,13 @@ export class VersionJsonMerger {
    * @param outputDir         输出目录（不含尾部斜杠）
    * @param mcJarPath         原版 jar 路径（将复制到输出目录）
    */
-  static merge(
+  static async merge(
     minecraftJsonPath: string,
     loaderJsonPath: string | null,
     outputName: string,
     outputDir: string,
     mcJarPath: string
-  ): void {
+  ): Promise<void> {
     hilog.info(0x0000, TAG, 'MergeJson: mc=%{public}s loader=%{public}s output=%{public}s',
       minecraftJsonPath, loaderJsonPath || '(none)', outputName)
 
@@ -79,13 +79,12 @@ export class VersionJsonMerger {
     let outputJarPath = outputDir + '/' + outputName + '.jar'
     if (mcJarPath !== outputJarPath) {
       try { fs.unlinkSync(outputJarPath) } catch (e) { /* not exists */ }
-      // 2026-05-23 ArkTS 严格模式：fs.copyFileSync 会报 'Function may throw'。
-      // 包 try-catch + hilog + rethrow 保留原行为（合并失败让上层中止），
-      // 但日志里能看到目标路径。详见 docs/guides/api-migration-2026-05.md。
+      // 外部游戏目录复制几十 MiB 时要让出 UI。上层持有安装租约等待此 Promise，
+      // 失败仍向上传播，绝不提前写入成功标记或删除原始 JAR。
       try {
-        fs.copyFileSync(mcJarPath, outputJarPath)
+        await fs.copyFile(mcJarPath, outputJarPath)
       } catch (e) {
-        hilog.error(0x0000, TAG, 'copyFileSync %{public}s -> %{public}s failed: %{public}s',
+        hilog.error(0x0000, TAG, 'copyFile %{public}s -> %{public}s failed: %{public}s',
           mcJarPath, outputJarPath, (e as Error).message)
         throw e as Error
       }

@@ -1,5 +1,5 @@
 /**
- * SheetSizes.ets — bindSheet 高度统一辅助
+ * SheetSizes.ets — bindSheet 统一尺寸与手机横屏呈现
  *
  * 鸿蒙 NEXT 的 SheetSize 三档（MEDIUM ≈ 50% / LARGE ≈ 90% / FIT_CONTENT）颗粒度太粗：
  *   - LARGE 几乎贴顶，跟全屏页很难视觉区分
@@ -13,15 +13,7 @@
  *   - v1 (2026-05-17) 70%：早期偏保守，详情 sheet 内容多时仍滚动焦虑
  *   - v2 (2026-05-18) 80%：用户反馈想看到更多内容，且与设计稿 mock 更贴近
  *
- * 注意：DownloadSheet / ModDownloadSheet（下载进度类）**不走本函数**，
- *      它们用 `SheetSize.MEDIUM` 因为只展示进度条 + 几个 stat，内容固定，
- *      不需要那么高，反而占太多屏幕会让 FAB 进度提示失去"轻量浮层"的语义。
- *
- * 使用：
- *   .bindSheet($$this.show, this.Builder(), {
- *     height: detailSheetHeight(this.bottomSafeHeight, this.topSafeHeight),
- *     ...
- *   })
+ * 调用方先创建原生选项，统一用 fitPhoneSheet 适配窗口，并配合 launcherSheetBody 包裹正文。
  */
 
 import { Breakpoint, DeviceForm } from './device/DeviceProfile';
@@ -110,39 +102,72 @@ export function floatingDockReserveHeight(bottomSafeHeight: number): number {
   return 78 + bottomSafeHeight;
 }
 
-// ============================================================
-//  一多适配（平板/PC 宽屏）：sheet 呈现形态决策
-//
-//  鸿蒙 bindSheet 的 SheetType 三档：BOTTOM（底部抽屉）/ CENTER（居中悬浮卡片）/
-//  POPUP（气泡，需锚定真实节点——本项目 sheet 全绑零尺寸隐藏锚点会错位，故不用）。
-//
-//  ⚠ 关键约束（踩坑记录 2026-06-15）：
-//   1. 系统按**窗口宽度**决定支持的类型：< 600vp 只支持 BOTTOM；≥ 600vp 才支持 CENTER/POPUP。
-//   2. 但**手机形态（DeviceForm.PHONE）即使横屏窗口 ≥ 600vp，系统仍以 BOTTOM 呈现**。
-//      若此时仍把 `width` 传给它 → 会得到一张「底部超宽 sheet」（type 没变、宽度却被改）。
-//   ∴ 决策必须**叠加 deviceForm 判定**，对齐本项目既有一多约定（见 HomeTab.isWideLayout：
-//      `deviceForm !== PHONE && appBreakpoint === LG`，注释"避免手机横屏误触发"）：
-//      仅「非手机形态 + 窗口 ≥ 600vp」才用 CENTER 并限宽；其余一律 BOTTOM 且**不传 width**。
-//
-//  设计原则同 DeviceProfile：决策逻辑（形态/断点 → 呈现/尺寸）是纯公共能力、不含 UI 枚举，
-//  调用点把布尔/数值映射成 `SheetType` / `width` / `height`。deviceForm 与 appBreakpoint
-//  均由 Index `@Provide` 下沉、子树 `@Consume` 取得。
-// ============================================================
+/**
+ * 手机横屏可见卡片与系统宿主的尺寸。原生底部面板从窗口底边起量，
+ * 所以宿主比卡片多一段透明的下边距。正文只占卡片，不能把这段留白当作滚动内容。
+ */
+export interface PhoneSheetCard {
+  width: number;
+  height: number;
+  bottom: number;
+}
 
 /**
- * 一多：当前形态+断点下 sheet 是否应以「居中悬浮卡片」呈现。
- * - 手机形态（含横屏宽窗口）→ false → 底部抽屉 `SheetType.BOTTOM`（系统强制，且避免误加宽度）
- * - 平板 / PC 且窗口 ≥ 600vp（MD/LG）→ true → 居中卡片 `SheetType.CENTER`
- *
- * 调用：`preferType: centerSheetForLayout(form, bp) ? SheetType.CENTER : SheetType.BOTTOM`
+ * 用主窗口 vp 判断横屏，不能用锚点、分栏或嵌套面板自己的宽度。上下以安全区为界居中，
+ * 横屏取约 64% 窗宽，极窄窗口仍保留两侧边距。默认上下各留约 4%，与系统避让按边取大值。
+ * 手机偏好低于默认档时按比例缩短，高于默认档时继续收窄留白，不再对安全区二次折算。
  */
+export function phoneSheetCard(form: DeviceForm, width: number, height: number, top: number, bottom: number,
+  percent: number): PhoneSheetCard | undefined {
+  if (form !== DeviceForm.PHONE || !Number.isFinite(width) || !Number.isFinite(height) ||
+    height <= 0 || width <= height) return undefined;
+  const upper: number = Number.isFinite(top) && top > 0 ? top : 0;
+  const lower: number = Number.isFinite(bottom) && bottom > 0 ? bottom : 0;
+  const safe: number = height - upper - lower;
+  // 旋转时旧安全区可能比新窗口还高；等下一份有效尺寸，不能把负数交给 ArkUI。
+  if (safe < 48 || width < 64) return undefined;
+  const choice: number = normalizePhoneSheetHeightPercent(percent);
+  const extra: number = Math.max(0, choice - DEFAULT_PHONE_SHEET_HEIGHT_PERCENT);
+  const gap: number = Math.max(8, Math.round(height * (0.04 - extra * 0.001)));
+  const topEdge: number = Math.max(upper, gap);
+  const bottomEdge: number = Math.max(lower, gap);
+  const available: number = height - topEdge - bottomEdge;
+  if (available <= 0) return undefined;
+  const visible: number = Math.min(available,
+    Math.max(232, Math.round(available * choice / DEFAULT_PHONE_SHEET_HEIGHT_PERCENT)));
+  return {
+    width: Math.min(width - 32, 600, Math.max(448, Math.round(width * 0.64))),
+    height: visible,
+    bottom: bottomEdge + (available - visible) / 2
+  };
+}
+
+/**
+ * 手机系统主题可能把 CENTER 回退成贴底面板。以透明的原生底部 Sheet 承载居中卡片，
+ * 保留同一个锚点、系统遮罩、返回拦截、软键盘避让和生命周期，不在旋转时切换弹层。
+ * 只修改调用方刚创建的显示选项；颜色与圆角由 LauncherSheetSurface 在可见范围内绘制。
+ */
+export function fitPhoneSheet(options: SheetOptions, card: PhoneSheetCard | undefined): SheetOptions {
+  if (card === undefined) return options;
+  options.width = card.width;
+  options.height = card.height + card.bottom;
+  options.preferType = SheetType.BOTTOM;
+  options.dragBar = false;
+  options.showClose = false;
+  options.blurStyle = BlurStyle.NONE;
+  options.backgroundColor = '#00000000';
+  options.radius = { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 };
+  return options;
+}
+
+/** 只判断是否使用系统原生 CENTER。手机横屏的可见位置由 phoneSheetCard 决定。 */
 export function centerSheetForLayout(form: DeviceForm, bp: Breakpoint): boolean {
   return form !== DeviceForm.PHONE && bp !== Breakpoint.SM;
 }
 
 /**
  * 一多：sheet 宽度（vp）。
- * - 非居中卡片（手机 / 窄窗口）→ `undefined`：**务必不传 width**，否则底部抽屉会被改成超宽。
+ * - 普通底部抽屉不指定宽度。手机横屏由 fitPhoneSheet 统一给出卡片宽度。
  * - 居中卡片：MD 520 / LG 600（再宽内容显空旷）。
  */
 export function sheetWidthForLayout(form: DeviceForm, bp: Breakpoint): number | undefined {
@@ -152,7 +177,7 @@ export function sheetWidthForLayout(form: DeviceForm, bp: Breakpoint): number | 
 
 /**
  * 一多：sheet 高度（vp）。
- * - 手机形态：使用已确认的手机面板比例，横屏不因宽度增大而改为居中卡片。
+ * - 手机形态：使用已确认的手机面板比例，横屏另计居中卡片边距。
  * - 非手机的底部抽屉：沿用 `detailSheetHeight`（安全区 80%）。
  * - 居中卡片：在 80% 安全区基础上封顶 640vp，避免平板上一张超高窄卡。
  *

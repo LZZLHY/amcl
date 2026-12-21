@@ -24,6 +24,7 @@ import { EntryTouchInputMaintenanceLease, startEntryTouchInputMaintenance,
 import { GameLaunchGate } from './GameLaunchGate'
 import { GameDialogRuntime } from './GameDialogRuntime'
 import { GameWindowKeepScreenOn } from './GameWindowKeepScreenOn'
+import { GameWindowInput } from './GameWindowInput'
 
 // 与原文本停资源同量级的有限安全预算；复用Host原250ms heartbeat槽，不新增生产时钟。
 const TOUCH_STOP_RETRY_BUDGET: number=5
@@ -41,6 +42,8 @@ export function phoneGameRestartApi(): number {
 /** 前端只收状态和观察机会；去掉订阅不会停止输入维护或游戏退出检测。 */
 export interface GameSessionFrontend {
   onState: (grabbed: boolean, active: boolean) => void
+  /** 只在实际窗口重新获得系统焦点后请求页面恢复键盘接收节点。 */
+  onWindowFocus?: () => void
   onMaintenance: () => void
   onLog: () => void
 }
@@ -115,8 +118,8 @@ export class GameSessionHost {
   /** 期限或终态发布后，迟到原平台回调仍能结束资源，但不能把超时收据改回Clean。 */
   private exitReadinessFinalized: boolean = false
   private inputPlanWire: string = ''
-  private desktopSdlTextInput: boolean = false
-  private desktopSdlTextInputSubscribed: boolean = false
+  private sdlPhysicalTextInput: boolean = false
+  private sdlPhysicalTextInputSubscribed: boolean = false
   private failureCounts: Map<string, number> = new Map<string, number>()
   private cleanup: GameSessionCleanupStep[] = []
   private grabSubscribed: boolean = false
@@ -139,6 +142,7 @@ export class GameSessionHost {
   private boundInputPlan: ResolvedInputPlan | undefined = undefined
   private coordinator: ProductGameWindowCoordinator = new ProductGameWindowCoordinator()
   private windowEntered: boolean = false
+  private windowInput: GameWindowInput | undefined = undefined
   // 首次实际运行时锁存用户偏好。同一局切前后台或重建页面仍使用同一个值。
   private keepScreenOnForGame: boolean | undefined = undefined
   private windowKeepScreenOn: GameWindowKeepScreenOn | undefined = undefined
@@ -204,9 +208,30 @@ export class GameSessionHost {
       if (!this.accepts(lease)) throw new Error('Frontend retired during window acquisition')
       this.windowEntered = true
       this.windowId = snapshot.windowId
+      const target = coordinator.inputWindow()
+      if (target !== undefined) {
+        const input: GameWindowInput = new GameWindowInput(target, (focused: boolean): void => {
+          // 迟到的旧窗口回调不能注销新窗口的捕获，即使系统复用了原窗口编号。
+          if (this.windowInput !== input || !this.accepts(lease) || coordinator !== this.coordinator) return
+          if (!focused && this.launched) {
+            this.runStep('window-focus-lost', (): void => { testNapi.noteCursorLockFocusLost() })
+          }
+          this.refreshEligibility()
+          if (focused && this.windowInput === input && input.allowsInput() && this.accepts(lease)) {
+            this.runStep('frontend-window-focus', (): void => { this.frontend?.onWindowFocus?.() })
+          }
+        }, (step: string, error: Error): void => { this.noteFault(step, error) })
+        this.windowInput = input
+        input.start()
+        if (this.windowInput !== input || !this.accepts(lease)) throw new Error('Window retired during input binding')
+      }
       this.startWindowKeepScreenOn()
       return snapshot
     } catch (error) {
+      if (this.coordinator === coordinator) {
+        this.windowEntered = false
+        this.closeWindowInput()
+      }
       try { await coordinator.restore() } catch (restoreError) { this.noteFault('window-prepare-restore', restoreError) }
       throw error as Error
     }
@@ -216,6 +241,7 @@ export class GameSessionHost {
   async restoreWindow(coordinator: ProductGameWindowCoordinator): Promise<void> {
     if (this.coordinator !== coordinator) { await coordinator.restore(); return }
     this.windowEntered = false
+    this.closeWindowInput()
     // 重复退出共用同一恢复屏障，后来的游戏窗口必须等原常亮写入和释放都结束。
     if (this.restoringWindow !== undefined) { await this.restoringWindow; return }
     const keepScreenOn: GameWindowKeepScreenOn | undefined = this.windowKeepScreenOn
@@ -302,15 +328,24 @@ export class GameSessionHost {
     this.cancelScheduledStart()
     this.launchGate.retireBeforeNative()
     this.requestedActive = false
+    this.closeWindowInput()
     this.frontend = undefined
     this.lease = undefined
     this.refreshEligibility()
+  }
+
+  /** 先解除旧对象的回调所有权，再释放其系统资源。 */
+  private closeWindowInput(): void {
+    const prior = this.windowInput
+    this.windowInput = undefined
+    prior?.close()
   }
 
   /** 真实窗口资源退休由前端资源适配报告；旧租约不能解锁已交给新前端的窗口。 */
   retireWindow(lease: GameFrontendLease | undefined, windowId: number): boolean {
     if (!this.accepts(lease) || this.windowId !== windowId) return false
     this.requestedActive = false
+    this.closeWindowInput()
     this.runStep('window-unlock', (): void => { testNapi.setCursorLocked(windowId, false) })
     this.runStep('window-filter-retire', (): void => { testNapi.uninstallWindowInputFilters(windowId) })
     this.windowId = 0
@@ -412,13 +447,17 @@ export class GameSessionHost {
     if (this.inputPlanWire.length > 0 && this.inputPlanWire !== wire) throw new Error('Input plan already frozen')
     this.inputPlanWire = wire
     this.boundInputPlan = plan
-    if (!this.desktopSdlTextInput && ProductInputProfile.selection().desktopWindow && plan.abi === 'SDL3') {
-      this.desktopSdlTextInput = true
-      this.textInputRuntime.bindPhysicalDemandReader((): string => this.readDesktopSdlTextInputDemand(this.active()))
-      this.syncDesktopSdlTextInput(this.active())
-      this.runStep('desktop-sdl-text-subscribe', (): void => {
-        this.desktopSdlTextInputSubscribed = testNapi.onSdlTextInputDemandChange((): void => {
-          if (!this.ended()) this.syncDesktopSdlTextInput(this.active())
+    if (plan.abi === 'SDL3') {
+      this.textInputRuntime.bindFieldDemandReader((): string => this.readSdlTextInputDemand(this.active()))
+    }
+    // SDL 对所有呈现窗口发布文本需求。外接键盘在非文字菜单和改键页也应直接交给游戏。
+    if (!this.sdlPhysicalTextInput && plan.abi === 'SDL3') {
+      this.sdlPhysicalTextInput = true
+      this.textInputRuntime.bindPhysicalDemandReader((): string => this.readSdlTextInputDemand(this.active()))
+      this.syncSdlPhysicalTextInput(this.active())
+      this.runStep('sdl-text-subscribe', (): void => {
+        this.sdlPhysicalTextInputSubscribed = testNapi.onSdlTextInputDemandChange((): void => {
+          if (!this.ended()) this.syncSdlPhysicalTextInput(this.active())
         })
       })
     }
@@ -592,11 +631,11 @@ export class GameSessionHost {
     }
     if (this.grabSubscribed) this.cleanupStep('grab-unsubscribe', (): void => { testNapi.onGrabChange() })
     this.grabSubscribed = false
-    if (this.desktopSdlTextInputSubscribed) {
-      this.cleanupStep('desktop-sdl-text-unsubscribe', (): void => {
+    if (this.sdlPhysicalTextInputSubscribed) {
+      this.cleanupStep('sdl-text-unsubscribe', (): void => {
         if (!testNapi.onSdlTextInputDemandChange()) throw new Error('SDL text demand unsubscribe failed')
       })
-      this.desktopSdlTextInputSubscribed = false
+      this.sdlPhysicalTextInputSubscribed = false
     }
     this.cleanupStep('pointer-restore', (): void => { getPointerVisibility().restore() })
     // Window恢复为平台异步事务，回执先保持Pending；不能把未完成的Promise记为Clean。
@@ -675,7 +714,8 @@ export class GameSessionHost {
       if (!pending) return false
       const context: common.UIAbilityContext | undefined = this.context
       if (context === undefined) throw new Error('LauncherRestartContextUnavailable')
-      const want: Want = { bundleName: 'com.amcl.launcher', abilityName: 'EntryAbility' }
+      // 正常退游重启不增加主动打开次数；该字段不授予任何游戏或更新权限。
+      const want: Want = { bundleName: 'com.amcl.launcher', abilityName: 'EntryAbility', parameters: { 'amclReturnFromGame': true } }
       try {
         AppLogger.info('GameSession', 'PHONE_GAME_RESTART_REQUEST activity=' + this.activityId
           + ' api=' + api + ' context=' + (api >= 22 ? 'UIAbility' : 'Application'), LOG_DOMAIN_LAUNCH)
@@ -773,7 +813,7 @@ export class GameSessionHost {
 
   private active(): boolean {
     return this.requestedActive && this.lease !== undefined && !this.lease.retired &&
-      !this.ended() && this.inputRuntime.isLifecycleActive()
+      !this.ended() && this.windowInput?.allowsInput() !== false && this.inputRuntime.isLifecycleActive()
   }
 
   private ended(): boolean { return this.state === 'Stopping' || this.state === 'Ended' }
@@ -798,37 +838,44 @@ export class GameSessionHost {
     if (this.gamepadCaptureReady && !this.ended()) this.refreshEligibility()
   }
 
-  /** 每次变化先同步生产资格，再投影 UI；observer 抛错只丢观察，不改变后续维护。 */
+  /** 鼠标直通与系统锁共享同一准入条件，平台调用可能同步触发失焦，不能跨调用缓存准入。 */
+  private wantsMouseCapture(): boolean {
+    return this.launched && this.active() && this.grabbed && getInputDeviceMonitor().hasMouse()
+  }
+
+  /** 每次变化先同步生产资格，再投影 UI。各出口重新读取宿主状态，避免重入前的值覆盖新焦点。 */
   private refreshEligibility(): void {
-    const active: boolean = this.active()
+    this.runStep('mouse-passthrough', (): void => {
+      this.windowInput?.syncMouse(this.wantsMouseCapture())
+    })
     this.runStep('cursor-lock', (): void => {
       if (this.windowId > 0 && ProductInputProfile.current().supportsCursorLock) {
-        testNapi.setCursorLocked(this.windowId, this.launched && active && this.grabbed && getInputDeviceMonitor().hasMouse())
+        testNapi.setCursorLocked(this.windowId, this.wantsMouseCapture())
       }
     })
     this.runStep('pointer-state', (): void => {
-      getPointerVisibility().sync(active && this.grabbed, getInputDeviceMonitor().hasMouse())
+      getPointerVisibility().sync(this.active() && this.grabbed, getInputDeviceMonitor().hasMouse())
     })
     this.runStep('desktop-gamepad-focus', (): void => {
       if (this.gamepadCaptureReady) {
         // 焦点只控制按键和轴；已连接的实体设备在后台仍可被游戏枚举。
-        testNapi.desktopGamepadFocus(active, true)
+        testNapi.desktopGamepadFocus(this.active(), true)
       }
     })
-    if (this.desktopSdlTextInput) this.syncDesktopSdlTextInput(active)
+    if (this.sdlPhysicalTextInput) this.syncSdlPhysicalTextInput(this.active())
     const frontend: GameSessionFrontend | undefined = this.frontend
-    if (frontend !== undefined) this.runStep('frontend-state', (): void => { frontend.onState(this.grabbed, active) })
+    if (frontend !== undefined) this.runStep('frontend-state', (): void => { frontend.onState(this.grabbed, this.active()) })
   }
 
   /** 需求边沿主动唤醒，后台维护补偿漏通知；焦点和抓取仍合取原资格。 */
-  private syncDesktopSdlTextInput(active: boolean): void {
-    this.runStep('desktop-sdl-physical-ime', (): void => {
-      this.textInputRuntime.setPhysicalDemandIdentity(this.readDesktopSdlTextInputDemand(active))
+  private syncSdlPhysicalTextInput(active: boolean): void {
+    this.runStep('sdl-physical-ime', (): void => {
+      this.textInputRuntime.setPhysicalDemandIdentity(this.readSdlTextInputDemand(active))
     })
   }
 
-  /** 读回同时用于SDL物理回调的即时核验，焦点、抓取和查询失败均关闭准入。 */
-  private readDesktopSdlTextInputDemand(active: boolean): string {
+  /** 物理和软键盘回调都按当前 SDL 需求核验；失焦、抓取或查询失败即收回资格。 */
+  private readSdlTextInputDemand(active: boolean): string {
     if (!this.launched || !active || this.grabbed) return ''
     try { return testNapi.peekSdlTextInputDemand() } catch (_) { return '' }
   }
@@ -846,6 +893,7 @@ export class GameSessionHost {
       if (this.ended()) return
       this.heartbeat = -1
       this.maintenanceExecuting = true
+      this.runStep('window-focus', (): void => { this.windowInput?.maintain() })
       this.runStep('grab-state', (): void => { this.applyGrab(testNapi.isGrabbed()) })
       this.runStep('configuration', (): void => { this.configuration.reconcile() })
       this.runStep('game-dialog', (): void => { GameDialogRuntime.maintain() })

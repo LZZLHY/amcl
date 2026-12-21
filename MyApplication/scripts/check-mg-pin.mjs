@@ -29,170 +29,31 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(SCRIPT_DIR, '..');
 const SUBMODULE_PATH = 'prebuilt/mobileglues/mg_src';
 const SUBMODULE_DIR = join(PROJECT_ROOT, ...SUBMODULE_PATH.split('/'));
-const REQUIRED_BRANCH = 'amcl/2.0-ohos';
+const REQUIRED_BRANCH = 'amcl/2.0.1-ohos';
 const REQUIRED_SOURCE_BRANCH = 'main';
-const REQUIRED_RELEASE_TAG = 'V2.0.0';
-// Six build/embed/toolchain commits, two in the GLSL-to-ESSL translator,
-// and one reviewed OHOS buffer-lifecycle/diagnostics commit. The translator pair
-// provides ESSL conformance for dynamically indexed fragment output arrays and
-// keys persisted translations on translator behaviour. The ninth commit adds
-// requested/effective buffer contracts, generation-safe lifecycle tracking,
-// selective frame statistics, a fail-closed default-off upload scheduler seam,
-// an indirect-buffer ring, and explicit OHOS/provider identity. The tenth
-// classifies glClientWaitSync by timeout/flags/result (frame statistics
-// schema 4, compiled out when AMCL_MG_FRAME_STATS is off). The eleventh adds
-// opt-in present pacing consumed from AMCL_MG_FRAME_PACING_FPS at the shared
-// present boundary, with a one-shot effective-value readback log. The twelfth
-// advertises GL_ARB_draw_indirect / GL_ARB_multi_draw_indirect (capability-
-// gated) so RenderPearl can use batched terrain submission;
-// AMCL_MG_EXPOSE_INDIRECT_DRAW=0 is the A/B kill switch. The thirteenth
-// completes the trio: GL_ARB_base_instance is advertised only when native
-// GL_EXT_base_instance and its three entry points exist, the draw family then
-// forwards nonzero baseinstance instead of dropping it, and the
-// [MG-BASE-INSTANCE] probe line prints unconditionally;
-// AMCL_MG_EXPOSE_BASE_INSTANCE=0 is the kill switch. The fourteenth adds the
-// "force" state to that switch (advertise on resolved EXT symbols even when
-// the driver omits the extension string -- Maleoon does exactly that); the
-// default remains string-gated auto. The fifteenth makes frame statistics able
-// to attribute a slow frame on a pre-1.20 client: Category::BufferAllocation
-// moves from the causal set to the always-on set (glBufferData and friends gain
-// the explicit scope the other buffer entries already had), and presentEnd()
-// gains a fifth arming trigger -- the slow frame itself -- because the other
-// four are GL event driven and such a client produces none of them. The arming
-// bound is unchanged, so this cannot become exhaustive timing. The sixteenth is
-// diagnostic only and is the first commit to touch gl/transfer.cpp: it counts the
-// (format, type) pairs arriving at mg_upload_fix_t so the two upload paths can be
-// told apart on a real client -- the fast one hands the caller's pointer to the
-// driver untouched, the conversion one runs a per-pixel loop plus twelve
-// glPixelStorei calls. It reads no clock, allocates nothing and issues no GL call.
-// The seventeenth separates the two things AMCL_MG_FRAME_STATS used to control at
-// once, whose cost differs by three to five orders of magnitude: the
-// present-boundary ledger (one clock pair per frame) and the scope LOG() installs
-// on every GL wrapper. AMCL_MG_FRAME_STATS_GL_SCOPES=0 deletes the wrapper scopes
-// while the report keeps emitting fps and frame-time, which is what makes an A/B of
-// the observer possible -- turning the whole thing off also removed the frame rate
-// it would be measured against, so it never was. What went unmeasured: presentEnd()
-// arms the causal window on any frame >= 25 ms, so below 40 fps every frame re-arms
-// it, and always-selected BufferAllocation has no window at all (fifteen strcmp
-// plus two clock reads per glBufferData, the whole per-frame buffer path on a
-// pre-1.20 client). The sixteenth commit's probe gets the same switch, and its
-// "cannot become an observer effect" note is withdrawn: per-call cheapness is not
-// freeness when the multiplier is every texture upload. Shipping default for both
-// new switches is off; the exhaustive mode plus scopes=0 is a compile error rather
-// than a silent resolution.
-// The nineteenth is the third commit in the GLSL-to-ESSL translator, and the
-// first one that fixes a defect this fork introduced nothing of:
-// process_uniform_declarations() matched `uniform` as a substring at any
-// character position and called any `=` before the next `;` an initializer, so
-// on SPIRV-Cross output it started inside `_uniform_instance_00_01`, accepted
-// the `==` of an `if` condition, and deleted the condition together with the
-// first local declaration of the branch. That is twelve unusable terrain
-// fragment programs on Minecraft 26.3 snapshot 9 and an immediate exit, from
-// shaders that contained no uniform initializer at all. The rewriter is now a
-// linear lexer in the new gl/glsl/uniform_initializer_core.h that only touches
-// what it can prove: `uniform` as a whole identifier token, global scope only
-// (brace/paren/bracket depth), a simple declarator, a lone `=` at exactly the
-// next token position rather than anywhere in the text, and the terminating `;`
-// found with the same lexer. Everything else is left byte for byte and counted
-// by reason. It carries no platform, driver or application condition and is an
-// upstream candidate. GLSL_TRANSLATOR_REVISION goes 1 -> 2 because the corrupted
-// translations are already persisted on devices, and its evidence literal is
-// enforced by check-mg-build-contract.mjs. This commit is why the diff surface
-// below has 37 files rather than 36.
-//
-// The exact diff surface below is intentionally exhaustive: increasing the
-// commit count must never let an unreviewed path enter beside the approved work.
-// 第26个提交补齐真实GPU buffer读回；核心、ARB与DSA共用有界资源生命周期。
-// 第27个提交接通double深度范围，并链接生产setter/getter验证状态、clamp和旧空行为反例。
-// 第28个提交让desktop current的字符串和token跟随既有授予身份，保留每context指针寿命。
-// 不改GLES transport的frontend约定、整数/EGL授予逻辑或GLSL语言承诺。
-// 第29个保留真实AST uniform声明初值及缓存proof，成功link按typed叶字段恢复；TF/旧错与current保护成立。
-// 第30个只拒真正未知scalar cap枚举，保留可能合法core/legacy/extension的原状态路线与旧driver错误。
-// 第31个移除非规范OpenGLxx扩展标记；须与主工程DesktopGL生产factory联合消费，
-// 让真实LWJGL依据current context的版本/函数决定core flags，而非进程配置假标记。
-const REQUIRED_PATCH_COUNT = '31';
+const REQUIRED_RELEASE_TAG = 'V2.0.1';
+// 2.0.1 的受审提交数与逐路径差异分别核验，升级依据见 MobileGlues 来源治理文档。
+const REQUIRED_PATCH_COUNT = '32';
 const OFFICIAL_SOURCE = 'https://github.com/mobilegl-dev/mobileglues';
 const OFFICIAL_PLUGIN = 'https://github.com/mobilegl-dev/mobileglues-plugin';
 const OFFICIAL_RELEASE = 'https://github.com/mobilegl-dev/mobileglues-release';
 const AMCL_FORK = 'https://github.com/lzzlhy/mobileglues';
 const DISTRIBUTION_REPO = 'https://github.com/lzzlhy/amcl';
 const UPSTREAM_NO_PUSH = 'https://invalid.invalid/AMCL-DO-NOT-PUSH-OFFICIAL-MobileGlues.git';
-const REQUIRED_DIFF = new Map([
-  ['MobileGlues-cpp/CMakeLists.txt', '165\t124'],
-  ['MobileGlues-cpp/config/settings.cpp', '48\t4'],
-  ['MobileGlues-cpp/config/settings.h', '25\t0'],
-  ['MobileGlues-cpp/egl/context.cpp', '23\t0'],
-  ['MobileGlues-cpp/egl/context.h', '29\t2'],
-  ['MobileGlues-cpp/egl/egl.cpp', '376\t7'],
-  ['MobileGlues-cpp/egl/loader.cpp', '11\t2'],
-  ['MobileGlues-cpp/egl/loader.h', '1\t1'],
-  ['MobileGlues-cpp/gl/ExtWrappers/DSAWrapper.cpp', '33\t8'],
-  ['MobileGlues-cpp/gl/ExtWrappers/DSAWrapper.h', '2\t1'],
-  ['MobileGlues-cpp/gl/FSR1/FSR1.cpp', '353\t353'],
-  ['MobileGlues-cpp/gl/FSR1/FSR1.h', '26\t26'],
-  ['MobileGlues-cpp/gl/buffer.cpp', '827\t32'],
-  ['MobileGlues-cpp/gl/buffer.h', '17\t0'],
-  ['MobileGlues-cpp/gl/buffer_contract_core.h', '124\t0'],
-  ['MobileGlues-cpp/gl/buffer_readback_core.h', '42\t0'],
-  ['MobileGlues-cpp/gl/drawing.cpp', '140\t259'],
-  ['MobileGlues-cpp/gl/drawing.h', '1\t0'],
-  ['MobileGlues-cpp/gl/enable.cpp', '23\t8'],
-  ['MobileGlues-cpp/gl/enable_cap_validation.h', '151\t0'],
-  ['MobileGlues-cpp/gl/frame_stats.h', '176\t0'],
-  ['MobileGlues-cpp/gl/frame_stats_core.h', '617\t0'],
-  ['MobileGlues-cpp/gl/framebuffer.cpp', '158\t184'],
-  ['MobileGlues-cpp/gl/framebuffer.h', '3\t0'],
-  ['MobileGlues-cpp/gl/getter.cpp', '114\t81'],
-  ['MobileGlues-cpp/gl/getter.h', '4\t0'],
-  ['MobileGlues-cpp/gl/gl.cpp', '21\t5'],
-  ['MobileGlues-cpp/gl/gl_native.cpp', '28\t13'],
-  ['MobileGlues-cpp/gl/gl_stub.cpp', '5\t5'],
-  ['MobileGlues-cpp/gl/glsl/cache.cpp', '48\t31'],
-  ['MobileGlues-cpp/gl/glsl/cache.h', '5\t1'],
-  ['MobileGlues-cpp/gl/glsl/glsl_for_es.cpp', '649\t115'],
-  ['MobileGlues-cpp/gl/glsl/glsl_for_es.h', '5\t3'],
-  ['MobileGlues-cpp/gl/glsl/translation_state.h', '34\t0'],
-  ['MobileGlues-cpp/gl/glsl/uniform_initializer_core.h', '588\t0'],
-  ['MobileGlues-cpp/gl/index_rebase_core.h', '34\t0'],
-  ['MobileGlues-cpp/gl/indirect_ring_core.h', '45\t0'],
-  ['MobileGlues-cpp/gl/log.h', '22\t2'],
-  ['MobileGlues-cpp/gl/mg.h', '7\t3'],
-  ['MobileGlues-cpp/gl/multidraw.cpp', '168\t197'],
-  ['MobileGlues-cpp/gl/pixel.cpp', '16\t34'],
-  ['MobileGlues-cpp/gl/program.cpp', '442\t189'],
-  ['MobileGlues-cpp/gl/program.h', '3\t0'],
-  ['MobileGlues-cpp/gl/restart.cpp', '7\t29'],
-  ['MobileGlues-cpp/gl/restart.h', '0\t4'],
-  ['MobileGlues-cpp/gl/shader.cpp', '223\t102'],
-  ['MobileGlues-cpp/gl/shader.h', '43\t11'],
-  ['MobileGlues-cpp/gl/terrain_upload_core.h', '23\t0'],
-  ['MobileGlues-cpp/gl/texture.cpp', '11\t3'],
-  ['MobileGlues-cpp/gl/transfer.cpp', '131\t0'],
-  ['MobileGlues-cpp/gl/upload_scheduler_core.h', '218\t0'],
-  ['MobileGlues-cpp/gles/gles.h', '9\t0'],
-  ['MobileGlues-cpp/gles/loader.cpp', '112\t9'],
-  ['MobileGlues-cpp/gles/loader.h', '29\t4'],
-  ['MobileGlues-cpp/glx/lookup.cpp', '49\t2'],
-  ['MobileGlues-cpp/include/MG/init.h', '60\t0'],
-  ['MobileGlues-cpp/includes.h', '3\t2'],
-  ['MobileGlues-cpp/init.cpp', '4\t2'],
-  ['MobileGlues-cpp/main.cpp', '123\t8'],
-  ['MobileGlues-cpp/platform/driver_profile.cpp', '52\t0'],
-  ['MobileGlues-cpp/platform/driver_profile.h', '19\t0'],
-  ['MobileGlues-cpp/platform/driver_profile_core.h', '148\t0'],
-  ['MobileGlues-cpp/tests/CMakeLists.txt', '67\t0'],
-  ['MobileGlues-cpp/tests/buffer_readback_stub_before.inc', '12\t0'],
-  ['MobileGlues-cpp/tests/buffer_readback_test.cpp.in', '107\t0'],
-  ['MobileGlues-cpp/tests/depth_range_test.cpp', '196\t0'],
-  ['MobileGlues-cpp/tests/enable_invalid_enum_test.cpp', '73\t0'],
-  ['MobileGlues-cpp/tests/framebuffer_shuffle_test.cpp', '63\t6'],
-  ['MobileGlues-cpp/tests/pixel_size_test.cpp', '12\t0'],
-  ['MobileGlues-cpp/tests/render_context_resources_test.cpp', '192\t0'],
-  ['MobileGlues-cpp/tests/render_fsr_test.cpp', '415\t0'],
-  ['MobileGlues-cpp/tests/render_resource_test.cpp', '179\t0'],
-  ['MobileGlues-cpp/tests/render_shader_test.cpp', '589\t0'],
-  ['MobileGlues-cpp/tests/version_identity_test.cpp', '148\t0'],
-]);
+// 直接保存 git diff --numstat 的受审结果，夹具和实际来源校验共用一份清单。
+function reviewedDiff() {
+  const rows = readFileSync(join(PROJECT_ROOT, 'prebuilt/mobileglues/reviewed-delta.tsv'), 'utf8').trimEnd().split(/\r?\n/);
+  const paths = new Map();
+  for (const row of rows) {
+    const match = /^(\d+)\t(\d+)\t(MobileGlues-cpp\/[^\t]+)$/.exec(row);
+    if (!match || match[3].split('/').includes('..') || paths.has(match[3])) {
+      throw new Error('invalid or duplicate MG reviewed delta row: ' + row);
+    }
+    paths.set(match[3], match[1] + '\t' + match[2]);
+  }
+  return paths;
+}
+
 const NESTED_PATHS = new Map([
   ['nested_spirv_cross_commit', 'MobileGlues-cpp/3rdparty/SPIRV-Cross'],
   ['nested_glslang_commit', 'MobileGlues-cpp/3rdparty/glslang'],
@@ -665,7 +526,7 @@ function main() {
     fail(`fork_release_tag_commit ${lock.forkReleaseCommit} != fork head commit ${lock.commit}`);
   }
   if (lock.sourceBranch !== REQUIRED_SOURCE_BRANCH) fail(`source_branch must be ${REQUIRED_SOURCE_BRANCH}`);
-  if (lock.sourceReleaseTag !== 'none') fail('source_release_tag must be none; official source has no V2.0.0 tag');
+  if (lock.sourceReleaseTag !== 'none') fail('source_release_tag must be none; the release tag belongs to the release-index repository');
   if (lock.releaseTag !== REQUIRED_RELEASE_TAG) fail(`release_tag must be ${REQUIRED_RELEASE_TAG}`);
   if (lock.pluginRendererPath !== 'MobileGlues') fail('android_plugin_renderer_path must be MobileGlues');
   if (canonicalGitUrl(lock.upstream) !== OFFICIAL_SOURCE) fail(`upstream is not official source: ${lock.upstream}`);
@@ -747,12 +608,13 @@ function main() {
       const [added, removed, path] = line.split('\t');
       actualDiff.set(path, `${added}\t${removed}`);
     }
-    const expectedPaths = [...REQUIRED_DIFF.keys()].sort();
+    const approvedDiff = reviewedDiff();
+    const expectedPaths = [...approvedDiff.keys()].sort();
     const actualPaths = [...actualDiff.keys()].sort();
     if (JSON.stringify(actualPaths) !== JSON.stringify(expectedPaths)) {
       fail(`MG baseline changed files must be exactly ${expectedPaths.join(', ')}; got ${actualPaths.join(', ')}`);
     }
-    for (const [path, counts] of REQUIRED_DIFF) {
+    for (const [path, counts] of approvedDiff) {
       if (actualDiff.get(path) !== counts) fail(`MG baseline diff for ${path} must be ${counts}; got ${actualDiff.get(path) ?? 'missing'}`);
     }
   }

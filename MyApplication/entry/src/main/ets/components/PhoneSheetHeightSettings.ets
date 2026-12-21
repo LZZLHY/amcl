@@ -1,5 +1,5 @@
 /**
- * 手机底部 Sheet 默认高度的轻量编辑器。
+ * 手机 Sheet 默认高度的轻量编辑器。
  *
  * 只消费父层已经确认的百分比；拖动过程只更新数值，松手或点击轨道后才交给
  * 原偏好所有者耐久保存。组件不直接访问 Preferences，也不记录系统拖拽位置。
@@ -81,22 +81,23 @@ export struct PhoneSheetHeightSettings {
   build() {
     Column({ space: 12 }) {
       Row({ space: 12 }) {
-        Text('手机 Sheet 高度').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1);
+        Text('面板展开高度').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1);
         Text(this.percent + '%').fontSize(16).fontWeight(600).fontColor(this.theme.actionText);
       }.width('100%').alignItems(VerticalAlign.Center);
-      Text('调整手机底部面板的默认展开高度，松手后自动保存。')
-        .fontSize(14).fontColor(this.theme.textSecondary).width('100%');
-      Text('只影响手机面板，平板和电脑保留原有布局。')
-        .fontSize(14).fontColor(this.theme.textSecondary).width('100%');
+      Text('竖屏从底部展开，横屏居中。松手后自动保存。')
+        .fontSize(14).lineHeight(20).fontColor(this.theme.textSecondary).width('100%');
       Slider({ value: this.percent, min: MIN_PHONE_SHEET_HEIGHT_PERCENT,
         max: MAX_PHONE_SHEET_HEIGHT_PERCENT, step: PHONE_SHEET_HEIGHT_STEP })
-        .width('100%').height(48).selectedColor(this.theme.actionPrimary).blockColor(this.theme.actionPrimary)
+        .width('100%').height(48).selectedColor(this.theme.actionText).blockColor(this.theme.actionText)
         .enabled(this.active && this.hostVisible && !this.saving).id('settings-phone-sheet-height-slider')
-        .accessibilityText('手机 Sheet 高度，' + this.percent + '%')
+        .accessibilityText('面板展开高度，' + this.percent + '%')
         .onChange((value: number, mode: SliderChangeMode): void => { this.change_(value, mode); });
-      Button('恢复默认（80%）').height(48).fontSize(14).fontColor(this.theme.actionText)
-        .backgroundColor(this.theme.bgInput).enabled(this.active && this.hostVisible && !this.saving && this.percent !== DEFAULT_PHONE_SHEET_HEIGHT_PERCENT)
-        .id('settings-phone-sheet-height-reset').onClick((): void => { this.save_(DEFAULT_PHONE_SHEET_HEIGHT_PERCENT); });
+      // 只根据已确认值决定是否显示重置，不在滑杆经过默认值时改变卡片高度。
+      if (this.value !== DEFAULT_PHONE_SHEET_HEIGHT_PERCENT) {
+        Button('恢复默认（80%）').height(48).fontSize(14).fontColor(this.theme.actionText)
+          .backgroundColor(this.theme.bgInput).enabled(this.active && this.hostVisible && !this.saving)
+          .id('settings-phone-sheet-height-reset').onClick((): void => { this.save_(DEFAULT_PHONE_SHEET_HEIGHT_PERCENT); });
+      }
       if (this.saving) {
         Text('正在保存…').fontSize(14).fontColor(this.theme.textSecondary).width('100%');
       }

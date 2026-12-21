@@ -39,6 +39,9 @@
 #include "napi_export.h"
 #include "napi_tests.h"
 
+// 独立入口只登记函数；此处绝不初始化 EGL、解包资源或启动场景线程。
+namespace amcl::shore { void Register(napi_env env, napi_value exports); }
+
 #undef LOG_TAG
 #define LOG_TAG "NAPI_ENTRY"
 
@@ -99,6 +102,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     //                  / downloadEngineProbe / downloadEngineSelfTest
     amcl::napi::registerJvmNapi(env, exports);
     amcl::napi::registerAudioNapi(env, exports);
+    amcl::shore::Register(env, exports);
     amcl::napi::registerGameDialogNapi(env, exports);
 
     // § napi_mc.cpp：mcLaunchWithProfile / mcLaunchWithProfileV2

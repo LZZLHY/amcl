@@ -173,13 +173,14 @@ for(const issue of ['service','permission','response','preparation']){
 
 /** 登录层必须与统一Sheet函数一致，参考主窗口和用户手机比例；平板宽屏居中且限宽。 */
 for(const [form,width,percent,type,height,expectedWidth] of [
- ['phone',360,50,'bottom',360,undefined],['phone',900,100,'bottom',720,undefined],
+ ['phone',360,50,'bottom',360,undefined],['phone',900,100,'bottom',760,576],
  ['tablet',900,50,'center',662.4,600],['tablet',500,50,'bottom',662.4,undefined]]){
  environment.environment.deviceForm=form;environment.storage.set('screenHeightVp',800);
  environment.load('commons/src/main/ets/common/device/DeviceProfile.ets').DeviceProfile.resetCache();
  const {component}=presentation();component.screenWidth=width;component.topSafe=40;component.bottomSafe=40;component.phoneSheetHeightPercent_=percent;
  const mainContext={window:'main'};component.appWindow={getUIContext:()=>mainContext};
  const options=component.loginSheetOptions();assert.equal(options.preferType,type);assert.equal(options.height,Math.round(height));
- assert.equal(options.width,expectedWidth);assert.equal(options.dragBar,type==='bottom');assert.equal(options.uiContext,mainContext);
+ assert.equal(options.width,expectedWidth);assert.equal(options.dragBar,expectedWidth===undefined);assert.equal(options.uiContext,mainContext);
+ if(form==='phone'&&width>800)assert.equal(options.backgroundColor,'#00000000');
 }
 console.log('PASS update presentation: all '+cases.length+' phases, shared login sheet options, auth-only dismissal and protected installation close.');

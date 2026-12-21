@@ -33,6 +33,9 @@ export class DesktopGameWindowCoordinator {
     }
     return this.restorePromise
   }
+  /** 输入只借用本次实际进入的窗口，不能在子窗口弹出后重新选择“最后窗口”。 */
+  inputWindow(): window.Window | undefined { return this.activeWindow }
+
   snapshot(): GameWindowSnapshot {
     if (!this.disposed && this.activeWindow !== undefined) {
       this.lastSnapshot = DesktopGameWindowCoordinator.readSnapshot(this.activeWindow, this.surfacePublisher)

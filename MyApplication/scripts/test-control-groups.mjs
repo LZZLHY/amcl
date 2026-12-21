@@ -100,6 +100,16 @@ const source={controllerVersion:21,viewGroups:[
   ]}},
   {id:'extra',name:'工具',visibility:'INVISIBLE',viewData:{buttonList:[]}}
 ]};
+// 只在菜单出现的 FCL 方向键不允许反转成游戏内移动，导入预览必须说明降级。
+{
+  const input=structuredClone(source);
+  input.viewGroups[0].viewData.directionList=[{baseInfo:{visibilityType:'IN_MENU'},event:{sneak:false}}];
+  const review=importer.analyzeExternalLayout(JSON.stringify(input),'FCL menu movement');
+  assert.ok(review.profile,review.reason);
+  const stick=review.profile.controls.find(c=>c.type===model.ControlType.JOYSTICK);
+  assert.equal(model.controlScene(stick),'menu');assert.equal(stick.hidden,true);
+  assert.ok(review.warnings.some(s=>s.includes('菜单专属方向控件')));
+}
 const imported=importer.analyzeExternalLayout(JSON.stringify(source),'FCL groups');
 assert.ok(imported.profile,imported.reason);
 assert.equal(imported.profile.version,5);

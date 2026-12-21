@@ -33,6 +33,8 @@ const parser=command(['-Command',"$t=$null;$e=$null;$a=[System.Management.Automa
 assert.equal(parser.status,0,parser.stderr);const parsed=JSON.parse(parser.stdout.trim());assert.ok(parsed.parameters.includes('Candidate'));
 assert.ok(parsed.guards.some(guard=>guard.includes('-not $Candidate')&&guard.includes('$ActualSize -ne $ExpectedSize')&&guard.includes('$ActualSha -ne $ExpectedSha')),
  '真实AST必须保留普通模式完整size/SHA锁字节门，不能仅因测试没编译SDL而漏掉它');
+assert.ok(parsed.guards.some(guard=>guard.includes('-not $Candidate')&&guard.includes('$HapIdentity.size -ne $ExpectedHapSize')&&guard.includes('$HapIdentity.sha256 -ne $ExpectedHapSha')),
+ '同一 SDK 的 strip 后大小和 SHA 也必须分别核对');
 
 // 实际运行配对模式拒绝；工具和目录cmdlet边界全部设为只记录的失败spy，必须一次也未到达。
 const trace=path.join(run,'forbidden-calls.txt'),forbiddenOutput=path.join(run,'forbidden-output');
@@ -82,7 +84,9 @@ assert.equal(receipt.invocation.deploy,false);assert.equal(receipt.artifact,null
 assert.equal(receipt.error.phase,'source-pin');assert.ok(Date.parse(receipt.finishedAt)>=Date.parse(receipt.startedAt));
 assert.equal(receipt.script.sha256,hash(script));assert.equal(receipt.source.pin,field('commit'));assert.equal(receipt.source.abiBase,field('abi_base'));
 assert.equal(receipt.patchset.actualSha256,recipe.sha256);assert.equal(receipt.patchset.lockedSha256,field('patchset_sha256'));
-assert.equal(receipt.patchset.artifactRevision,field('version_string')+'-amclps'+recipe.sha256);
+const expectedRevision = recipe.sha256 === field('patchset_sha256')
+  ? field('version_string') : field('version_string')+'-amclps'+recipe.sha256;
+assert.equal(receipt.patchset.artifactRevision,expectedRevision);
 assert.deepEqual(receipt.patchset.orderedInputs.map(input=>input.name),recipe.names);
 for(const input of receipt.patchset.orderedInputs){assert.equal(input.sha256,hash(input.path));assert.equal(input.size,fs.statSync(input.path).size);}
 const canonical=receipt.patchset.orderedInputs.map(({ordinal,name,size,sha256})=>({ordinal,name,size,sha256}));

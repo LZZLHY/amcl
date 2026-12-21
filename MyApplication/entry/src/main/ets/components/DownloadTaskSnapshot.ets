@@ -20,7 +20,7 @@ export function makeDownloadTaskSnapshot(views: UnifiedTaskView[]): DownloadTask
     activeCount: 0, waitingCount: 0, progress: aggregateProgress(views) };
   for (const view of views) {
     if (isInProgressState(view.state)) {
-      snapshot.activeCount++;
+      if (!view.restored) snapshot.activeCount++;
       snapshot.inProgress.push(view);
     } else if (view.state === UnifiedTaskState.WAITING) {
       snapshot.waitingCount++;

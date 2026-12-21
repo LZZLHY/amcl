@@ -28,6 +28,8 @@ export struct DownloadAuxiliaryList {
   onVisibleRows?: (first: number, last: number) => void;
   /** 版本页在正文上短暂绘制离开视口的旧卡片；手动滚动立即交还原生 List。 */
   onRowsScroll?: () => void;
+  /** 只向主导航报告一次已达到阈值的浏览，不向上游传递逐帧位移。 */
+  onBrowse?: () => void;
   @BuilderParam rowsOverlay: () => void = this.noRowsOverlay_;
   @Builder
   private noRowsOverlay_() { Column() {} }
@@ -76,6 +78,7 @@ export struct DownloadAuxiliaryList {
    * 不会再触发onScrollIndex，因此保留该几何下已确认的滚动资格与内容锚点。
    */
   private resetInteraction_(): void {
+    this.policy_.endBrowse();
     this.epoch_++;
     this.hidden_ = 0;
     this.animating_ = false;
@@ -191,11 +194,15 @@ export struct DownloadAuxiliaryList {
   }
   private didScroll_(offset: number, state: ScrollState): void {
     if (!this.alive_ || !this.active) return;
+    if (this.onBrowse && this.policy_.didBrowse(offset, state === ScrollState.Scroll && this.enabled_())) {
+      this.onBrowse();
+    }
     if (offset < -0.01) this.returning_ = true;
     else if (state === ScrollState.Scroll && offset > 0.01) this.returning_ = false;
     this.restoreAtStart_();
   }
   private stop_(): void {
+    this.policy_.endBrowse();
     if (!this.dragging_) this.policy_.cancelQueuedContinuation();
     this.restoreAtStart_(!this.dragging_);
   }
@@ -214,7 +221,10 @@ export struct DownloadAuxiliaryList {
         .id('download-auxiliary-results').width('100%').height('100%').padding({ left: 16, right: 16 })
         .maintainVisibleContentPosition(this.preserveRows)
         .contentEndOffset(this.bottomInset).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-        .onScrollStart(() => { if (!this.animating_) this.policy_.reset(); })
+        .onScrollStart(() => {
+          this.policy_.beginBrowse();
+          if (!this.animating_) this.policy_.reset();
+        })
         .onScrollFrameBegin((offset: number, state: ScrollState): OnScrollFrameBeginHandlerResult => this.frame_(offset, state))
         .onTouch((event: TouchEvent) => { this.touch_(event); })
         .onReachStart(() => { this.restoreAtStart_(); })

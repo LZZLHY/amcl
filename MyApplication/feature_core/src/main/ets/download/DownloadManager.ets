@@ -42,6 +42,8 @@ const ROLLBACK_PURGE_MAX_ATTEMPTS: number = 120;
 
 /** 文件完整性校验配置 */
 export interface DownloadCheck {
+  /** 没有上游摘要的旧 Java 库，在同一文件描述符上核对 JAR 结构后才能交付。 */
+  requireJar?: boolean;
   sha1?: string;
   size?: number;
 }
@@ -106,10 +108,22 @@ export interface DownloadFileSpec {
   orderedVersionDownload?: boolean;
 }
 
+/** 仅普通哈希资源使用。每行固定 40 个摘要字符后接十进制长度，0 代表未知大小。 */
+export interface DownloadObjectBatch {
+  /** 后台索引给整批订阅者的显示总量，缺省时经逐项归并；不能替代 Native 完整性或路径检查。 */
+  totalBytes?: number;
+  root: string;
+  rows: string;
+  count: number;
+  bases: string[];
+  ordered: boolean;
+}
+
 /** 任务规格（创建任务时传入） */
 export interface DownloadTaskSpec {
   name: string;
   files: DownloadFileSpec[];
+  objectBatch?: DownloadObjectBatch;
   /** 公共库/资源订阅同内容在途文件；Native 本身仍严格拒绝双写。 */
   shareFiles?: boolean;
   /**
@@ -142,6 +156,7 @@ export function copyDownloadFileSpec(file: DownloadFileSpec): DownloadFileSpec {
     let check: DownloadCheck = {};
     if (file.check.sha1 !== undefined) check.sha1 = file.check.sha1;
     if (file.check.size !== undefined) check.size = file.check.size;
+    if (file.check.requireJar !== undefined) check.requireJar = file.check.requireJar;
     copy.check = check;
   }
   return copy;
@@ -207,6 +222,7 @@ export function compileDownloadFiles(files: DownloadFileSpec[]): DownloadFileSpe
     let sameSha = oldSha === newSha || (oldSha !== undefined && newSha !== undefined &&
       oldSha.toLowerCase() === newSha.toLowerCase());
     if (downloadPathComparisonKey(previous.allowedRoot) !== root || !sameSha ||
+        (previous.check?.requireJar ?? false) !== (file.check?.requireJar ?? false) ||
         previous.check?.size !== file.check?.size || previous.maxConnections !== file.maxConnections ||
         (previous.orderedVersionDownload ?? false) !== (file.orderedVersionDownload ?? false)) {
       throw new Error('同一下载目标的根目录、完整性或连接约束冲突');
@@ -235,6 +251,12 @@ export function compileDownloadFiles(files: DownloadFileSpec[]): DownloadFileSpe
 
 /** 进度事件（来自 native） */
 export interface DownloadProgressEvent {
+  /** 退出提示不属于下载进度，确认实际代次之前不得据此发布任何状态。 */
+  executionSettled?: boolean;
+  verifiedBytes?: number;
+  verifiedFiles?: number;
+  receivedBytes?: number;
+  cachedBytes?: number;
   taskId: number;
   /** Native 观察者代次仅供诊断；Manager 的 closure generation 与其不是同一计数。 */
   registrationGeneration?: number;
@@ -300,6 +322,10 @@ export interface DownloadFailedFile {
 
 /** 最终进度快照（终态时由 Engine 带在 complete 事件里） */
 export interface DownloadFinalProgress {
+  verifiedBytes?: number;
+  verifiedFiles?: number;
+  receivedBytes?: number;
+  cachedBytes?: number;
   overallProgress: number;
   speedBps: number;
   currentFile: string;
@@ -323,7 +349,8 @@ export interface DownloadCompleteEvent {
   // v5: 任务总耗时（毫秒）
   durationMs: number;
   error?: DownloadError;
-  // v5: 失败文件列表
+  // 重建大批失败详情时保持执行归属，完整列表交给已有 Maven 及共享结果判定。
+  failedCount?: number;
   failedFiles: DownloadFailedFile[];
   finalProgress: DownloadFinalProgress;
 }
@@ -345,6 +372,11 @@ export class DownloadTaskView {
   progressEstimated: boolean = false;
   /** 物理传输吞吐，不能与多个消费者的逻辑 speedBps 相加当成网络总流量。 */
   physicalSpeedBps: number = 0;
+  /** 业务处理量和物理流量分开。receivedBytes 统计实际写入的响应正文，含重试，不含本地复用。 */
+  verifiedBytes: number = 0;
+  verifiedFiles: number = 0;
+  receivedBytes: number = 0;
+  cachedBytes: number = 0;
   activeThreads: number = 0;
   currentFile: string = '';
   filesDone: number = 0;
@@ -469,11 +501,22 @@ export interface NativeFetchTextResult {
   errorMessage?: string;
 }
 
-/** native list/query 返回的任务快照。 */
-export interface NativeTaskInfo {
-  taskId: number;
-  /** Native 快照协议必填；Waiting 可为 0，启动后的 execution 必须为正整数。 */
+/** 轻量观察和完整快照共用执行身份。旧桥没有专用查询时也按同一终态合同判断。 */
+export interface DownloadExecutionStatus {
+  /** Waiting 可为 0，启动后的 execution 必须为正整数。 */
   executionEpoch: number;
+  terminal?: boolean;
+  /** 独立于逻辑终态的真实执行屏障；owner 是否已释放仍以 purge 为准。 */
+  executionSettled?: boolean;
+}
+
+/** native list/query 返回的完整快照。 */
+export interface NativeTaskInfo extends DownloadExecutionStatus {
+  verifiedBytes?: number;
+  verifiedFiles?: number;
+  receivedBytes?: number;
+  cachedBytes?: number;
+  taskId: number;
   name: string;
   state: string;
   progress: number;
@@ -488,12 +531,10 @@ export interface NativeTaskInfo {
   etaSeconds?: number;
   currentFiles?: string[];
   durationMs?: number;
-  terminal?: boolean;
-  /** 独立于逻辑终态的真实执行屏障；owner 是否已释放仍以 purge 为准。 */
-  executionSettled?: boolean;
   error?: DownloadError;
   errorKind?: string;
   errorMessage?: string;
+  failedCount?: number;
   failedFiles?: DownloadFailedFile[];
 }
 
@@ -501,12 +542,14 @@ export interface NativeTaskInfo {
 export interface DownloadNativeEngine {
   setCaBundle(path: string): void;
   computeFileSha1(path: string): string;
+  hashLibrary(path: string): Promise<string>;
+  publishLibrary(source: string, target: string): Promise<boolean>;
   publishNoReplace(sourcePath: string, destinationPath: string): boolean;
   fetchText(primaryUrl: string, mirrors: string[], timeoutSeconds: number,
             requestHeaders?: Record<string, string>, maxResponseBytes?: number,
             allowRelay?: boolean): Promise<NativeFetchTextResult>;
   probeTransfer(url: string, expectedSize: number, sampleBytes: number, timeoutSeconds: number,
-                userAgent: string): Promise<TransferProbeResult>;
+                userAgent?: string): Promise<TransferProbeResult>;
   createTask(spec: DownloadTaskSpec): number;
   /** 关联 native 下载任务与活动账本（活动账本 · L2-b）；activityId 传 0 解除。 */
   bindActivity(taskId: number, activityId: number): void;
@@ -523,6 +566,8 @@ export interface DownloadNativeEngine {
   purgeTask(taskId: number): boolean;
   listActive(): NativeTaskInfo[];
   queryTask(taskId: number): NativeTaskInfo | null;
+  queryStatus?(taskId: number): DownloadExecutionStatus | null;
+  failurePage?(taskId: number, epoch: number, offset: number): DownloadFailedFile[];
   /** 仅真正进程收尾停止全部 Native 资源；Ability/env 解绑不调用此方法。 */
   shutdown(): void;
 }
@@ -542,6 +587,12 @@ function dlEngine(): DownloadNativeEngine {
     throw new Error('DownloadNativeEngine 未注入 — 须在启动期调用 setDownloadNativeEngine()');
   }
   return g_downloadEngine;
+}
+
+// 依赖迁移中的大文件摘要和持久发布由 Native 工作线程执行，保留调用原件的目录检查。
+export function hashDownloadLibrary(path: string): Promise<string> { return dlEngine().hashLibrary(path); }
+export function publishDownloadLibrary(source: string, target: string): Promise<boolean> {
+  return dlEngine().publishLibrary(source, target);
 }
 
 export function downloadComputeFileSha1(path: string): string {
@@ -585,6 +636,10 @@ export class DownloadManager {
   private nextGeneration_: number = 1;
   /** 每个task/view注册代次与epoch只拥有一条查询链；旧timer不得撤掉新链。 */
   private queryTickets_: Map<number, string> = new Map<number, string>();
+  /** 补页期间任务仍由原会话持有，不能先 purge 或让另一轮重试覆盖失败清单。 */
+  private failureReads_: Map<number, DownloadCompleteEvent> = new Map<number, DownloadCompleteEvent>();
+  // 同一物理 ID 的自动回收仅保留一个等待者。事件可能在 JS 侧处理前被合并，定时补偿负责兜底。
+  private purgeWaits_: Set<number> = new Set<number>();
   private listeners_: DownloadListener[] = [];
   private caBundleInitialized_: boolean = false;
   private journalPath_: string = '';
@@ -638,18 +693,49 @@ export class DownloadManager {
     setTimeout((): void => {
       reservation.scheduled = false;
       if (this.processReservations_.get(taskId) !== reservation) return;
-      try {
-        const snapshot = reservation.engine.queryTask(taskId);
-        const terminal: boolean = snapshot !== null && (snapshot.terminal === true ||
-          snapshot.state === 'Finished' || snapshot.state === 'Failed' || snapshot.state === 'Aborted');
-        if (snapshot === null || (terminal && snapshot.executionSettled === true &&
-            snapshot.executionEpoch === reservation.view.executionEpoch)) {
-          this.releaseProcessReservation_(taskId, reservation);
-          return;
-        }
-      } catch (_) { /* bridge/query 失败不证明原 worker 已停止，保留同一预约及单条查询链。 */ }
-      this.monitorProcessReservation_(taskId, reservation);
+      if (!this.checkReservation_(taskId, reservation)) this.monitorProcessReservation_(taskId, reservation);
     }, TERMINAL_QUERY_INTERVAL_MS);
+  }
+
+  /** 退出事件和丢回调补偿共用唯一判定。只确认原预约，不接受迟到的一次性提示作为释放凭证。 */
+  private checkReservation_(taskId: number, reservation: DownloadProcessReservation): boolean {
+    try {
+      const engine = reservation.engine;
+      const view = reservation.view;
+      const generation = this.taskGenerations_.get(taskId);
+      // 正常回调更新进度，同一预约只有一个定时器。旧桥保留释放权，但不能给新桥代发业务结果。
+      let full: NativeTaskInfo | null = null;
+      let status: DownloadExecutionStatus | null;
+      if (engine.queryStatus !== undefined) status = engine.queryStatus(taskId);
+      else {
+        full = engine.queryTask(taskId);
+        status = full;
+      }
+      if (this.processReservations_.get(taskId) !== reservation) return true;
+      const terminal = status?.terminal === true || full?.state === 'Finished' ||
+        full?.state === 'Failed' || full?.state === 'Aborted';
+      if (generation !== undefined && engine === g_downloadEngine && !view.finished &&
+          this.isCurrentGeneration_(taskId, generation, view)) {
+        if (status === null) this.finishMissingTask_(engine, view);
+        else if (terminal && status.executionEpoch >= view.executionEpoch) {
+          const result = full ?? engine.queryTask(taskId);
+          if (result === null) this.finishMissingTask_(engine, view);
+          else if (result.executionEpoch === status.executionEpoch &&
+              (result.terminal || result.state === 'Finished' || result.state === 'Failed' || result.state === 'Aborted')) {
+            this.finishExecution_(engine, view, this.completeEventFromSnapshot_(result));
+          }
+        } else if (status.executionEpoch > view.executionEpoch) {
+          this.acceptExecutionEpoch_(view, status.executionEpoch);
+        }
+      }
+      // finish 可重入 resume/purge。再次检查代次和预约，禁止用旧执行的回执放行新执行。
+      if (status === null || (terminal && status.executionSettled === true &&
+          status.executionEpoch === view.executionEpoch)) {
+        this.releaseProcessReservation_(taskId, reservation);
+        return true;
+      }
+    } catch (_) { /* bridge/query 失败不证明原 worker 已停止，保留同一预约及单条查询链。 */ }
+    return false;
   }
 
   /** 为恢复/重试取得同一 Native 任务的新执行预约；仍在收口的旧轮继续复用原预约。 */
@@ -727,41 +813,51 @@ export class DownloadManager {
     }
   }
 
+  // 诊断日志不是恢复凭据。同一事件轮的并行提交合并成一份最新快照；串行写入防旧快照覆盖新状态。
+  private journalDirty_: boolean = false;
+  private journalWriter_: Promise<void> | undefined = undefined;
+
   private persistJournal_(): void {
-    if (this.journalPath_.length === 0) return;
-    let entries: DownloadJournalEntry[] = [];
-    this.journalEntries_.forEach((entry: DownloadJournalEntry): void => { entries.push(entry); });
-    let document: DownloadJournalDocument = { version: 1, entries: entries };
-    let payload = JSON.stringify(document);
-    if (payload.length > 4 * 1024 * 1024) throw new Error('download journal exceeds 4 MiB');
-    // 唯一 tmp：避免与崩溃残留的 .tmp 或并发写互踩固定文件名。
-    let tempPath = this.journalPath_ + '.' + Date.now().toString() + '-'
-      + (this.journalSequence_++).toString() + '.tmp';
-    let file: fs.File | null = null;
-    try {
-      file = fs.openSync(tempPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      fs.writeSync(file.fd, payload);
-      fs.fsyncSync(file.fd);
-      fs.closeSync(file);
-      file = null;
-      fs.renameSync(tempPath, this.journalPath_);
-      // rename 后 fsync 父目录，确保断电后目录项也已持久化到最新 journal。
-      let slash = this.journalPath_.lastIndexOf('/');
-      if (slash > 0) {
-        let parentDir = this.journalPath_.substring(0, slash);
-        let parent: fs.File | null = null;
+    if (!this.journalPath_) return;
+    this.journalDirty_ = true;
+    if (this.journalWriter_) return;
+    this.journalWriter_ = Promise.resolve().then(async (): Promise<void> => {
+      while (this.journalDirty_) {
+        this.journalDirty_ = false;
         try {
-          parent = fs.openSync(parentDir, fs.OpenMode.READ_ONLY);
-          fs.fsyncSync(parent.fd);
-        } catch (dirError) {
-          /* 父目录 fsync 不被所有文件系统支持；journal 已 rename，忽略。 */
-        } finally {
-          if (parent) { try { fs.closeSync(parent); } catch (closeError) { /* */ } }
+          const entries = Array.from(this.journalEntries_.values());
+          const document: DownloadJournalDocument = { version: 1, entries: entries };
+          const payload = JSON.stringify(document);
+          if (payload.length > 4 * 1024 * 1024) throw new Error('download journal exceeds 4 MiB');
+          await this.writeJournal_(this.journalPath_, payload);
+        } catch (error) {
+          AppLogger.warn(TAG, '诊断日志写入失败，保留内存事实和下载进度', error as Object);
         }
       }
+    }).finally((): void => {
+      this.journalWriter_ = undefined;
+      if (this.journalDirty_) this.persistJournal_();
+    });
+  }
+
+  private async writeJournal_(path: string, payload: string): Promise<void> {
+    const temp = path + '.' + Date.now().toString() + '-' + (this.journalSequence_++).toString() + '.tmp';
+    try {
+      const file = await fs.open(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        // fs.write 对字符串返回字节数。直接以文件长度核对 UTF-8 的短写，避免用类型长度代替字节数。
+        const size = await fs.write(file.fd, payload);
+        if (size <= 0) throw new Error('下载日志没有写入数据');
+        await fs.fsync(file.fd);
+      } finally { await fs.close(file); }
+      if (await fs.readText(temp) !== payload) throw new Error('下载日志写入不完整');
+      await fs.rename(temp, path);
+      try {
+        const parent = await fs.open(path.substring(0, path.lastIndexOf('/')), fs.OpenMode.READ_ONLY);
+        try { await fs.fsync(parent.fd); } finally { await fs.close(parent); }
+      } catch (_) { /* 部分设备文件系统不支持父目录 fsync，原有策略保持不变。 */ }
     } catch (e) {
-      if (file) { try { fs.closeSync(file); } catch (closeError) { /* */ } }
-      try { fs.unlinkSync(tempPath); } catch (cleanupError) { /* */ }
+      try { await fs.unlink(temp); } catch (_) { /* 尚未创建或已经提交。 */ }
       throw e as Error;
     }
   }
@@ -780,7 +876,7 @@ export class DownloadManager {
       journalId: journalId,
       createdAt: Date.now(),
       name: spec.name,
-      fileCount: spec.files.length,
+      fileCount: spec.objectBatch?.count ?? spec.files.length,
     };
     this.journalEntries_.set(journalId, entry);
     try {
@@ -818,6 +914,16 @@ export class DownloadManager {
     let progressRegistered = engine.onProgress(taskId, (ev: DownloadProgressEvent): void => {
       if (ev.taskId !== taskId || !this.isCurrentGeneration_(taskId, generation, view) ||
           ev.executionEpoch <= 0 || !this.acceptExecutionEpoch_(view, ev.executionEpoch)) return;
+      if (ev.executionSettled) {
+        // 先检查身份，再由状态入口确认。提示可能早于完成 TSFN，或在重绑、重试之后到达。
+        const reservation = this.processReservations_.get(taskId);
+        if (reservation && reservation.view === view && reservation.engine === engine) {
+          this.checkReservation_(taskId, reservation);
+        }
+        this.shared_?.wakeRelease(taskId);
+        if (view.success && this.tasks_.get(taskId) === view) this.purgeTask(taskId);
+        return;
+      }
       // 同 epoch 的 complete 已收敛后，迟到的 progress 不得把终态重新拉回 Loading。
       if (view.finished) return;
       this.applyProgress_(view, ev);
@@ -847,12 +953,7 @@ export class DownloadManager {
    *   2. 它占住 `spec.name` 与 native 的全部 localPath 所有权，于是用户自己点下载会被
    *      `isTaskActiveByName` 或 native 的 `final path is already owned by task N` 顶掉，
    *      表现为「点一下就报错 / 重试永远 0%」。
-   *   3. 最致命的一条：被复活的 `assets 30 (4750 files)` 一上来就对 4750 个文件调
-   *      `NetFile::start()`，把进程 fd 水位推过 FD_SETSIZE(1024)。随包 libcurl 未启用
-   *      poll（Curl_poll 走 select 分支），fd>=1024 直接让**整个 libcurl 永久瘫痪**：
-   *      所有传输 + 所有元数据请求（版本清单 / version.json / 源探测）全部秒失败且不
-   *      自愈。用户视角就是「什么都下不了、点多少次重试都一样、必须杀进程」。
-   *      详见 entry/src/main/cpp/download/net_file.cpp 顶部的 fd 治理注释。
+   *   3. 大批历史文件会占用大量任务及描述符资源，影响本次用户发起的下载。
    *   4. 用户从未确认过要恢复这些下载。
    *
    * 断点续传**不需要**它：续传载体是 native 的 `.download-meta` + `.amcl.part`，
@@ -986,6 +1087,7 @@ export class DownloadManager {
   }
 
   /**
+   * 省略 User-Agent 时由 Native 使用实际的 libcurl 版本。
    * 公共二进制来源的有界GET取样；只有JDK auto且未开gateway的调用方使用它挑来源组。
    * Native不接镜像列表或relay开关，每次仅测一个原URL；不创建文件或下载任务。
    * observerCurrent只撤销结果发布权：false不会声称已abort网络。JS发布超时也只reject；
@@ -993,7 +1095,7 @@ export class DownloadManager {
    * 硬上限8秒，含异步排队和准入；排队过期的Native工作不能重新获得HTTP预算。
    */
   async probeTransfer(url: string, expectedSize: number, sampleBytes: number = 262144,
-    timeoutSeconds: number = 5, userAgent: string = 'amcl/0.1 (OHOS; libcurl/8.10.1)',
+    timeoutSeconds: number = 5, userAgent?: string,
     observerCurrent?: () => boolean): Promise<TransferProbeResult> {
     if (!this.caBundleInitialized_) throw new Error('CA bundle not initialized');
     if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0 || expectedSize > 1099511627776
@@ -1079,14 +1181,53 @@ export class DownloadManager {
     catch (e) { AppLogger.error(TAG, `onProgress threw: ${formatError(e)}`); }
   }
 
+  /** 完整失败身份会影响部分订阅的成功判定，每次读取有界并让出事件循环。
+   * 任一页缺失、重绑或换代都不能把未列出的坐标判为成功，按无可靠文件清单处理。 */
+  private collectFailures_(engine: DownloadNativeEngine, view: DownloadTaskView, ev: DownloadCompleteEvent): void {
+    setTimeout((): void => {
+      const id = ev.taskId;
+      if (this.failureReads_.get(id) !== ev) return;
+      if (this.tasks_.get(id) !== view || ev.executionEpoch !== view.executionEpoch) {
+        this.failureReads_.delete(id);
+        return;
+      }
+      const count = ev.failedCount ?? 0;
+      try {
+        if (!engine.failurePage || count > 16384 || !Number.isSafeInteger(count)) throw new Error('失败清单不可用');
+        const page = engine.failurePage(id, ev.executionEpoch, ev.failedFiles.length);
+        if (page.length === 0 || page.length > 48 || ev.failedFiles.length + page.length > count) {
+          throw new Error('失败清单长度异常');
+        }
+        for (const item of page) ev.failedFiles.push(item);
+        if (ev.failedFiles.length < count) {
+          this.collectFailures_(engine, view, ev);
+          return;
+        }
+      } catch (e) {
+        ev.failedFiles = [];
+        AppLogger.warn(TAG, '下载失败明细不完整，保留原始错误并拒绝推断部分成功', e as Object);
+      }
+      this.failureReads_.delete(id);
+      this.finishExecution_(engine, view, ev, true);
+    }, 0);
+  }
+
   /**
    * complete 回调、query 定时补偿、list 重绑共同使用的终态收口。先标记 execution
    * 已结算、取走一次性业务回调，再通知外部，避免回调重入造成重复 resolve/reject 或
    * 活动槽泄漏。taskId+view 防 taskId 复用，epoch 防 retry/resume 的旧终态倒灌。
    */
-  private finishExecution_(engine: DownloadNativeEngine, view: DownloadTaskView, ev: DownloadCompleteEvent): void {
+  private finishExecution_(engine: DownloadNativeEngine, view: DownloadTaskView, ev: DownloadCompleteEvent,
+    pagesRead: boolean = false): void {
     if (this.tasks_.get(ev.taskId) !== view || ev.taskId !== view.taskId ||
         !this.acceptExecutionEpoch_(view, ev.executionEpoch)) return;
+    if (!pagesRead && !ev.aborted && !ev.success && (ev.failedCount ?? 0) > ev.failedFiles.length) {
+      if (this.failureReads_.get(ev.taskId)?.executionEpoch === ev.executionEpoch ||
+          this.sessions_.get(ev.taskId)?.completedEpoch === ev.executionEpoch) return;
+      this.failureReads_.set(ev.taskId, ev);
+      this.collectFailures_(engine, view, ev);
+      return;
+    }
     let session = this.sessions_.get(ev.taskId);
     if (session === undefined || session.view !== view) {
       session = { view: view, engine: engine, waitingEpoch: 0, completedEpoch: -1 };
@@ -1156,6 +1297,10 @@ export class DownloadManager {
     }
     if (executionEpoch > view.executionEpoch) {
       view.executionEpoch = executionEpoch;
+      view.verifiedBytes = 0;
+      view.verifiedFiles = 0;
+      view.receivedBytes = 0;
+      view.cachedBytes = 0;
       view.finished = false;
       view.success = false;
       view.aborted = false;
@@ -1189,6 +1334,10 @@ export class DownloadManager {
     view.filesTotal = ev.filesTotal;
     view.bytesDone = ev.bytesDone;
     view.bytesTotal = ev.bytesTotal;
+    view.verifiedBytes = ev.verifiedBytes ?? 0;
+    view.verifiedFiles = ev.verifiedFiles ?? 0;
+    view.receivedBytes = ev.receivedBytes ?? 0;
+    view.cachedBytes = ev.cachedBytes ?? 0;
     view.etaSeconds = ev.etaSeconds;
     view.currentFiles = ev.currentFiles || [];
   }
@@ -1199,9 +1348,18 @@ export class DownloadManager {
       // taskId 可能被 native 重用；只有当前 Map 仍指向同一 view 时才允许 purge。
       if (this.tasks_.get(taskId) !== view || !view.success || view.executionEpoch !== completedEpoch) return;
       try {
-        this.purgeTask(taskId);
+        if (this.purgeTask(taskId)) return;
       } catch (e) {
         AppLogger.warn(TAG, `successful task auto-purge failed; retained for retry: id=${taskId}`, e as Object);
+      }
+      if (!this.purgeWaits_.has(taskId) && this.tasks_.get(taskId) === view) {
+        this.purgeWaits_.add(taskId);
+        setTimeout((): void => {
+          this.purgeWaits_.delete(taskId);
+          if (view.executionEpoch === completedEpoch && this.tasks_.get(taskId) === view && view.success) {
+            this.scheduleSuccessfulPurge_(taskId, view);
+          }
+        }, TERMINAL_QUERY_INTERVAL_MS);
       }
     }, 0);
   }
@@ -1226,6 +1384,10 @@ export class DownloadManager {
       view.filesTotal = fp.filesTotal;
       view.bytesDone = fp.bytesDone;
       view.bytesTotal = fp.bytesTotal;
+      view.verifiedBytes = fp.verifiedBytes ?? 0;
+      view.verifiedFiles = fp.verifiedFiles ?? 0;
+      view.receivedBytes = fp.receivedBytes ?? 0;
+      view.cachedBytes = fp.cachedBytes ?? 0;
       view.etaSeconds = fp.etaSeconds;
       view.currentFiles = fp.currentFiles || [];
     }
@@ -1266,6 +1428,8 @@ export class DownloadManager {
       filesTotal: info.filesTotal,
       bytesDone: info.bytesDone !== undefined ? info.bytesDone : 0,
       bytesTotal: info.bytesTotal !== undefined ? info.bytesTotal : -1,
+      verifiedBytes: info.verifiedBytes, verifiedFiles: info.verifiedFiles,
+      receivedBytes: info.receivedBytes, cachedBytes: info.cachedBytes,
       etaSeconds: info.etaSeconds !== undefined ? info.etaSeconds : -1,
       currentFiles: info.currentFiles !== undefined ? info.currentFiles : [],
     };
@@ -1275,6 +1439,7 @@ export class DownloadManager {
       success: info.state === 'Finished',
       aborted: info.state === 'Aborted',
       durationMs: info.durationMs !== undefined ? info.durationMs : 0,
+      failedCount: info.failedCount,
       failedFiles: info.failedFiles !== undefined ? info.failedFiles : [],
       finalProgress: finalProgress,
     };
@@ -1310,6 +1475,12 @@ export class DownloadManager {
     generation: number,
     view: DownloadTaskView,
   ): void {
+    const reservation = this.processReservations_.get(taskId);
+    if (reservation && reservation.view === view && reservation.engine === engine) {
+      this.monitorProcessReservation_(taskId, reservation);
+      return;
+    }
+    // 只在旧引擎仍持预约、当前观察来自另一个桥时保留独立的回调丢失补偿。
     let scheduledEpoch = view.executionEpoch;
     const ticket = generation.toString() + ':' + scheduledEpoch.toString();
     if (this.queryTickets_.get(taskId) === ticket) return;
@@ -1416,6 +1587,10 @@ export class DownloadManager {
         name: spec.name, files: compileDownloadFiles(spec.files),
       };
       if (spec.activityId !== undefined) nativeSpec.activityId = spec.activityId;
+      if (spec.objectBatch !== undefined) {
+        if (nativeSpec.files.length > 0) throw new Error('哈希资源与普通下载不能混批');
+        nativeSpec.objectBatch = spec.objectBatch;
+      }
       taskId = engine.createTask(nativeSpec);
       if (taskId <= 0) {
         throw new Error(`downloadCreateTask returned invalid id: ${taskId}`);
@@ -1430,7 +1605,7 @@ export class DownloadManager {
       view.taskId = taskId;
       view.name = spec.name;
       view.state = 'Waiting';
-      view.filesTotal = nativeSpec.files.length;
+      view.filesTotal = nativeSpec.objectBatch?.count ?? nativeSpec.files.length;
       generation = this.nextGeneration_++;
       this.taskGenerations_.set(taskId, generation);
       this.tasks_.set(taskId, view);
@@ -1463,7 +1638,7 @@ export class DownloadManager {
       }
       this.scheduleTerminalQuery_(engine, taskId, generation, view);
       this.monitorProcessReservation_(taskId, reservation);
-      AppLogger.info(TAG, `create-register-start committed: id=${taskId} name=${spec.name} files=${spec.files.length}`);
+      AppLogger.info(TAG, `create-register-start committed: id=${taskId} name=${spec.name} files=${view.filesTotal}`);
 
       let registration: TaskRegistration = { taskId: taskId, view: view, generation: generation };
       return registration;
@@ -1618,6 +1793,7 @@ export class DownloadManager {
    * 引擎会对非 Finished 文件做 resetForRetry + 重新 start()，断点续传自动生效。
    */
   resume(taskId: number): boolean {
+    if (this.failureReads_.has(taskId)) return false;
     // 共享消费者由上层保存的安装意图重新订阅，禁止直接恢复另一个消费者的 Native 批次。
     if (this.shared_?.owns(taskId)) return false;
     let engine = dlEngine();
@@ -1625,6 +1801,7 @@ export class DownloadManager {
     if (reservation === undefined) return false;
     try {
     this.reconcileBeforeRestart_(engine, taskId);
+    if (this.failureReads_.has(taskId)) return false;
     let ok = engine.resume(taskId);
     if (ok) this.reconcileRestarted_(engine, taskId);
     return ok;
@@ -1645,12 +1822,14 @@ export class DownloadManager {
    * 任务必须处于 Failed / Aborted 状态。
    */
   retryFailed(taskId: number, localPaths: string[]): boolean {
+    if (this.failureReads_.has(taskId)) return false;
     if (this.shared_?.owns(taskId)) return false;
     let engine = dlEngine();
     const reservation = this.reserveExistingProcess_(engine, taskId);
     if (reservation === undefined) return false;
     try {
     this.reconcileBeforeRestart_(engine, taskId);
+    if (this.failureReads_.has(taskId)) return false;
     let ok = engine.retryFailed(taskId, localPaths || []);
     if (ok) this.reconcileRestarted_(engine, taskId);
     return ok;
@@ -1696,6 +1875,7 @@ export class DownloadManager {
    * 同时会清掉本地 tasks_ 视图 —— 调用方需确保 UI 里不再持有该 taskId。
    */
   purgeTask(taskId: number): boolean {
+    if (this.failureReads_.has(taskId)) return false;
     if (this.shared_?.owns(taskId)) return this.shared_.purge(taskId);
     // purge 是 owner 释放协议，必须幂等：成功任务可能已被自动 purge；native 已不存在
     // 等价于 owner 已释放。真正仍存在但 execution 未收敛时继续返回 false。
@@ -1716,11 +1896,14 @@ export class DownloadManager {
         return false;
       }
     }
+    if (this.failureReads_.has(taskId)) return false;
     let ok = engine.purgeTask(taskId);
     if (!ok) {
-      try { ok = engine.queryTask(taskId) === null; } catch (e) { ok = false; }
+      try { ok = engine.queryStatus ? engine.queryStatus(taskId) === null : engine.queryTask(taskId) === null; }
+      catch (e) { ok = false; }
     }
     if (ok) {
+      this.shared_?.wakeRelease(taskId);
       this.removeJournalForTask_(taskId);
       this.taskGenerations_.delete(taskId);
       this.tasks_.delete(taskId);
@@ -1869,6 +2052,10 @@ export class DownloadManager {
         view.filesTotal = info.filesTotal;
         view.bytesDone = info.bytesDone !== undefined ? info.bytesDone : 0;
         view.bytesTotal = info.bytesTotal !== undefined ? info.bytesTotal : -1;
+        view.verifiedBytes = info.verifiedBytes ?? 0;
+        view.verifiedFiles = info.verifiedFiles ?? 0;
+        view.receivedBytes = info.receivedBytes ?? 0;
+        view.cachedBytes = info.cachedBytes ?? 0;
         view.etaSeconds = info.etaSeconds !== undefined ? info.etaSeconds : -1;
         view.currentFiles = info.currentFiles !== undefined ? info.currentFiles : [];
         view.durationMs = info.durationMs !== undefined ? info.durationMs : 0;

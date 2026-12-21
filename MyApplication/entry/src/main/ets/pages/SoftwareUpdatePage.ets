@@ -22,6 +22,8 @@ import { getDownloadTaskRegistry, TaskCategory } from 'feature_core';
 @Entry
 @Component
 struct SoftwareUpdatePage {
+  /** 只虚化卡片背后的页面，系统弹层中的标题、正文和操作保持清晰。 */
+  @StorageProp('launcherLandscapeSheetBlur') private landscapeSheetBlur_: number = 0;
   @State private theme: ThemeColors = resolveTheme(ThemeMode.SYSTEM,false);
   @StorageProp('topRectHeight') private topSafe: number = 0;
   @StorageProp('bottomRectHeight') private bottomSafe: number = 0;
@@ -277,6 +279,7 @@ struct SoftwareUpdatePage {
         content: (): void => { this.ImmersiveTitleContent1_(); }
       })
     }.width('100%').height('100%').backgroundColor(this.theme.bgPrimary)
+      .blur(this.landscapeSheetBlur_)
   }
 
   /** 保留原正文的父组件状态与业务回调；具名content只转调此真正@Builder，避免this漂移。 */

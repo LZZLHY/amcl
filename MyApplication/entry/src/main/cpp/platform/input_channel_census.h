@@ -113,6 +113,10 @@ enum class Channel : int {
     NativeMouseMove,             // 未按住左键时的 native mouse MOVE
     NativeMouseMoveWhileLeftHeld,// 按住左键时的 native mouse MOVE
 
+    // 记录跨入 NAPI 的样本、被接收的非零位移及拒收，均不代表最终游戏消费。
+    LookRelativeAccepted,
+    LookRelativeRejected,
+    WindowMouseMovement,
     Count
 };
 
@@ -147,6 +151,9 @@ inline const char* ChannelName(Channel ch) {
         case Channel::WindowFilterMouseDerived: return "wfMouseDerived";
         case Channel::WindowFilterDropped:      return "wfDropped";
         case Channel::WindowFilterMouseSeen:    return "wfMouse";
+        case Channel::WindowMouseMovement:      return "wfMove";
+        case Channel::LookRelativeAccepted:     return "lookAccepted";
+        case Channel::LookRelativeRejected:     return "lookRejected";
         case Channel::KeyDown:                  return "keyDown";
         case Channel::KeyRepeat:                return "keyRepeat";
         case Channel::KeyUp:                    return "keyUp";

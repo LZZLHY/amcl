@@ -47,7 +47,7 @@ const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..'
 export const SOURCES = {
   ohosToGlfw: 'entry/src/main/cpp/input/adapters/glfw_input_adapter.cpp',
   glfwToLwjgl2: 'prebuilt/lwjgl2/patches/java/org/lwjgl/opengl/AMCLDisplay.java',
-  glfwToSdlSymbolic: 'prebuilt/sdl3/patches/0001-openharmony-host-window-input-and-backend-fixes.patch',
+  glfwToSdlSymbolic: 'prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c',
   sdlScancodeValues: 'prebuilt/lwjgl3/lwjgl3_src/modules/lwjgl/sdl/src/generated/java/org/lwjgl/sdl/SDLScancode.java',
   backendKeymaps: 'entry/src/main/cpp/input/adapters/backend_keymaps.cpp',
 };

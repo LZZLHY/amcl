@@ -34,6 +34,7 @@ export * from './src/main/ets/utils/FileUtils';
 export * from './src/main/ets/utils/InstancePaths';
 export * from './src/main/ets/utils/FontconfigUtils';
 export * from './src/main/ets/utils/ActivityLedger';
+export * from './src/main/ets/utils/LedgerRecoveryIndex';
 export * from './src/main/ets/utils/ActivityStorage';
 export * from './src/main/ets/utils/EvidenceTypes';
 export * from './src/main/ets/utils/EvidencePresentation';

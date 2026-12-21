@@ -14,6 +14,7 @@ import { ModpackInstallSession, ModpackRecoveryKind, assertModpackRecoveryAvaila
   loadModpackSession } from './ModpackInstallSession';
 import { readModpackRecoveryKind, cleanupModpackRecoveryWork } from './ModpackRecoveryTasks';
 import { ModpackFile, ModpackEnv, modpackFileKey } from './ModpackManifest';
+import { ModpackStages } from './ModpackStages';
 import { ModpackPackageCandidate } from './ModpackPackage';
 
 /** UI 构造时提供展示字段；安装来源和恢复身份继承完整请求契约。 */
@@ -26,6 +27,8 @@ export interface ModpackInstallTaskInit extends ModpackInstallRequest {
 
 export class ModpackInstallTask implements UnifiedDownloadAdapter {
   readonly view: UnifiedTaskView = new UnifiedTaskView();
+  private stages_: ModpackStages = new ModpackStages(this.view);
+  private lastState_: string = '';
   private installer_: ModpackInstaller = new ModpackInstaller();
   private req_: ModpackInstallRequest;
   private confirmation_: boolean;
@@ -85,6 +88,7 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
   /** 只收起这份旧会话的恢复能力，已完成安装的真实 DONE 状态继续保留。 */
   markRecoveryDismissed(kind: ModpackRecoveryKind): void {
     this.recoveryDismissed_ = true;
+    this.view.resumableInstall = false;
     this.view.requiresConfirmation = false;
     this.view.canCancel = false;
     this.view.canPause = false;
@@ -117,6 +121,7 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
     this.installer_.restartPackageSelection(this.req_);
     this.pendingPackageId_ = undefined;
     this.view.requiresConfirmation = true;
+    this.stages_.waiting('选择归档中的客户端或实例');
     this.view.state = UnifiedTaskState.PAUSED;
     this.view.errorMessage = '';
     this.view.canResume = false;
@@ -151,7 +156,10 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
   confirmAndResume(registry: DownloadTaskRegistry, committed?: () => void,
     onStarted?: (owner: UnifiedDownloadAdapter) => void): Promise<void> {
     if (registry.getAdapter(this.view.id) !== this) throw new Error('安装任务已变化，请重新读取');
+    // 取消者可能仍在清理归档，不能先写确认计划再等调度器拒绝。
+    if (registry.isCancelling(this.view.id)) throw new Error('任务仍在取消收尾，请稍后重试');
     this.confirmSelection();
+    this.stages_.confirmed();
     if (committed !== undefined) committed();
     return registry.resume(this.view.id,onStarted);
   }
@@ -184,15 +192,20 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
     try { assertModpackRecoveryAvailable(this.req_.filesDir, this.req_.sessionId!); }
     catch (e) { return Promise.reject(e as Error); }
     this.pauseRequested_ = false;
-    this.installer_.beginAttempt();
-    let promise = this.run_();
+    // 阶段视图与已交付路径共用同一个恢复判定，补齐与失败重试使用独立的新活动。
+    const resuming = this.view.startedAtMs > 0 && this.installer_.activityId === this.view.startedAtMs;
+    this.installer_.beginAttempt(resuming);
+    let promise = this.run_(resuming);
     this.active_ = promise;
     return promise.finally((): void => { if (this.active_ === promise) this.active_ = undefined; });
   }
 
-  private async run_(): Promise<void> {
+  private async run_(resuming: boolean): Promise<void> {
     this.result_ = null;
-    this.view.progress = 0;
+    this.view.restored = false;
+    this.view.resumableInstall = true;
+    this.stages_.begin(resuming);
+    this.view.progressEstimated = true;
     this.view.state = UnifiedTaskState.PREPARING;
     this.view.errorMessage = '';
     this.view.errorKind = '';
@@ -209,7 +222,7 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
       if (session.packageReady === false) {
         this.view.requiresConfirmation = true;
         this.view.state = UnifiedTaskState.PAUSED;
-        this.view.currentLabel = '归档包含多个客户端或实例，请选择后继续';
+        this.stages_.waiting('归档包含多个客户端或实例，请选择后继续');
         this.view.canPause = false;
         this.view.canResume = false;
         this.notify_();
@@ -220,7 +233,7 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
           // 释放运行槽，任务仍在面板中等待确认；页面退出不会丢失这份持久计划。
           this.view.requiresConfirmation = true;
           this.view.state = UnifiedTaskState.PAUSED;
-          this.view.currentLabel = '请选择可选内容后继续安装';
+          this.stages_.waiting('请选择可选内容后继续安装');
           this.view.canPause = false;
           this.view.canResume = false;
           this.notify_();
@@ -237,11 +250,12 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
       this.view.canCancel = false;
       this.view.canPause = false;
       this.view.canRetry = result.missing.length > 0;
+      this.view.resumableInstall = this.view.canRetry;
       this.view.currentLabel = result.missing.length > 0
         ? '已安装，' + result.missing.length + ' 项待补齐'
         : (result.warnings.length > 0 ? '安装完成，请查看提示' : '安装完成');
       this.view.subtitle = result.missing.length > 0 ? '整合包 · 可在原实例补齐' : '整合包';
-      this.clearTransfer_();
+      this.stages_.finish(this.view.state, result.missing.length);
       this.notify_();
     } catch (e) {
       // 无论是下载、解压还是基础安装出错，都先等待 owner；未释放不允许清理或覆盖。
@@ -249,7 +263,7 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
       this.view.canPause = false;
       this.view.canCancel = false;
       this.view.canResume = false;
-      this.view.canRetry = true;
+      this.view.canRetry = !this.pauseRequested_;
       if (this.installer_.isCancelled()) {
         this.view.state = this.pauseRequested_ ? UnifiedTaskState.PAUSED : UnifiedTaskState.ABORTED;
         this.view.currentLabel = this.pauseRequested_ ? '已暂停，安装材料已保留' : '已取消，安装材料已保留';
@@ -260,10 +274,11 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
         this.view.errorKind = 'ModpackInstall';
         this.view.errorMessage = (e as Error).message;
         // 候选解析失败时仍保留其他原始候选，允许用户改选而不必重下整个外壳。
-        this.view.requiresConfirmation = this.installer_.getSession()?.packageReady === false;
+        // 单个坏包没有可操作的选择，不能让无效确认状态拦住返回首页或重试。
+        this.view.requiresConfirmation = this.canChooseOtherPackage();
         AppLogger.warn('ModpackInstallTask', '整合包安装失败，保留恢复计划', e as Error, LOG_DOMAIN_DOWNLOAD);
       }
-      this.clearTransfer_();
+      this.stages_.finish(this.view.state);
       this.notify_();
       // 暂停是一次调度动作的正常收敛；不能 reject 后被 Registry 当作无终态异常强制改 ERROR。
       if (!this.pauseRequested_) throw e as Error;
@@ -271,26 +286,49 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
   }
 
   async cancel(cleanupFiles: boolean): Promise<void> {
-    if (this.recoveryDismissed_) return;
+    // 已经写入正式安装收据的任务不因迟到的清理请求失去成功结果。
+    if (this.recoveryDismissed_ || (this.view.state === UnifiedTaskState.DONE && this.result_ !== null)) return;
     this.pauseRequested_ = false;
     this.installer_.requestCancel();
     this.view.currentLabel = '正在取消，等待当前步骤安全结束';
     this.view.canCancel = false;
     this.notify_();
     try { await this.active_; } catch (e) { /* 原运行的错误已经投影到视图 */ }
-    await this.installer_.settleNativeOwners();
+    try {
+      await this.installer_.settleNativeOwners();
+    } catch (e) {
+      // 没有停止证明时保留原暂停和确认计划，允许用户重试取消，不能抢先清除材料。
+      if (this.view.state === UnifiedTaskState.PAUSED && !this.recoveryDismissed_) {
+        this.view.canCancel = true;
+        this.view.currentLabel = '尚未确认下载已停止，请重试取消';
+        this.notify_();
+      }
+      throw e as Error;
+    }
     // Registry 可能先发布排队取消，再于放弃完成后收到旧取消回调。旧回调不得重新打开恢复。
     if (this.recoveryDismissed_) return;
     // 取消抵达提交边界之后时，真实安装已经完成，保留 DONE 和提交结果。
-    if (!cleanupFiles && this.view.state === UnifiedTaskState.DONE && this.result_ !== null) return;
-    if (cleanupFiles) await this.installer_.discard(this.req_);
-    if (cleanupFiles) this.view.requiresConfirmation = false;
+    if (this.view.state === UnifiedTaskState.DONE && this.result_ !== null) return;
+    // 已停止与临时文件清理是两个结果。清理可能只完成了一部分，不能继续使用旧的确认表单。
+    let cleanupError: Error | undefined = undefined;
+    if (cleanupFiles) {
+      try { await this.installer_.discard(this.req_); }
+      catch (e) { cleanupError = e as Error; }
+      this.view.requiresConfirmation = false;
+    }
     this.view.state = UnifiedTaskState.ABORTED;
+    if (cleanupFiles && cleanupError === undefined) this.view.resumableInstall = false;
+    this.stages_.finish(this.view.state);
     this.view.canPause = false;
     this.view.canResume = !cleanupFiles;
     this.view.canRetry = !cleanupFiles;
     this.view.currentLabel = cleanupFiles ? '已取消并清理本次安装材料' : '已取消，可继续原安装';
+    if (cleanupError !== undefined) {
+      this.view.currentLabel = '已取消，安装材料未完全清理';
+      this.view.errorMessage = this.view.currentLabel + '：' + cleanupError.message;
+    }
     this.notify_();
+    if (cleanupError !== undefined) throw cleanupError;
   }
   async pause(): Promise<void> {
     this.pauseRequested_ = true;
@@ -306,28 +344,26 @@ export class ModpackInstallTask implements UnifiedDownloadAdapter {
   dispose(): void { /* 持久计划留给恢复入口；清理任务卡片不等于删除用户实例。 */ }
 
   private onPhase_(progress: ModpackProgress): void {
-    this.view.currentLabel = this.installer_.isCancelled() ? '等待当前步骤安全结束后取消' : progress.message;
-    this.view.bytesDone = progress.bytesDone; this.view.bytesTotal = progress.bytesTotal;
-    this.view.speedBps = progress.speedBps; this.view.etaSeconds = progress.etaSeconds;
-    this.view.filesDone = progress.current; this.view.filesTotal = progress.total;
-    let inner = Math.max(0, Math.min(1, progress.innerProgress));
-    if (progress.phase === 'pack') { this.view.state = UnifiedTaskState.DOWNLOADING; this.view.progress = Math.round(inner * 4); }
-    else if (progress.phase === 'extracting' || progress.phase === 'overrides') {
-      this.view.state = UnifiedTaskState.EXTRACTING; this.view.progress = progress.phase === 'extracting' ? 4 : 97;
-    } else if (progress.phase === 'base') { this.view.state = UnifiedTaskState.DOWNLOADING; this.view.progress = 5 + Math.round(inner * 50); }
-    else if (progress.phase === 'files') { this.view.state = UnifiedTaskState.DOWNLOADING; this.view.progress = 55 + Math.round(inner * 41); }
-    else if (progress.phase === 'done') this.view.progress = 100;
-    else { this.view.state = UnifiedTaskState.PREPARING; this.view.progress = 5; }
-    this.notify_();
+    if (this.installer_.isCancelled()) return;
+    this.stages_.update(progress);
+    this.notify_(true);
   }
-  private clearTransfer_(): void { this.view.speedBps = 0; this.view.etaSeconds = -1; }
-  private notify_(): void { DownloadTaskRegistry.instance().notifyChange(); }
+
+  /** 高频传输只更新任务行和汇总，确认、操作资格和阶段状态变化保留全局业务通知。 */
+  private notify_(sample: boolean = false): void {
+    const onlyProgress = sample && this.lastState_ === this.view.state;
+    this.lastState_ = this.view.state;
+    DownloadTaskRegistry.instance().notifyChange(onlyProgress);
+  }
 }
 
 /** 用户确认的持久停止操作。true 表示缓存清理完成，false 表示停止已生效但保留了残留。 */
-export async function abandonModpackRecovery(filesDir: string, id: string, expected: ModpackRecoveryKind): Promise<boolean> {
+export async function abandonModpackRecovery(filesDir: string, id: string, expected: ModpackRecoveryKind,
+  stillCurrent?: () => boolean): Promise<boolean> {
   // 先在工作线程检查确认信息。取消锁在实际发起取消前才领取，预检失败不会打断正常安装。
   if (await readModpackRecoveryKind(filesDir, id) !== expected) throw new Error('安装状态已变化，请刷新后重新确认');
+  // 异步复核期间可能已经启动下一次尝试。只有原按钮对应的对象和活动仍有效才允许领锁。
+  if (stillCurrent && !stillCurrent()) throw new Error('安装任务已更新，请重新确认');
   const releaseProcess = ProcessActivityCoordinator.instance().acquireFileTask('整合包恢复清理');
   try {
     const releaseRecovery = claimModpackRecoveryDismissal(filesDir, id);

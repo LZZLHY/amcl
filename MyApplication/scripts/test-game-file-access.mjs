@@ -293,6 +293,18 @@ try {
   assert.equal(fs.readFileSync(path.join(saves, 'world (1)', 'level.dat'), 'utf8'), 'world bytes');
   assert.equal(fs.existsSync(path.join(saves, 'broken')), false);
   pass('multiple saves keep unique names, continue after failure and clean incomplete world');
+  // 归档枚举顺序不能决定导入哪一个世界。保留目标目录和所有原文件。
+  for(const names of [['A','B'],['B','A']]){
+    selection=['file://docs/a/world.zip'];
+    const multi=factory({decompressFile:(_zip,dest,callback)=>{
+      for(const name of names){fs.mkdirSync(path.join(dest,name));fs.writeFileSync(path.join(dest,name,'level.dat'),name);}
+      callback(null);
+    }});
+    const prior=fs.readdirSync(saves);const multiple=await multi.importSaveZips({tempDir:temp},saves);
+    assert.equal(multiple.names.length,0);assert.match(multiple.failures[0].message,/多个世界/);
+    assert.deepEqual(fs.readdirSync(saves),prior);
+  }
+
   const actualRoot=path.join(temp,'scope'),base=path.join(actualRoot,'versions'),target=path.join(base,'one');
   fs.mkdirSync(target,{recursive:true});fs.writeFileSync(path.join(target,'existing.jar'),'before');
   let current=true;const scope={root:actualRoot,current:()=>current};
@@ -428,7 +440,7 @@ try {
   }
   pass('player world/file confirmation preserves replacements, rejects partial deletion, renames original and releases handles');
 
-  const pack=pageMethods('pages/ModBrowsePage',['ownLocalArchive_','dismissLocalDraft_','onLocalModpackVisibility_'],
+  const pack=pageMethods('pages/ModBrowsePage',['ownLocalArchive_','dismissLocalDraft_','onLocalModpackVisibility_','notifyDockCover_'],
     {ArchiveDirectory:dirHandles,ArchiveSource:fileHandles,fs:fake,AppLogger:logger,TAG:'pack',LOG_DOMAIN_DOWNLOAD:0});
   const drafts=mutationRoot+'/modpack-work',draft=drafts+'/unique';
   fs.mkdirSync(draft,{recursive:true});

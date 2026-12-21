@@ -67,6 +67,8 @@ function fixture() {
     relayStatusTimer_: -1, relayStatusUnsubscribe_: null,
     netCheckEpoch_: 0, netInitialCheckPending_: false, recoveryPresentationEpoch_: 0, launcherStartupAttempt_: 0,
     launcherWindow_: null, rootViewportUpdateTimer_: -1, registry: {removeListener() {}},
+    // 计时器分域。这里验证首页向消息所有者交接可见性，消息实际投递由其独立生产夹具验证。
+    noticeVisible:false,remoteWake_(){this.noticeVisible=true;},remoteStop_(){this.noticeVisible=false;},
     syncStatusFromRegistry_() { businessCalls++; }});
   // 生命周期照常执行；本测试不替代这些业务服务自己的生产回归。
   for (const name of ['onHomeTabVisibilityChanged_', 'consumeLastSession',
@@ -86,7 +88,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 test('真实页面/Ability可见性共同控制复检，隐藏事件保留业务且返回只投影一次', () => {
   const f = fixture(), p = f.page;
   p.netBannerVisible = true; p.onNetBannerChange(); assert.equal(f.timers.size, 0);
-  p.onPageShow(); assert.equal(f.timers.size, 0, '仅显示页面不能替代Ability前台');
+  p.onPageShow(); assert.equal(f.timers.size, 0, '仅显示页面不能替代Ability前台');assert.equal(p.noticeVisible,false);
   assert.equal(f.exportListeners.size, 1, 'default显示页也取得共用导出内存订阅');
   p.refreshStoreManager_(); assert.equal(f.exportState.subscriptions, 1, '重复刷新不能新增订阅');
   const historyBeforeProgress = f.historyRefreshCalls();
@@ -95,10 +97,10 @@ test('真实页面/Ability可见性共同控制复检，隐藏事件保留业务
   f.emitExport({ state: 'succeeded' });
   assert.equal(f.historyRefreshCalls(), historyBeforeProgress + 1, '真实observer在终态请求活动投影');
   p.launcherWorkForeground_ = true; p.onLauncherWorkVisibilityChanged_(); assert.equal(f.timers.size, 1);
-  p.registryListener(); assert.equal(p.tasksRev, 1);
+  assert.equal(p.noticeVisible,true);p.registryListener(); assert.equal(p.tasksRev, 1);
   let relayUnsubscriptions = 0;
   p.relayStatusUnsubscribe_ = () => { relayUnsubscriptions++; };
-  p.onPageHide(); assert.equal(f.timers.size, 0);
+  p.onPageHide(); assert.equal(f.timers.size, 0);assert.equal(p.noticeVisible,false);
   assert.equal(relayUnsubscriptions, 1); assert.equal(p.relayStatusUnsubscribe_, null);
   assert.equal(f.exportListeners.size, 0); assert.equal(p.storeExportUnsubscribe_, null);
   const historyWhenHidden = f.historyRefreshCalls(); f.emitExport({ state: 'cancelled' });

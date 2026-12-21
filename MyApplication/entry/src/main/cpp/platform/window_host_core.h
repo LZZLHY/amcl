@@ -23,7 +23,8 @@ public:
     bool setReferenceDriver(NativeReferenceDriver driver);
     uint64_t publish(void*, int, int, AmclWindowHostCommitFn beforeCommit = nullptr,
                      void* context = nullptr, bool* textDemandWithdrawn = nullptr);
-    uint64_t updateSize(void*, uint64_t, int, int, bool* textDemandWithdrawn = nullptr);
+    // renewEglToken 非零时只接受同一 EGL 窗口的原尺寸，并强制撤销旧资源连续性。
+    uint64_t updateSize(void*, uint64_t, int, int, bool* textDemandWithdrawn = nullptr, uint64_t renewEglToken = 0);
     uint64_t clear(void*, uint64_t, bool* textDemandWithdrawn = nullptr);
     int acquire(void*, uint64_t, void**, int*, int*, uint64_t*);
     int acquireIdentity(void*, uint64_t, AmclNativeWindowIdentityV1*);

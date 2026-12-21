@@ -15,8 +15,8 @@
  * Needs a JDK (javac+java) on PATH or via JAVA_HOME. ASM is vendored in ./lib.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { join, dirname, delimiter, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -25,12 +25,14 @@ const SRC = join(HERE, 'StackBackfill.java');
 const LIB = join(HERE, 'lib');
 
 function jdkBin(name) {
-  const home = process.env.JAVA_HOME;
-  if (home) {
-    const p = join(home, 'bin', process.platform === 'win32' ? `${name}.exe` : name);
-    if (existsSync(p)) return p;
-  }
-  return name; // rely on PATH
+  const suffix = process.platform === 'win32' ? '.exe' : '';
+  const home = process.env.AMCL_COMPAT_JAVA_HOME || process.env.JAVA_HOME;
+  const bins = home ? [join(home, 'bin')] : (process.env.PATH || '').split(delimiter).filter(Boolean);
+  const compiler = bins.map(bin => join(bin, 'javac' + suffix)).find(path => existsSync(path));
+  if (!compiler) throw new Error('StackBackfill requires a JDK with javac');
+  const tool = join(dirname(realpathSync(compiler)), name + suffix);
+  if (!existsSync(tool)) throw new Error('JDK tool missing: ' + tool);
+  return tool;
 }
 
 function asmClasspath() {
@@ -41,9 +43,12 @@ function asmClasspath() {
 
 function ensureCompiled(cp) {
   const cls = join(OUT, 'StackBackfill.class');
-  if (existsSync(cls) && statSync(cls).mtimeMs >= statSync(SRC).mtimeMs) return;
+  if (existsSync(cls) && statSync(cls).mtimeMs >= statSync(SRC).mtimeMs) {
+    const bytes = readFileSync(cls);
+    if (bytes.length >= 8 && bytes.readUInt32BE(0) === 0xcafebabe && bytes.readUInt16BE(6) === 61) return;
+  }
   mkdirSync(OUT, { recursive: true });
-  execFileSync(jdkBin('javac'), ['-cp', cp, '-d', OUT, SRC], { stdio: 'inherit' });
+  execFileSync(jdkBin('javac'), ['--release', '17', '-cp', cp, '-d', OUT, SRC], { stdio: 'inherit' });
 }
 
 function run(cp, jar) {

@@ -23,19 +23,27 @@ final class OhosTargetDataLine extends OhosDataLine implements TargetDataLine {
      * 仅转换实际返回的字节，不改写片段之外的内容；只有当前句柄仍相同时才观察和派发流状态。
      */
     public int read(byte[] data, int offset, int length) {
-        AudioFormats.range(data, offset, length, format.getFrameSize());
-        long value = requireHandle(); if (length == 0) return 0;
+        // 读取开始后可能换格式重开，旧数据始终按本次读取的样本宽度和字节序转换。
+        final AudioFormat current;
+        final long value, operation;
+        synchronized (lock) {
+            current = format;
+            AudioFormats.range(data, offset, length, current.getFrameSize());
+            value = requireHandle();
+            operation = transferEpoch;
+        }
+        if (length == 0) return 0;
         int read;
         try { read = backend.read(value, data, offset, length); }
-        catch (RuntimeException failure) { if (handle == 0) return 0; throw failure; }
-        if (read < 0 || read > length || read % format.getFrameSize() != 0)
+        catch (RuntimeException failure) { if (handle != value || operation != transferEpoch) return 0; throw failure; }
+        if (read < 0 || read > length || read % current.getFrameSize() != 0)
             throw new IllegalStateException("Platform returned invalid PCM read count");
         // 平台桥统一返回 little endian；每个样本独立翻转，不能整帧反转而交换左右声道。
-        if (format.isBigEndian()) {
-            int sample = format.getSampleSizeInBits() / 8;
+        if (current.isBigEndian()) {
+            int sample = current.getSampleSizeInBits() / 8;
             for (int i = offset; i < offset + read; i += sample)
                 for (int b = 0; b < sample / 2; b++) { byte tmp = data[i + b]; data[i + b] = data[i + sample - 1 - b]; data[i + sample - 1 - b] = tmp; }
         }
-        if (handle == value) observe(); return read;
+        if (handle == value && operation == transferEpoch) observe(); return read;
     }
 }

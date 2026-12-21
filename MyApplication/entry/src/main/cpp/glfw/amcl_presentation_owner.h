@@ -34,6 +34,8 @@ public:
     }
     uint64_t token() const { return owner_; }
     uint64_t generation() const { return generation_; }
+    // 资源重建只允许 EGL 呈现者发起，不能替原生 Vulkan 游戏更换资源。
+    uint32_t api() const { return api_; }
 private:
     uint64_t next_ = 0;
     uint64_t owner_ = 0;

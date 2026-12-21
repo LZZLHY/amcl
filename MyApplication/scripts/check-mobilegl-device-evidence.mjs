@@ -61,9 +61,16 @@ export function exitEvidence(text) {
 export function swapchainEvidence(text) {
   const transforms = new Map();
   const images = [];
+  const failed = new Set();
   for (const line of text.split(/\r?\n/)) {
     const prefix = line.trim().split(/\s+/);
     const key = `${prefix[2]}:${prefix[3]}`;
+    // 一次逻辑宽高反转也可能稳定在错误值。出现同一进程的几何终局时，
+    // 不能因交换链没有持续振荡而把本次故障当作通过。允许已恢复的瞬时不匹配。
+    if (line.includes('[AMCL-RESOLUTION]') &&
+        /\b(?:phase=6\b|reason=(?:geometry-confirmation-timeout|egl-surface-renewal-rejected|physical-geometry-unconfirmed)\b)/.test(line)) {
+      failed.add(prefix[2]);
+    }
     const transform = line.match(/Swapchain currentTransform = (\S+)/);
     if (transform) transforms.set(key, transform[1]);
     const extent = line.match(/Swapchain created, extent = (\d+)x(\d+)/);
@@ -71,6 +78,7 @@ export function swapchainEvidence(text) {
   }
   requireEvidence(images.length > 0, 'swapchain creation evidence missing');
   const pid = images.at(-1).pid;
+  requireEvidence(!failed.has(pid), 'game drawable confirmation failed for the swapchain process');
   const current = images.filter(row => row.pid === pid);
   let oscillations = 0;
   for (let i = 1; i < current.length; i++) {

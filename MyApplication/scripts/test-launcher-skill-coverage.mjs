@@ -96,3 +96,27 @@ write(owner,pageText.replace("case 'otherAction':","case 'otherAction':case 'gho
 check(button,/did not exercise.*ghostAction/);
 write(suite,runner.replace("['knownAction','otherAction']","['knownAction','otherAction','ghostAction']"));
 check(button);console.log('PASS independent snapshot, multi-commit PR/push, scoped notes, stable rows, mapped behavior and unimplemented catalog action');
+
+// 用真实生成器复现分页缩减。旧页未核实前，检查与写入都要报出文件名，不能丢掉旧页或改写索引。
+const generator = 'pages/scripts/generate-launcher-skill.mjs';
+write(generator, fs.readFileSync(new URL('./generate-launcher-skill.mjs', import.meta.url)));
+const input = 'pages/config/launcher-skill/settings.json';
+const calls = Array.from({length:13}, (_,i) => ({...methods[0], name:'action'+i, description:'测试方法'}));
+write(input, JSON.stringify(calls));
+const generate = (...args) => command(process.execPath, [generator,...args]);
+assert.equal(generate().status, 0);
+assert.equal(generate('--check').status, 0);
+const pages = path.join(repo,'pages/entry/skills/amcl-launcher');
+const index = path.join(pages,'SKILL.md'), old = path.join(pages,'references/settings-2.md');
+const before = fs.readFileSync(index), previous = fs.readFileSync(old);
+write(input, JSON.stringify(calls.slice(0,12)));
+for (const result of [generate('--check'),generate()]) {
+  assert.notEqual(result.status, 0);
+  assert.match(result.text, /references\/settings-2\.md/);
+}
+assert.deepEqual(fs.readFileSync(index),before);
+assert.deepEqual(fs.readFileSync(old),previous);
+fs.unlinkSync(old);
+assert.equal(generate().status, 0);
+assert.equal(generate('--check').status, 0);
+console.log('PASS Skill page shrink detected before writing, stale page preserved, regeneration verified');

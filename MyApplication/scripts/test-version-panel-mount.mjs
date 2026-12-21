@@ -1,5 +1,6 @@
 /** 执行真实面板生命周期/导航；动画和统计只替换系统边界，不模拟挂载算法。 */
 import test from 'node:test';
+import { loadActionComponent, actionUiReceiver } from './lib/unified-actions-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import compiler from './lib/ets-compiler.mjs';
@@ -235,4 +236,32 @@ test('销毁撤销待开始帧和进行中动画的续体，旧回调不能卸�
     assert.equal(finishes, 0); assert.equal(motion.position, position); assert.equal(motion.moving, false);
     if (!afterFrame) assert.equal(animations.length, 0);
   }
+});
+
+// 真实详情卡只替换贴图、元数据和父级确认边界。颜色角色的明暗对比度在 app-theme 套件中校验。
+test('详情标记跟随实例和主题，操作行仅派发启动与删除确认', () => {
+  const ui=actionUiReceiver(), g=ui.globals, events=[];
+  const Sheet=loadActionComponent('entry/src/main/ets/components/VersionManagerSheet.ets','VersionManagerSheet',{
+    render:true,methods:['DetailHeroCard','DetailActionRow','DetailActionBtn','handleDetailDelete'],
+    dependencies:{commons:{AppIconName:{Play:1,Trash:2}},'./AppIcon':{AppIcon:g.AppIcon},
+      './VersionBlockIcon':{VersionBlockIcon:()=>{}},mods:{getModpackIconPath:()=>''},
+      '../components/LoaderCatalog':{resolveInstalledVersionCategory:()=>''}},
+    // SDK 打印器把容器首个修饰符拆作独立调用，仍交给同一个 UI 接收器。
+    globals:{...g,alignItems:value=>g.Column().alignItems(value),CopyOptions:{LocalDevice:1},TextAlign:{Center:1}}
+  });
+  const theme=makePureEtsLoader()('commons/src/main/ets/common/Theme.ets').getTheme(false);
+  const v=Object.assign(new Sheet(),{theme,detailVersion:'target',currentVersion:'target',canRunGame:true,
+    detailHeroIcon:()=>1,detailMcVersion:()=>'26.3',detailLoaderText:()=>'Fabric',
+    onLaunchVersion:id=>events.push(['launch',id]),backToList:()=>events.push(['list']),
+    onDeleteVersion:id=>events.push(['confirm',id])});
+  const labels=()=>ui.records.filter(r=>r.type==='Text').map(r=>r.args[0]);
+  v.DetailHeroCard();
+  const badge=ui.records.find(r=>r.args[0]==='当前').modifiers;
+  assert.deepEqual([badge.fontColor[0],badge.backgroundColor[0]],[theme.actionText,theme.primaryLight]);
+  assert.ok(ui.records.some(r=>r.type==='Column' && r.modifiers.backgroundColor?.[0]===theme.primaryLight));
+  v.currentVersion='other';ui.clear();v.DetailHeroCard();assert.ok(!labels().includes('当前'));
+  ui.clear();v.DetailActionRow();assert.deepEqual(labels(),['启动','删除']);
+  for(const row of ui.records) row.modifiers.onClick?.[0]();
+  assert.deepEqual(events,[['launch','target'],['list'],['confirm','target']]);
+  ui.clear();v.canRunGame=false;v.DetailActionRow();assert.deepEqual(labels(),['删除']);
 });

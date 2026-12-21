@@ -30,7 +30,9 @@ export function environment(options={}) {
       const owner=ast.statements.find(n=>n.members?.some(m=>m.name?.getText(ast)==='aboutToAppear'));
       assert.ok(owner,'component class: '+relative);
       const imports=ast.statements.filter(n=>n.kind===compiler.SyntaxKind.ImportDeclaration).map(n=>n.getText(ast)).join('\n');
-      const constants=ast.statements.filter(n=>n.kind===compiler.SyntaxKind.VariableStatement).map(n=>n.getText(ast)).join('\n');
+      // 非布局成员也会调用文件内的普通函数（例如皮肤模型投影）。保留真实实现，排除 ArkUI 构建器。
+      const constants=ast.statements.filter(n=>n.kind===compiler.SyntaxKind.VariableStatement ||
+        (compiler.isFunctionDeclaration(n) && !n.getText(ast).includes('@Builder'))).map(n=>n.getText(ast)).join('\n');
       const overrides=options.memberOverrides?.[relative]??{};
       for(const name of Object.keys(overrides))assert.ok(owner.members.some(m=>m.name?.getText(ast)===name),relative+': override target '+name);
       const members=owner.members.filter(m=>m.name?.getText(ast)!=='build'&&!m.getText(ast).includes('@Builder'))

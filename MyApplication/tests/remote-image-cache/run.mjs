@@ -182,18 +182,18 @@ await check('队列限制实际并发和等候数，失败仍继续派发', asyn
  * SDK 替身保留网络/解码异步边界，并记录每次 options、PixelMap/source 释放。
  * 不宣称这些替身能证明系统解码器实际峰值，只证明生产调度和清理路径被执行。
  */
-function imageHarness({ width = 1024, height = 512, failDecode = false, gate = null } = {}) {
+function imageHarness({ width = 1024, height = 512, failDecode = false, gate = null, disk = null } = {}) {
   const state = { requests: [], destroys: 0, sourcesReleased: 0, maps: [], decoded: 0 };
   const sdkImage = {
     PixelMapFormat: { RGBA_8888: 3 },
-    createImageSource() {
+    createImageSource(input) {
       return {
         async getImageInfo() { return { size: { width, height } }; },
         async createPixelMap(options) {
           state.decoded++;
           if (failDecode) throw new Error('invalid compressed pixels');
           const size = options.desiredSize;
-          const map = { size, released: 0, getPixelBytesNumber() { return size.width * size.height * 4; },
+          const map = { size, color: new Uint8Array(typeof input === 'string' ? disk.files.get(input).bytes : input)[0], released: 0, getPixelBytesNumber() { return size.width * size.height * 4; },
             async release() { this.released++; } };
           state.maps.push(map);
           return map;
@@ -206,19 +206,68 @@ function imageHarness({ width = 1024, height = 512, failDecode = false, gate = n
     return { async request(url, options) {
       state.requests.push({ url, options });
       if (gate) await gate.promise;
-      return { responseCode: 200, result: new ArrayBuffer(32) };
+      if (state.offline) throw new Error('offline');
+      return { responseCode: 200, result: new Uint8Array(32).fill(state.color ?? 11).buffer };
     }, destroy() { state.destroys++; } };
   } };
-  globalThis.AppStorage = { get() { return undefined; } };
+  globalThis.AppStorage = { get() { return disk ? { cacheDir: '/virtual/cache' } : undefined; } };
   const api = loadEts('RemoteImageCache', {
     './DiagnosticPolicy': { DiagnosticPolicy: { isDeveloperBuild() { return false; } } },
     './RemoteImagePolicy': policy,
     '@kit.NetworkKit': { http }, '@kit.ImageKit': { image: sdkImage },
     '@kit.PerformanceAnalysisKit': { hilog: { debug() {}, warn() {} } },
-    '@kit.CoreFileKit': { fileIo: {} }, '@kit.AbilityKit': { common: {} },
+    '@kit.CoreFileKit': { fileIo: disk ?? {} }, '@kit.AbilityKit': { common: {} },
   });
   return { api, state };
 }
+
+// 两个模块实例只共享磁盘，推进时钟穿过有效期，不依赖真实网络或墙钟等待。
+await check('可变同址换图覆盖内存、冷进程和离线回退，租约不越代，固定纹理继续缓存', async () => {
+  const files = new Map(), realNow = Date.now;
+  let now = realNow();
+  const disk = { files, OpenMode: { READ_WRITE: 1, CREATE: 2, TRUNC: 4 },
+    listFileSync: () => [], mkdirSync() {}, accessSync: key => files.has(key),
+    statSync: key => ({ size: files.get(key).bytes.byteLength, mtime: files.get(key).mtime }),
+    openSync: key => ({ fd: key }), closeSync() {}, unlinkSync: key => files.delete(key),
+    writeSync(key, bytes) { files.set(key, { bytes, mtime: Math.floor(now / 1000) }); return bytes.byteLength; },
+    renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); } };
+  const url = 'https://test/avatar', texture = 'https://textures.minecraft.net/texture/' + 'a'.repeat(64);
+  Date.now = () => now;
+  try {
+    const { api, state } = imageHarness({ disk });
+    const icon = () => api.acquireRemotePixelMap(url, 96, new api.RemoteImageLoadToken());
+    assert.equal((await api.getRemotePixelMap(url)).color, 11);
+    const old = await icon();
+    await api.getRemotePixelMap(texture);
+    assert.equal(state.requests.length, 2);
+    state.color = 22; now += 25 * 3600000;
+    const [fresh, same] = await Promise.all([icon(), icon()]);
+    assert.equal(fresh.pixelMap.color, 22); assert.equal(fresh.pixelMap, same.pixelMap);
+    assert.equal(old.pixelMap.released, 0); assert.equal(old.pixelMap.color, 11);
+    assert.equal((await api.getRemotePixelMap(url)).color, 22);
+    assert.equal((await api.getRemotePixelMap(texture)).color, 11);
+    assert.equal(state.requests.length, 3);
+    old.release(); fresh.release(); same.release();
+    const cold = imageHarness({ disk });
+    assert.equal((await cold.api.getRemotePixelMap(url)).color, 22);
+    assert.equal(cold.state.requests.length, 0);
+    now += 25 * 3600000;
+    const offline = imageHarness({ disk }); offline.state.offline = true;
+    assert.equal((await offline.api.getRemotePixelMap(url)).color, 22);
+    assert.equal((await offline.api.getRemotePixelMap(url)).color, 22);
+    assert.equal(offline.state.requests.length, 1);
+    offline.state.offline = false; offline.state.color = 33; now += 6 * 60000;
+    assert.equal((await offline.api.getRemotePixelMap(url)).color, 33);
+    assert.equal(offline.state.requests.length, 2);
+    // 历史官方纹理的短摘要也符合上游加载边界，无须随可变地址反复请求。
+    const shorter=texture.slice(0,-6);
+    await api.getRemotePixelMap(shorter);
+    const requests=state.requests.length; now+=25*3600000;
+    await api.getRemotePixelMap(shorter);
+    assert.equal(state.requests.length,requests);
+    assert(files.size === 3);
+  } finally { Date.now = realNow; }
+});
 
 await check('相同 URL/规格仅获取一次，单消费者取消不影响共享者', async () => {
   const gate = latch();
@@ -303,6 +352,46 @@ await check('真实缓存到预算上限后 fallback，归还一个租约即可�
   assert.ok(leases.slice(1).every(lease => lease.pixelMap.released === 0));
   replacement.release();
   for (const lease of leases) lease.release();
+});
+await check('同屏规格下持有 192 个图标会挡住新图，离屏归还以后仍可加载同一地址', async () => {
+  // 对照真实平板 44vp 的图标尺寸，隔离条目上限和字节上限。尚在显示的图片绝不能被提前释放。
+  const { api, state } = imageHarness({ width: 94, height: 94 });
+  const get = id => api.acquireRemotePixelMap('https://test/row-' + id, 94, new api.RemoteImageLoadToken());
+  const held = [];
+  for (let i = 0; i < 192; ++i) held.push(await get(i));
+  assert.ok(held.every(Boolean));
+  assert.equal(await get(192), null);
+  assert.equal(state.maps[192].released, 1);
+  for (const old of held.splice(0, 182)) old.release();
+  const recovered = await get(192);
+  assert.ok(recovered);
+  assert.ok(held.every(lease => lease.pixelMap.released === 0));
+  assert.equal(state.maps[0].released, 1);
+  for (const lease of [...held, recovered]) lease.release();
+  assert.equal(state.destroys, state.requests.length);
+  assert.equal(state.sourcesReleased, state.decoded);
+});
+await check('连续翻页超过千张图标后仍可加载，离页请求和解码源逐一归还', async () => {
+  // 每轮换一屏并释放原来那屏的租约。只统计生产缓存对系统边界的归还，不推断设备实际 fd 数。
+  const { api, state } = imageHarness({ width: 128, height: 128 });
+  let visible = [];
+  for (let page = 0; page < 55; page++) {
+    const next = await Promise.all(Array.from({length: 20}, (_, index) =>
+      api.acquireRemotePixelMap('https://test/browse-' + (page * 20 + index), 128, new api.RemoteImageLoadToken())));
+    assert.ok(next.every(Boolean));
+    for (const previous of visible) previous.release();
+    visible = next;
+    assert.ok(visible.every(lease => lease.pixelMap.released === 0));
+    assert.equal(state.destroys, state.requests.length);
+    assert.equal(state.sourcesReleased, state.decoded);
+    assert.ok(state.maps.filter(map => map.released === 0).length <= 192);
+  }
+  for (const lease of visible) lease.release();
+  const again = await api.acquireRemotePixelMap('https://test/browse-0', 128, new api.RemoteImageLoadToken());
+  assert.ok(again); again.release();
+  assert.equal(state.requests.length, 1101); assert.equal(state.destroys, 1101);
+  assert.equal(state.sourcesReleased, 1101); assert.equal(state.maps[0].released, 1);
+  assert.ok(state.maps.every(map => map.released <= 1));
 });
 await check('兼容原图超出条目上限会重新获取，外部裸引用仍未被显式 release', async () => {
   const { api, state } = imageHarness({ width: 64, height: 64 });

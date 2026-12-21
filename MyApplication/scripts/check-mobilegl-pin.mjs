@@ -38,7 +38,7 @@ export const SUBMODULE_REL = 'prebuilt/mobilegl/src';
 export const FORBIDDEN_PATCH_DIR_REL = 'prebuilt/mobilegl/patches';
 
 export const REQUIRED_FIELDS = [
-  'upstream', 'repo', 'branch', 'commit', 'base_commit', 'source_tree',
+  'upstream', 'release_tag', 'tag_object', 'repo', 'branch', 'commit', 'base_commit', 'source_tree',
   'spirv_tools_commit', 'spirv_headers_commit',
   'tl_expected_tag', 'tl_expected_sha256',
 ];
@@ -72,7 +72,7 @@ export function parseLockSection(lockText, section = 'mobilegl') {
   for (const f of REQUIRED_FIELDS) {
     if (!fields[f]) problems.push(`[${section}] 缺字段: ${f}`);
   }
-  for (const f of ['commit', 'base_commit', 'source_tree', 'spirv_tools_commit', 'spirv_headers_commit']) {
+  for (const f of ['commit', 'base_commit', 'tag_object', 'source_tree', 'spirv_tools_commit', 'spirv_headers_commit']) {
     if (fields[f] && !/^[0-9a-f]{40}$/.test(fields[f])) {
       problems.push(`[${section}].${f} 不是 40 位小写 SHA: '${fields[f]}'`);
     }
@@ -81,6 +81,16 @@ export function parseLockSection(lockText, section = 'mobilegl') {
     problems.push(`[${section}].tl_expected_sha256 不是 64 位小写 sha256`);
   }
   return { fields, problems };
+}
+
+/** 对照官方带注解发行 tag 的对象和剥离提交，缺任一记录即失败。 */
+export function matchesReleaseRefs(output, fields) {
+  const tag = 'refs/tags/' + fields.release_tag;
+  const refs = new Map(output.trim().split(/\r?\n/).map(line => {
+    const [sha, ref] = line.split(/\s+/);
+    return [ref, sha];
+  }));
+  return refs.get(tag) === fields.tag_object && refs.get(tag + '^{}') === fields.base_commit;
 }
 
 function runGit(args, cwd) {
@@ -122,6 +132,12 @@ export function analyze({ root = ROOT, offline = false, allowDirty = false, lock
   const head = runGit(['rev-parse', 'HEAD'], sub);
   if (head.out !== fields.commit) {
     problems.push(`子模块 HEAD ${head.out.slice(0, 12)} != lock.commit ${fields.commit.slice(0, 12)}`);
+  }
+
+  // 干净克隆按 .gitmodules 初始化消费仓，其 URL 和维护分支必须能找到锁中的源码。
+  for (const [name, expected] of [['url', fields.repo], ['branch', fields.branch]]) {
+    const configured = runGit(['config', '-f', '.gitmodules', '--get', `submodule.${SUBMODULE_REL}.${name}`], root);
+    if (!configured.ok || configured.out !== expected) problems.push(`.gitmodules ${name} 与 deps.lock 不符`);
   }
 
   // ── tree 内容寻址 ──
@@ -179,7 +195,13 @@ export function analyze({ root = ROOT, offline = false, allowDirty = false, lock
 
   // ── 远端头（防「gitlink 指向没推送的 commit」） ──
   if (!offline) {
-    const remote = runGit(['ls-remote', 'origin', `refs/heads/${fields.branch}`], sub);
+    // 发行 tag 本身和剥离后的源码提交均需匹配；锁定 fork 的分支接受预发行基线。
+    const tag = 'refs/tags/' + fields.release_tag;
+    const release = runGit(['ls-remote', '--tags', fields.upstream, tag, tag + '^{}'], sub);
+    if (!release.ok || !matchesReleaseRefs(release.out, fields)) {
+      problems.push('官方发行 tag 对象或源码提交与 lock 不符');
+    }
+    const remote = runGit(['ls-remote', fields.repo, `refs/heads/${fields.branch}`], sub);
     if (!remote.ok || remote.out === '') {
       problems.push(`ls-remote origin ${fields.branch} 失败或为空（离线环境用 --offline）`);
     } else {

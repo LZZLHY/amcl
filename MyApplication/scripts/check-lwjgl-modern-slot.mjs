@@ -72,7 +72,7 @@ function field(sectionText, key) {
 const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8'));
 if (manifest.schema !== 1 || manifest.slot !== 'modern') fail('unsupported modern-slot manifest schema');
 if (manifest.deploymentDirectory !== 'lwjgl-ohos' || manifest.nativeSuffix !== '') {
-  fail('3.4.2 must replace the unversioned modern slot; do not create a parallel 342 slot');
+  fail('unexpected modern deployment directory or native suffix');
 }
 // 集合大小由模块配套 policy 精确核对，新增模块必须同时声明其提供方，不再保留会过期的数字。
 if (!Array.isArray(manifest.jars) || manifest.jars.length === 0) fail('modern slot must contain jars');

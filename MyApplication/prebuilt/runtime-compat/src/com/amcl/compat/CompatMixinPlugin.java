@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import net.fabricmc.loader.api.FabricLoader;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
@@ -28,6 +29,8 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
     public static final String LEVEL_TARGET = "com.zurrtum.create.client.flywheel.backend.engine.uniform.LevelUniforms";
     public static final String WRITER_TARGET = "com.zurrtum.create.client.flywheel.backend.engine.uniform.UniformWriter";
     public static final String BUFFER_TARGET = "com.zurrtum.create.client.flywheel.backend.engine.uniform.UniformBuffer";
+    private static final String CONTROLIFY_MANAGER = "dev.isxander.controlify.controllermanager.SDLControllerManager";
+    private boolean controlifyCloseVerified;
     private boolean resizePresent;
     private boolean createVerified;
     private boolean levelVerified;
@@ -68,6 +71,25 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
 
     /** 每个 Mixin 配置加载一次，固定本轮目标身份并留下实际命中证据。 */
     @Override public void onLoad(String mixinPackage) {
+        FabricLoader loader = FabricLoader.getInstance();
+        if (loader.getModContainer("minecraft").map(mod -> mod.getMetadata().getVersion().getFriendlyString())
+                .filter("26.3"::equals).isPresent()) {
+            // 26.3 独立选规，不能把 26.2 Create 或旧 intermediary 客户端的规则带入。
+            if (loader.isModLoaded("controlify")) {
+                controlifyCloseVerified = loader.getModContainer("controlify").orElseThrow()
+                    .getMetadata().getVersion().getFriendlyString().equals("3.5.3+mc26.3")
+                    && matches(readClass(CONTROLIFY_MANAGER), "0149e8e6a5f36a57a44a04b8a1de9ae0e1757c46bc4edf72ad7cbea815036e5d")
+                    && matches(readClass("dev.isxander.controlify.controllermanager.AbstractControllerManager"),
+                        "f2e59c0f07e9b3550ca3c8a38edfbffd0b38d1c1d6802ae6fc6280da7549b9d6")
+                    && matches(readClass("dev.isxander.controlify.Controlify"),
+                        "bae271c65ff670d0f193e6a2e6a2276fe22dcf3889a5d0e56966aa2c13e04142")
+                    && matches(readClass("dev.isxander.controlify.controller.ControllerEntity"),
+                        "0217e9608e35208a403f208bd2e1f9161ef424813bd13d4b055e250f2455e66f");
+                System.out.println("[AMCL-COMPAT] controlify-sdl-close="
+                    + (controlifyCloseVerified ? "enabled" : "unknown-version-skipped"));
+            }
+            return;
+        }
         resizePresent = readClass("net.minecraft.class_310") != null;
         byte[] create = readClass(CREATE_TARGET);
         createVerified = matchesCreateFly(create);
@@ -84,6 +106,7 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
     /** 配置面向客户端；仅返回实际存在且已验证的目标，普通 Fabric 不额外要求 Create。 */
     @Override public List<String> getMixins() {
         List<String> mixins = new ArrayList<>();
+        if (controlifyCloseVerified) mixins.add("ControlifySdlManagerMixin");
         if (resizePresent) mixins.add("MinecraftResizeMixin");
         if (createVerified) mixins.add("CreateFlyStagingBufferMixin");
         if (levelVerified) mixins.add("CreateFlyLevelUniformsMixin");
@@ -94,6 +117,8 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
         return mixins;
     }
     @Override public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.endsWith(".ControlifySdlManagerMixin"))
+            return controlifyCloseVerified && CONTROLIFY_MANAGER.equals(targetClassName);
         if (mixinClassName.endsWith(".CreateFlyStagingBufferMixin")) return createVerified && CREATE_TARGET.equals(targetClassName);
         if (mixinClassName.endsWith(".CreateFlyLevelUniformsMixin")) return levelVerified && LEVEL_TARGET.equals(targetClassName);
         if (mixinClassName.endsWith(".CreateFlyClientPacketThreadingMixin")) {

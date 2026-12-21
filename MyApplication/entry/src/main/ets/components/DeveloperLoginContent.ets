@@ -1,7 +1,7 @@
 /** 设置与自更新共用的官方登录Sheet内容和尺寸；只渲染官方页面，不读取或持久化用户输入。 */
 import { UIContext } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
-import { ThemeColors, DeviceProfile, centerSheetForLayout, sheetWidthForLayout, largeSheetHeightForLayout } from 'commons';
+import { fitPhoneSheet, phoneSheetCard, ThemeColors, DeviceProfile, centerSheetForLayout, sheetWidthForLayout, largeSheetHeightForLayout } from 'commons';
 import { ImmersiveTitleScaffold } from './ImmersiveTitleScaffold';
 
 export interface DeveloperLoginSheetInput {
@@ -13,7 +13,7 @@ export interface DeveloperLoginSheetInput {
 /** 始终用主窗口尺寸；手机沿用户设置比例，平板沿统一居中限宽，调用者只提供生命周期回调。 */
 export function developerLoginSheetOptions(input: DeveloperLoginSheetInput): SheetOptions {
   const form = DeviceProfile.form(), bp = DeviceProfile.breakpointOf(input.width);
-  return {
+  return fitPhoneSheet({
     height: Math.min(largeSheetHeightForLayout(form, bp, input.bottomSafe, input.topSafe, input.phoneHeightPercent),
       Math.max(1, input.height - input.topSafe - input.bottomSafe)),
     width: sheetWidthForLayout(form, bp), preferType: centerSheetForLayout(form, bp) ? SheetType.CENTER : SheetType.BOTTOM,
@@ -21,7 +21,7 @@ export function developerLoginSheetOptions(input: DeveloperLoginSheetInput): She
     backgroundColor: input.theme.bgCard, enableOutsideInteractive: false, uiContext: input.uiContext,
     onDisappear: input.onDisappear,
     onWillDismiss: (action: DismissSheetAction): void => { input.onClose(); action.dismiss(); }
-  };
+  }, phoneSheetCard(form, input.width, input.height, input.topSafe, input.bottomSafe, input.phoneHeightPercent));
 }
 
 @Component

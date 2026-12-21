@@ -45,16 +45,56 @@ export function digestSdl3PatchTexts(seriesText, patchTexts) {
   return { sha256: hash.digest('hex'), names };
 }
 
+// 目标相对官方 SDL 源树，源相对 AMCL；两种角色共用的头只声明一次。
+export function readSdl3SourceCopies(root = ROOT, controller = false) {
+  const manifest = JSON.parse(readFileSync(join(root, 'prebuilt/sdl3/upstream/source-headers.json'), 'utf8'));
+  const destinations = new Set();
+  const copies = [];
+  for (const section of ['common', controller ? 'controller' : 'window']) {
+    const headers = manifest[section];
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+      throw new Error('invalid SDL header section: ' + section);
+    }
+    for (const [destination, file] of Object.entries(headers)) {
+      const implementation = section === 'window' && destination === 'src/video/openharmony/SDL_openharmonyamcl.c'
+        && file === 'prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c';
+      if (!implementation && (!/^src\/(?:[A-Za-z0-9_]+\/)*[A-Za-z0-9_]+\.h$/.test(destination) ||
+          typeof file !== 'string' || !/^(?:entry\/src\/main\/cpp|prebuilt\/sdl3\/upstream\/shared)\/(?:[A-Za-z0-9_]+\/)*[A-Za-z0-9_]+\.h$/.test(file))) {
+        throw new Error('invalid SDL header mapping: ' + destination);
+      }
+      if (destinations.has(destination)) throw new Error('duplicate SDL header destination: ' + destination);
+      destinations.add(destination);
+      copies.push({ file, destination });
+    }
+  }
+  return copies.sort((a, b) => a.destination < b.destination ? -1 : a.destination > b.destination ? 1 : 0);
+}
+
+export function readWindowPatches(root = ROOT) {
+  const directory = join(root, 'prebuilt/sdl3/upstream');
+  return parseSdl3PatchSeries(readFileSync(join(directory, 'series'), 'utf8'))
+    .map(name => ({ name, text: readFileSync(join(directory, name), 'utf8').replaceAll('\r\n', '\n') }));
+}
+
+export function readWindowImplementation(root = ROOT) {
+  const mapping = readSdl3SourceCopies(root).find(row => row.destination === 'src/video/openharmony/SDL_openharmonyamcl.c');
+  if (!mapping) throw new Error('Missing SDL window input implementation');
+  return readFileSync(join(root, mapping.file), 'utf8').replaceAll('\r\n', '\n');
+}
+
 export function computeSdl3PatchsetDigest(root = ROOT, controller = false) {
-  const patchRoot = join(root, 'prebuilt', 'sdl3', 'patches');
-  // 独立手柄制品精确复用主补丁序列，仅在其后追加手柄变体。主产物摘要不随变体迭代。
-  const base = readFileSync(join(patchRoot, 'series'), 'utf8');
-  const seriesText = controller ? base + '\n' + readFileSync(join(patchRoot, 'series-controller'), 'utf8') : base;
-  const names = parseSdl3PatchSeries(seriesText);
-  const patchTexts = new Map(names.map(name => [
-    name, readFileSync(join(patchRoot, name)),
-  ]));
-  return digestSdl3PatchTexts(seriesText, patchTexts);
+  const patchRoot = join(root, 'prebuilt/sdl3/upstream');
+  const names = parseSdl3PatchSeries(readFileSync(join(patchRoot, controller ? 'series-controller' : 'series'), 'utf8'));
+  const hash = createHash('sha256').update(DOMAIN);
+  for (const name of names) {
+    hash.update(name).update(ZERO).update(readFileSync(join(patchRoot, name))).update(ZERO);
+  }
+  const headerCopies = readSdl3SourceCopies(root, controller);
+  for (const { file, destination } of headerCopies) {
+    const data = readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n');
+    hash.update(file).update(ZERO).update(destination).update(ZERO).update(data).update(ZERO);
+  }
+  return { names, sha256: hash.digest('hex'), headerCopies };
 }
 
 export function sdl3PatchsetMarker(sha256) {

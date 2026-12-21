@@ -171,8 +171,18 @@ for(const kind of ['privacy','logshare','license','../unexpected']) {
   const expected=kind==='logshare'?'logshare-privacy.txt':kind==='license'?'licenses.txt':'privacy.txt';
   assert.equal(resources[0],'store-policies/'+expected);assert.equal(probe.loading,false);assert.equal(probe.errorText,'');assert.ok(probe.body.length>100);checks++;
 }
-assert.match(read(components+'AddAccountSheet.ets'),/Web\(\{ src: this\.authUrl/);
-assert.ok(!/DistributionPolicy\.isStore/.test(read(components+'AddAccountSheet.ets')));checks+=6;
+// 微软登录已改为设备码。两种产品都能取得登录码，只有非商店产品可以唤起外部浏览器。
+for(const channel of [store,sideload]){
+  const sent=[],calls=[];
+  const login=method(components+'AddAccountSheet.ets','startMicrosoftLogin',channel,{reserveTaskActivityId:()=>123});
+  Object.assign(login,{busy:false,live_:true,epoch_:0,runLogin_:epoch=>calls.push(epoch)});
+  assert.equal(login.startMicrosoftLogin(),true);assert.deepEqual(calls,[1]);assert.equal(login.startMicrosoftLogin(),false);
+  const open=method(components+'AddAccountSheet.ets','openMicrosoft_',channel,{context:{startAbility:async want=>sent.push(want)}});
+  open.address='https://www.microsoft.com/link';open.userCode='TEST-CODE';open.epoch_=1;
+  await open.openMicrosoft_();
+  assert.deepEqual(sent.map(v=>v.uri),channel===store?[]:[open.address]);
+  assert.ok(!JSON.stringify(sent).includes('TEST-CODE'));checks+=5;
+}
 // 产品覆盖清单是 JSON5；合法配置注释不能令守卫已通过的渠道回归在路由核验时误失败。
 // 沿用生产配置解析器，继续逐目标检查本地政策页，不削弱页面存在性断言。
 const profile=parseJson5(read('entry/build-profile.json5'));
@@ -181,4 +191,4 @@ for(const target of profile.targets)if(target.source?.pages)assert.ok(target.sou
 for(const file of ['privacy.txt','logshare-privacy.txt','licenses.txt'])assert.ok(read('entry/src/main/resources/rawfile/store-policies/'+file).trim().length>100);
 assert.match(read('entry/src/main/resources/rawfile/store-policies/privacy.txt'),/一、本政策适用范围/);
 assert.match(read('entry/src/main/resources/rawfile/store-policies/licenses.txt'),/GNU LESSER GENERAL PUBLIC LICENSE/);checks+=6;
-console.log('PASS store channel policy: '+checks+' production guard/local-route/content checks; Microsoft authorization Web and non-store browser retained');
+console.log('PASS store channel policy: '+checks+' production guard/local-route/content checks; Microsoft device code and non-store browser retained');

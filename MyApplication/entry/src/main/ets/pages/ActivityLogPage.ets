@@ -1,3 +1,6 @@
+import { fitPhoneSheet, phoneSheetCard, PhoneSheetCard } from 'commons';
+import { LauncherSheetLink, trackLauncherSheet } from '../components/LauncherSheetMotion';
+import { launcherSheetBody } from '../components/LauncherSheetSurface';
 import { applyNativeTheme } from '../components/AppTheme';
 import { DeviceForm, Breakpoint } from 'commons';
 /**
@@ -86,7 +89,13 @@ enum LevelFilter {
 /** 手机路由和平板主从布局共用的工作区，所有证据与外发操作仍使用原有服务。 */
 @Component
 export struct ActivityLogWorkspace {
+  /** 原生 Sheet 的位移和退出回调按锚点隔离，嵌套时互不抢占。 */
+  private aiResultMotion_: LauncherSheetLink = {};
+  private shareOptionsMotion_: LauncherSheetLink = {};
+  private filePickerMotion_: LauncherSheetLink = {};
   /** 独立活动页也观察同一已确认高度，不保留设置打开前的比例快照。 */
+  @StorageProp('screenWidthVp') private sheetWindowWidth_: number = 0;
+  @StorageProp('screenHeightVp') private sheetWindowHeight_: number = 0;
   @StorageProp('phoneSheetHeightPercent') private phoneSheetHeightPercent_: number = 80;
   @Prop activityId: number = 0
   @Prop embedded: boolean = false
@@ -548,26 +557,32 @@ export struct ActivityLogWorkspace {
     this.showShareOptions = true
   }
 
-  /** 原生 sheet 保留拖拽/遮罩/返回动效；手机底部展开，平板使用限宽居中形态。 */
+  /** 详情与后续嵌套面板使用主窗口，不用当前列表或父弹层的内容宽度。 */
+  private phoneCard_(): PhoneSheetCard | undefined {
+    return phoneSheetCard(DeviceProfile.form(), this.sheetWindowWidth_, this.sheetWindowHeight_,
+      this.topSafeHeight, this.bottomSafeHeight, this.phoneSheetHeightPercent_);
+  }
+
+  /** 原生 sheet 保留拖拽/遮罩/返回动效；手机横屏与其他面板共享悬浮卡片。 */
   private shareSheetOptions_(): SheetOptions {
     const form = DeviceProfile.form()
     const breakpoint = DeviceProfile.breakpointOf(this.viewportWidth + (this.embedded ? 424 : 40))
     const center: boolean = centerSheetForLayout(form, breakpoint)
     const height: number = detailSheetHeightForLayout(form, breakpoint, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_)
-    return { height: form !== DeviceForm.PHONE && this.shareMode === 'quick' ? Math.min(height, 440) : height,
+    return fitPhoneSheet({ height: form !== DeviceForm.PHONE && this.shareMode === 'quick' ? Math.min(height, 440) : height,
       width: sheetWidthForLayout(form, breakpoint), preferType: center ? SheetType.CENTER : SheetType.BOTTOM,
       // 分享正文已提供统一 X；保留 onDisappear，系统 Back/拖拽关闭仍走原收口。
       showClose: false, dragBar: !center, backgroundColor: this.theme.bgPrimary,
-      onDisappear: (): void => { this.showShareOptions = false } }
+      onDisappear: (): void => { this.showShareOptions = false } }, this.phoneCard_())
   }
 
   /** 只读 AI 历史阅读层；关闭不触发分享、分析或通知权限请求。 */
   private aiSheetOptions_(): SheetOptions {
-    return { height: DeviceProfile.form() === DeviceForm.PHONE
+    return fitPhoneSheet({ height: DeviceProfile.form() === DeviceForm.PHONE
       ? detailSheetHeightForLayout(DeviceForm.PHONE, Breakpoint.SM, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_)
       : '88%', preferType: SheetType.BOTTOM, showClose: false, dragBar: true,
       backgroundColor: this.theme.bgPrimary,
-      onDisappear: (): void => { this.showAiResult = false } }
+      onDisappear: (): void => { this.showAiResult = false } }, this.phoneCard_())
   }
 
   /** 低频操作收进明确命名的菜单，手机标题栏不并排挤四个图标；删除仍走二次确认。 */
@@ -1175,11 +1190,17 @@ export struct ActivityLogWorkspace {
     })
     // 标题 Text 迁移后用稳定锚点承载阅读 Sheet，不能丢失流式阅读关闭后的原回调。
     Column().width(0).height(0)
-      .bindSheet(this.showAiResult, this.AiReadingSheet_(), this.aiSheetOptions_())
+      .bindSheet(this.showAiResult,
+        launcherSheetBody({ motion: this.aiResultMotion_, surface: this.theme.bgPrimary,
+          content: (): void => { this.AiReadingSheet_() } }),
+        trackLauncherSheet(this.aiResultMotion_, this.aiSheetOptions_()))
     }.width('100%').height('100%')
       .backgroundColor(this.embedded ? this.theme.bgCard : this.theme.bgPrimary).borderRadius(this.embedded ? 18 : 0)
       .onAreaChange((_old: Area, current: Area) => { this.viewportWidth = Number(current.width) })
-      .bindSheet(this.showShareOptions, this.ShareSelection_(), this.shareSheetOptions_())
+      .bindSheet(this.showShareOptions,
+        launcherSheetBody({ motion: this.shareOptionsMotion_, surface: this.theme.bgPrimary,
+          content: (): void => { this.ShareSelection_() } }),
+        trackLauncherSheet(this.shareOptionsMotion_, this.shareSheetOptions_()))
   }
 
   /**
@@ -1665,10 +1686,13 @@ export struct ActivityLogWorkspace {
       }.height(48).layoutWeight(1).padding({ left: 12, right: 12 }).borderRadius(12)
         .backgroundColor(this.overviewSurface_()).accessibilityText('选择当前活动的日志文件')
         .onClick(() => { this.showFilePicker = true })
-        .bindSheet(this.showFilePicker, this.FilePicker_(), { height: DeviceProfile.form() === DeviceForm.PHONE
-          ? detailSheetHeightForLayout(DeviceForm.PHONE, Breakpoint.SM, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_)
-          : '70%', showClose: false,
-          backgroundColor: this.theme.bgPrimary, onDisappear: (): void => { this.showFilePicker = false } })
+        .bindSheet(this.showFilePicker,
+          launcherSheetBody({ motion: this.filePickerMotion_, surface: this.theme.bgPrimary,
+            content: (): void => { this.FilePicker_() } }),
+          trackLauncherSheet(this.filePickerMotion_, fitPhoneSheet({ height: DeviceProfile.form() === DeviceForm.PHONE
+            ? detailSheetHeightForLayout(DeviceForm.PHONE, Breakpoint.SM, this.bottomSafeHeight, this.topSafeHeight, this.phoneSheetHeightPercent_)
+            : '70%', showClose: false,
+            backgroundColor: this.theme.bgPrimary, onDisappear: (): void => { this.showFilePicker = false } }, this.phoneCard_())))
       Button() { AppIcon({ name: AppIconName.Filter, iconSize: 20, color: this.theme.actionText }) }
         .width(44).height(44).padding(0).borderRadius(22).backgroundColor(this.overviewSurface_())
         .accessibilityText('阅读选项：换行、字号、搜索范围、导出与跟随')
@@ -1901,6 +1925,8 @@ export struct ActivityLogWorkspace {
 @Entry
 @Component
 struct ActivityLogPage {
+  /** 只虚化卡片背后的页面，系统弹层中的标题、正文和操作保持清晰。 */
+  @StorageProp('launcherLandscapeSheetBlur') private landscapeSheetBlur_: number = 0;
   @State private hostVisible: boolean = true
   @State private activityKey: number = 0
   @State private startView: string = 'logs'
@@ -1936,5 +1962,6 @@ struct ActivityLogPage {
         Text('无法识别这条活动').padding(24)
       }
     }.width('100%').height('100%')
+      .blur(this.landscapeSheetBlur_)
   }
 }

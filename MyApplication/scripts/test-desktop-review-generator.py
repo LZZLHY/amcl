@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from lib.host_cpp import compile_cpp
+from lib.sdl_recipe import materialize_headers
 
 root = Path(__file__).resolve().parent.parent
 generator = runpy.run_path(str(root / 'scripts/generate-desktop-review-tests.py'))
@@ -51,7 +52,7 @@ def replay_pinned(repo, output):
     assert match is not None, 'missing pinned SDL commit'
     pin = match[1]
     subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', pin + '^{commit}'], check=True)
-    folder = root / 'prebuilt/sdl3/patches'
+    folder = root / 'prebuilt/sdl3/upstream'
     series = [line.strip() for line in (folder / 'series').read_text(encoding='utf-8').splitlines()
               if line.strip() and not line.lstrip().startswith('#')]
     paths = sorted(set(generator['SDL_REVIEW_UNCHANGED_SOURCES']) | {name for patch in series for name in re.findall(
@@ -73,6 +74,7 @@ def replay_pinned(repo, output):
     for patch in series:
         subprocess.run(['git', 'apply', '--check', str(folder / patch)], cwd=output, check=True)
         subprocess.run(['git', 'apply', str(folder / patch)], cwd=output, check=True)
+    materialize_headers(root, output)
     print(f'PASS pinned SDL replay: commit={pin} checkedOriginals={len(originals)} patches={len(series)}')
     return originals
 

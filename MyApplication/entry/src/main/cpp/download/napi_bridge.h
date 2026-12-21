@@ -101,7 +101,7 @@ public:
     bool push(bool success, bool aborted, DownloadExceptionPtr err,
               const TaskProgress& final_progress,
               std::vector<FailedFileInfo> failed_files,
-              int64_t duration_ms);
+              int64_t duration_ms, size_t failed_count);
 
     void close();
 

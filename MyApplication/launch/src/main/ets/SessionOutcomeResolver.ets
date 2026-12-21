@@ -1,6 +1,6 @@
 /** 会话恢复的唯一裁决入口：显式终态优先，完整游戏流与平台证据分别保留。 */
 import { ledgerManifestAsync, ledgerEndAsync, ledgerNextLaunchAtAsync, LedgerState, LedgerOutcome, listSessionEvidenceAsync,
-  EvidenceFileRecord, EvidenceFileState, EvidenceRole, EvidenceTextCursor, listCrashMarkers } from 'commons';
+  EvidenceFileRecord, EvidenceFileState, EvidenceRole, EvidenceTextCursor, lineIsCrashMarker, lineIsClientStop } from 'commons';
 import { checkpointSessionCaptureAsync, readSessionCaptureAsync } from 'commons';
 import { SessionMarker } from './SessionMarker';
 import { PHONE_JVM_EXIT_SOURCE, readJvmExitEvidenceAsync } from './JvmExitEvidence';
@@ -56,7 +56,7 @@ async function hasCrashReportBody(file: EvidenceFileRecord): Promise<boolean> {
  */
 export async function prepareRecoveredSessionOutcome(filesDir: string, activityId: number,
   nextLaunchAt: number, explicitOutcome: LedgerOutcome | undefined = undefined,
-  isCurrent: (() => boolean) | undefined = undefined, protectedIntentBoundary: boolean = false): Promise<LedgerOutcome> {
+  isCurrent: (() => boolean) | undefined = undefined, allowSharedSources: boolean = true): Promise<LedgerOutcome> {
   // 热恢复没有经过全局 resolveStale。只补采本局，绝不能把启动器仍在运行的下载活动标成中断。
   // 下一局边界继续使用既有 capture 契约，不能读到后续版本覆盖的 latest/crash 文件。
   const initialExit = await readJvmExitEvidenceAsync(filesDir, activityId);
@@ -76,7 +76,7 @@ export async function prepareRecoveredSessionOutcome(filesDir: string, activityI
     ?? (exactManifestEnd ? manifest!.endedAt : capture !== undefined && capture.endedAt > 0 ? capture.endedAt
       : manifest !== null && manifest.endedAt > 0 ? manifest.endedAt : Date.now());
   await checkpointSessionCaptureAsync(filesDir, activityId, captureEnd, nextLaunchAt, true, isCurrent,
-    platformEnd || initialExit !== undefined || exactManifestEnd, protectedIntentBoundary);
+    platformEnd || initialExit !== undefined || exactManifestEnd, allowSharedSources);
   // 退出文件是 JVM 请求事实，不是原生崩溃的免责证明；后续真实 crash/平台事件仍优先。
   const exit = initialExit;
   const files: EvidenceFileRecord[] = await listSessionEvidenceAsync(filesDir, activityId);
@@ -105,6 +105,7 @@ export async function prepareRecoveredSessionOutcome(filesDir: string, activityI
   if (main !== undefined) {
     const cursor = new EvidenceTextCursor();
     let carry: string = '';
+    let overlong: boolean = false;
     try {
       await cursor.open(main.localPath, main.path.endsWith('.gz'));
       let eof: boolean = false;
@@ -113,18 +114,22 @@ export async function prepareRecoveredSessionOutcome(filesDir: string, activityI
         const page = await cursor.read();
         eof = page.eof;
         if (page.bytesRead > 0 && page.text.trim().length > 0) hasBody = true;
-        const text: string = carry + page.text;
-        const lower: string = text.toLowerCase();
-        for (const marker of listCrashMarkers()) {
-          const index: number = lower.lastIndexOf(marker);
-          if (index >= 0) crashAt = Math.max(crashAt, position - carry.length + index);
+        // 必须收齐一行才认终态。超长正文丢弃至换行，不能将下一页行尾当成新事件。
+        const parts: string[] = page.text.split('\n');
+        for (let index = 0; index < parts.length; index++) {
+          const part: string = parts[index];
+          if (!overlong && carry.length + part.length <= 8192) carry += part;
+          else overlong = true;
+          if (index === parts.length - 1 && !eof) break;
+          position++;
+          if (!overlong) {
+            if (lineIsCrashMarker(carry)) crashAt = position;
+            if (lineIsClientStop(carry)) stopAt = position;
+          }
+          carry = '';
+          overlong = false;
         }
-        // 集成服务器停止只表示离开存档，不能据此判定整个客户端正常退出。
-        const stop: number = lower.lastIndexOf('stopping!');
-        if (stop >= 0) stopAt = Math.max(stopAt, position - carry.length + stop);
-        if (summary.length === 0) summary = SessionMarker.extractErrorSummary(text);
-        position += page.text.length;
-        carry = text.substring(Math.max(0, text.length - 8192));
+        if (summary.length === 0) summary = SessionMarker.extractErrorSummary(page.text);
       }
       // 读取到 EOF 才能使用“最后一个关闭标记”作成功结论；partial/writing 仍可
       // 提供明确崩溃线索，但不能把已知采集缺口或未封账流表述为“完整正常关闭”。
@@ -155,7 +160,9 @@ export async function prepareRecoveredSessionOutcome(filesDir: string, activityI
         : `JVM 已请求以非零代码 ${exit.exitCode} 退出，请查看本局日志` };
   } else if (!unreadableCrash && readable && stopAt >= 0 && stopAt > crashAt) {
     outcome = { state: LedgerState.SUCCESS, source: 'session.full-evidence', summary: '完整游戏日志记录了客户端正常关闭' };
-  } else if (manifest !== null && manifest.outcomeSource.startsWith('platform.')) {
+  } else if (manifest !== null && (manifest.outcomeSource.startsWith('platform.')
+    || !allowSharedSources && manifest.state !== LedgerState.RUNNING && manifest.state !== LedgerState.INTERRUPTED)) {
+    // 失去可变来源只影响诊断完整性；不能据此把已提交的成功或失败改判为未知。
     outcome = { state: manifest.state, source: manifest.outcomeSource, summary: manifest.outcomeSummary };
   } else {
     outcome = { state: LedgerState.INTERRUPTED, source: 'session.full-evidence',

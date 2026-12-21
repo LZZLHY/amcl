@@ -245,6 +245,14 @@ assert.ok(main.length <= 500);
 const files=[['scripts/LauncherSkill.ets',ets.join('\n')+'\n'],['SKILL.md',main.join('\n')],
   ['../../src/main/ets/launcherskill/SkillMethodCatalog.ets',catalog.join('\n')+'\n'],
   ...[...references].map(([file,lines])=>[file,lines.join('\n')])];
+// 分页收缩时，SDK 仍会打包未被索引引用的旧页。写入前报告全部多余页，保留可能的手工修改。
+const pagesDir = path.join(out, 'references');
+if (fs.existsSync(pagesDir)) {
+  const stale = fs.readdirSync(pagesDir, { recursive: true })
+    .filter(name => /\.md$/i.test(name)).map(name => 'references/' + name.replaceAll('\\', '/'))
+    .filter(file => !references.has(file));
+  assert.equal(stale.length, 0, '请核对并移出未被当前契约引用的 Skill 页面 ' + stale.join(', '));
+}
 for(const [file,body] of files) {
   const target=path.join(out,file);
   if(check) assert.equal(fs.readFileSync(target,'utf8').replaceAll('\r\n','\n'),body,'stale '+file);

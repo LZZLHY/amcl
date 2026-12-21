@@ -20,6 +20,13 @@
       "size": 39193383
     },
     {
+      "id": "vulkan-client",
+      "file": "client-26.4-snapshot-1.jar",
+      "size": 41549885,
+      "sha256": "d4f351772f5dd38ea24443bdf8eb56038eb1d609cc404ebbd7d2b5e72b3d2149",
+      "url": "https://piston-data.mojang.com/v1/objects/99dea8ec5ae3c5adc7d246061a90960e7d8441c3/client.jar"
+    },
+    {
       "id": "loader",
       "file": "fabric-loader-0.19.5.jar",
       "url": "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.19.5/fabric-loader-0.19.5.jar",
@@ -39,6 +46,13 @@
       "url": "https://github.com/ZurrTum/Create-Fly/releases/download/v6.0.9-26.2-2/create-fly-26.2-6.0.9-2.jar",
       "sha256": "84c0d70c5d9c63d5d14a9539a5be9857045d8dd9b96315b1739c100fa1619144",
       "size": 21272478
+    },
+    {
+      "id": "controlify-26.3",
+      "file": "controlify-3.5.3+mc26.3-universal.jar",
+      "size": 6410187,
+      "sha256": "bc759f557d122079bb9078741065935bf3aa9bfd5e60b414e242633c0dded86a",
+      "url": "https://cdn.modrinth.com/data/DOUdJVEm/versions/fo76vL20/controlify-3.5.3%2Bmc26.3-universal.jar"
     }
   ]
 }

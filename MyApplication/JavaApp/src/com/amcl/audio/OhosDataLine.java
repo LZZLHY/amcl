@@ -141,8 +141,15 @@ abstract class OhosDataLine implements DataLine {
             emit(LineEvent.Type.CLOSE, finalFrames); retired = events; events = null; lock.notifyAll();
         }
         // 先退休 Java 句柄，再让 native 关闭唤醒阻塞调用；close 不能等待 drain 清空。
-        try { backend.close(value); } finally { mixer.closed(this); if (retired != null) retired.shutdown(); }
+        try { backend.close(value); } finally {
+            // 先解除原生阻塞，再通知派生类。不得持有流锁进入 Clip 的控制锁。
+            if (retired != null) retired.shutdown();
+            mixer.closed(this);
+            streamRetired();
+        }
     }
+    /** 句柄已退休。子类在自己的锁内复核可能已重开的流。 */
+    void streamRetired() {}
     private long position(long value) {
         try { return backend.framePosition(value); } catch (RuntimeException ignored) { return finalFrames; }
     }

@@ -9,7 +9,9 @@ typedef enum {
     AMCL_INPUT_CANCEL_PAGE_DISPOSE = 4,
     AMCL_INPUT_CANCEL_WINDOW_RECREATE = 5,
     AMCL_INPUT_CANCEL_FOCUS_LOST = 6,
-    AMCL_INPUT_CANCEL_GEOMETRY_CHANGED = 7
+    AMCL_INPUT_CANCEL_GEOMETRY_CHANGED = 7,
+    // 窗口失焦会自动解锁，但不能把 XComponent 永久标为 Blurred。
+    AMCL_INPUT_CANCEL_WINDOW_FOCUS_LOST = 8
 } AmclInputCancelReason;
 
 #ifdef __cplusplus

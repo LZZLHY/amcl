@@ -38,7 +38,7 @@ const turn = () => new Promise(resolve => setTimeout(resolve, 1));
 
 test('先完成隐私选择和存储准备，再让首页按同一个根初始化、扫描和部署', async () => {
   const location=deferred(), events=[];
-  const prefs={privacyAgreed:false,async recordPrivacyConsent(){this.privacyAgreed=true;return true;}};
+  const prefs={privacyAgreed:false,async recoverInstanceRename(root){assert.equal(root,'external');},async recordPrivacyConsent(){this.privacyAgreed=true;return true;}};
   const Page=loadActionComponent('entry/src/main/ets/pages/Index.ets','Index',{
     methods:['beginLauncherPreparation_','onPrivacyAgree'],
     dependencies:{'../runtime/LauncherStartupRuntime':{LauncherStartupRuntime:{prepare:async()=>{}}},
@@ -50,56 +50,45 @@ test('先完成隐私选择和存储准备，再让首页按同一个根初始�
   });
   const page=new Page();
   Object.assign(page,{startupAlive_:true,startupRouteVisible_:true,launcherInitializationComplete_:false,
-    getPrefManager_:()=>prefs,initializeLauncher_(){events.push(this.storageLocation);},onPageShow(){events.push('home');}});
+    // 新装识别在隐私确认后、创建游戏目录前发生，失败或拒绝不得提前联网。
+    announcements_:{beforeStorage(){events.push('local-audience');}},
+    mcRoot:()=>page.storageLocation,getPrefManager_:()=>prefs,initializeLauncher_(){events.push(this.storageLocation);},onPageShow(){events.push('home');}});
   await page.beginLauncherPreparation_();
   assert.equal(page.showPrivacy,true);assert.deepEqual(events,[]);
   await page.onPrivacyAgree();await turn();
-  assert.deepEqual(events,['storage']);assert.equal(page.launcherInitializationComplete_,false);
+  assert.deepEqual(events,['local-audience','storage']);assert.equal(page.launcherInitializationComplete_,false);
   location.resolve('external');await turn();
-  assert.deepEqual(events,['storage','external','home']);assert.equal(page.launcherInitializationComplete_,true);
+  assert.deepEqual(events,['local-audience','storage','external','home']);assert.equal(page.launcherInitializationComplete_,true);
 });
 
-test('真实首页等待方法必须等本地初始化与恢复完成，不能只等页面构造', async () => {
+test('本地初始化阻止提前展示，永不结束的历史恢复不阻止首页交互', async () => {
   const { subject, homeVisibleCalls } = fixture();
   const local = deferred(), recovery = deferred();
   subject.launcherStartupJobs_ = [local.promise];
   subject.sessionRecoveryTask_ = recovery.promise;
   const operation = subject.completeLauncherStartup_();
-  await turn(); assert.equal(subject.launcherStartupReady_, false); assert.equal(homeVisibleCalls(), 0);
-  local.resolve(); await turn(); assert.equal(subject.launcherStartupReady_, false); assert.equal(homeVisibleCalls(), 0);
-  recovery.resolve(); await operation;
+  await turn(); assert.equal(homeVisibleCalls(), 0);
+  local.resolve(); await operation;
   assert.equal(subject.launcherStartupReady_, true);
   assert.equal(subject.launcherStartupFailed_, false);
   assert.equal(homeVisibleCalls(), 1);
+  recovery.resolve();
 });
 
-test('等待期间追加的真实恢复任务仍阻止首页准入', async () => {
-  const { subject, homeVisibleCalls } = fixture();
-  const old = deferred(), added = deferred();
-  subject.sessionRecoveryTask_ = old.promise;
-  const operation = subject.completeLauncherStartup_();
-  await turn(); subject.sessionRecoveryTask_ = added.promise; old.resolve();
-  await turn(); assert.equal(subject.launcherStartupReady_, false); assert.equal(homeVisibleCalls(), 0);
-  added.resolve(); await operation; assert.equal(subject.launcherStartupReady_, true); assert.equal(homeVisibleCalls(), 1);
-});
-
-test('恢复失败保留准备状态，重试完成后才开放首页', async () => {
+test('历史错误只属于诊断，真正的本地初始化失败仍可重试', async () => {
   const { subject, homeVisibleCalls } = fixture();
   subject.sessionRecoveryError_ = new Error('history write unavailable');
+  subject.launcherStartupJobs_ = [Promise.reject(new Error('local startup failed'))];
   await subject.completeLauncherStartup_();
-  assert.equal(subject.launcherStartupReady_, false);
-  assert.equal(subject.launcherStartupFailed_, true);
-  assert.equal(homeVisibleCalls(), 0, '失败回调不能发布首页可见事实');
-  subject.sessionRecoveryError_ = null;
+  assert.equal(subject.launcherStartupFailed_, true); assert.equal(homeVisibleCalls(), 0);
+  subject.launcherStartupJobs_ = [];
   await subject.completeLauncherStartup_();
-  assert.equal(subject.launcherStartupReady_, true);
-  assert.equal(subject.launcherStartupFailed_, false);
-  assert.equal(homeVisibleCalls(), 1, '只有成功重试才能发布一次首页可见事实');
+  assert.equal(subject.launcherStartupReady_, true); assert.equal(homeVisibleCalls(), 1);
 });
 
 test('组件销毁后的旧异步回调不能发布首页就绪', async () => {
   const { subject, homeVisibleCalls } = fixture();
-  const recovery = deferred(); subject.sessionRecoveryTask_ = recovery.promise;
+  const recovery = deferred(); subject.launcherStartupJobs_ = [recovery.promise];
   const operation = subject.completeLauncherStartup_();
   subject.launcherStartupAttempt_++; recovery.resolve(); await operation;
   assert.equal(subject.launcherStartupReady_, false);
@@ -112,14 +101,14 @@ test('组件销毁后的旧异步回调不能发布首页就绪', async () => {
  * 此处核实页面交接顺序；owner真正原件写盘、身份CAS与迟到marker另由恢复owner真实IO测试验证。
  */
 function dispatchFixture({ isolated = true, desktop = true, prepareError, dispatchError, trackError, withdrawn = true,
-  recordError } = {}) {
+  recordError, trackGate } = {}) {
   const source = fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
   const ast = compiler.createSourceFile('Index.ets', source, compiler.ScriptTarget.Latest, true);
   const struct = ast.statements.find(node => node.members?.some(member => member.name?.getText(ast) === 'performLaunch'));
   assert.ok(struct, '必须提取实际生产派发方法');
   // 偏好服务改为惰性建立后，派发必须执行生产 getter。夹具只提供已经建立的偏好端口，
   // 不另写一个返回对象的方法绕过真实缓存判据；否则 getter 丢失也可能被宿主测试掩盖。
-  const names = ['getPrefManager_', 'retainLaunchDispatchFailure_', 'performLaunch', 'startTabletGameForResult_', 'onDesktopLaunchError'];
+  const names = ['getPrefManager_', 'retainLaunchDispatchFailure_', 'observeGameDispatch_', 'performLaunch', 'startTabletGameForResult_', 'onDesktopLaunchError'];
   const members = names.map(name => {
     const member = struct.members.find(value => value.name?.getText(ast) === name);
     assert.ok(member, '生产方法不能消失：' + name);
@@ -131,6 +120,7 @@ function dispatchFixture({ isolated = true, desktop = true, prepareError, dispat
   let resultCallback;
   const owner = { async trackLaunch(id, token) {
     trace.push('track'); tracked.push({ id, token }); if (trackError) throw trackError;
+    if (trackGate) await trackGate;
   } };
   const runtime = {
     coordinator() { return owner; },
@@ -167,12 +157,14 @@ function dispatchFixture({ isolated = true, desktop = true, prepareError, dispat
     { generateRandomUUID: () => 'ca9e708e-95a8-47e8-b121-047129689112' },
     { setOrCreate: (key, value) => appStorage.set(key, value) }, () => host, admission);
   const subject = new module.exports();
+  // 使用真实派发方法确认壁纸释放先于诊断和游戏交接，覆盖独立进程和内嵌路由。
   Object.assign(subject, { context, desktopPreparing: false, pendingDesktopSnapshot: '',
+    shoreInput_:{ stopForGame() { assert.equal(trace.includes('dispatch'),false); subject.wallpaperRetired=true; } },
     pendingGraphicsRecoveryId_: '', pendingRunAdmission_: '', mcVersion: 'fixture-version', preLaunchGameDir: 'private-game',
     preLaunchJdkVersion: '21', preLaunchXmx: 512, prefManager_: {}, mcRoot: () => 'private-mc',
     // 本组检查首页已经交还输入后的游戏派发，不模拟冷启动动画未完成的状态。
     startupFinished_: true,
-    graphicsPreferenceStamp_: () => 'preference-identity', safeToast_() {}, getUIContext: () => ({
+    graphicsLaunchStamp_: () => 'preference-identity', safeToast_() {}, getUIContext: () => ({
       getRouter: () => ({ async pushUrl() { trace.push('dispatch'); if (dispatchError) throw dispatchError; } }),
       getPromptAction: () => ({ showToast() {} })
     }) });
@@ -187,6 +179,7 @@ test('真实快照准备失败不登记缺基线启动意图，成功准备才�
   assert.deepEqual(failed.tracked, []); assert.deepEqual(failed.failures, []);
   const successful = dispatchFixture(); await successful.subject.performLaunch();
   assert.deepEqual(successful.trace, ['prepare', 'ticket', 'track', 'dispatch']);
+  assert.equal(successful.subject.wallpaperRetired,true);
   assert.equal(successful.tracked[0].token, 'ca9e708e-95a8-47e8-b121-047129689112');
 });
 
@@ -194,14 +187,14 @@ test('真实Ability派发失败先保存原始异常，只在owner确认撤回�
   const error = Object.assign(new Error('system dispatch rejected'), { code: 16000001 });
   const confirmed = dispatchFixture({ dispatchError: error });
   await assert.rejects(() => confirmed.subject.performLaunch(), value => value === error);
-  assert.deepEqual(confirmed.trace, ['prepare', 'ticket', 'track', 'dispatch', 'retain', 'discard']);
+  await turn(); assert.deepEqual(confirmed.trace, ['prepare', 'ticket', 'track', 'dispatch', 'retain', 'discard']);
   assert.equal(confirmed.failures[0].error, error);
   assert.equal(confirmed.failures[0].token, confirmed.tracked[0].token);
   for (const uncertain of [{ withdrawn: false }, { recordError: new Error('evidence sync uncertain') }]) {
     const protectedPage = dispatchFixture({ dispatchError: error, ...uncertain });
     await assert.rejects(() => protectedPage.subject.performLaunch(), value => value === error);
     assert.equal(protectedPage.trace.includes('discard'), false);
-    assert.equal(protectedPage.subject.pendingDesktopSnapshot, 'prepared-snapshot');
+    assert.equal(protectedPage.subject.pendingDesktopSnapshot, '', '保留旧快照字节不占住下一次点击');
     protectedPage.subject.desktopLaunchError = error.message;
     protectedPage.subject.onDesktopLaunchError();
     assert.equal(protectedPage.trace.includes('discard'), false, '后续错误展示也不能绕过owner保护删除快照');
@@ -217,15 +210,21 @@ test('真实内嵌pushUrl异步拒绝必须交接父意图，不能仅捕获同�
   assert.equal(page.failures[0].error, error);
 });
 
-test('真实track耐久确认失败保留注册原文，不能继续派发child或漏掉可见意图', async () => {
-  const error = new Error('queue directory sync uncertain');
-  for (const isolated of [true, false]) {
-    const page = dispatchFixture({ isolated, trackError: error, withdrawn: false });
-    await assert.rejects(() => page.subject.performLaunch(), value => value === error);
-    assert.equal(page.trace.includes('dispatch'), false);
-    assert.equal(page.failures[0].stage, isolated ? 'ability.intent' : 'router.intent');
-    assert.equal(page.failures[0].error, error);
-    assert.equal(page.failures[0].token, page.tracked[0].token);
+test('诊断登记失败或一直挂起时两条派发和独立平板回调都只启动一次', async () => {
+  for (const route of [{ isolated: false }, { isolated: true }, { isolated: true, desktop: false }]) {
+    for (const failed of [true, false]) {
+      const gate = deferred();
+      const page = dispatchFixture({ ...route, trackError: failed ? new Error('queue sync failed') : undefined, trackGate: gate.promise });
+      const work = page.subject.performLaunch();
+      try {
+        await turn();
+        assert.equal(page.trace.filter(step => step === 'dispatch').length, 1);
+        await work;
+      } finally { gate.resolve(); }
+      await turn();
+      assert.equal(page.trace.filter(step => step === 'dispatch').length, 1);
+      assert.deepEqual(page.failures, []);
+    }
   }
 });
 
@@ -236,8 +235,27 @@ test('真实平板回调不等待整局结束，错误原文交接完成后才�
   const error = Object.assign(new Error('ability result rejected'), { code: 16000001 });
   page.result(error); assert.equal(page.trace.at(-1), 'retain');
   await turn();
-  assert.deepEqual(page.trace, ['prepare', 'ticket', 'track', 'dispatch', 'retain', 'discard', 'dispatch']);
+  assert.deepEqual(page.trace, ['prepare', 'ticket', 'track', 'dispatch', 'retain', 'dispatch', 'discard']);
   assert.equal(page.failures[0].stage, 'ability.result');
   assert.equal(page.failures[0].error, error);
   assert.match(page.appStorage.get('desktopLaunchError'), /16000001/);
+});
+
+test('外部布局只在实际路由完成后消费，旧诊断请求不在返回时重开',async()=>{
+  const jobs=[],requests=[],notices=[];
+  const Page=loadActionComponent('entry/src/main/ets/pages/Index.ets','Index',{
+    methods:['tryConsumeLayoutImport','onOpenNetDiagReq'],
+    globals:{setTimeout:fn=>jobs.push(fn)},dependencies:{
+      '../runtime/GameRunAdmission':{GameRunAdmission:{isAllowed:()=>true}},
+      'entry/ProductInputProfile':{ProductInputProfile:{supportsTouchLayouts:()=>true}}}});
+  let reject=true;
+  const p=Object.assign(new Page(),{startupAlive_:true,startupFinished_:true,startupRouteVisible_:true,openNetDiagNonce:101,
+    pendingLayoutImportUri:'a',safeToast_:msg=>notices.push(msg),
+    getUIContext:()=>({getRouter:()=>({pushUrl:async args=>{requests.push(args.params.importUri);if(reject)throw Error('unavailable');}})})});
+  p.onOpenNetDiagReq();assert.equal(p.showNetDiagSheet,true);
+  p.showNetDiagSheet=false;p.onOpenNetDiagReq();assert.equal(p.showNetDiagSheet,false);
+  p.tryConsumeLayoutImport();p.tryConsumeLayoutImport();assert.equal(jobs.length,1);
+  await jobs.shift()();assert.equal(p.pendingLayoutImportUri,'a');assert.equal(notices.length,1);
+  reject=false;p.tryConsumeLayoutImport();p.pendingLayoutImportUri='b';await jobs.shift()();await jobs.shift()();
+  assert.deepEqual(requests,['a','b']);assert.equal(p.pendingLayoutImportUri,'');
 });

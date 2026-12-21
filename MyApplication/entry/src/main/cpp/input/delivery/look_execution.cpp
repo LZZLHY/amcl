@@ -71,6 +71,8 @@ struct Ticket {AmclLookEmissionV1 emission{};bool claimed=false,cached=false;uin
 struct Consumer {
     AmclLookSnapshotV1 stats{};
     uint64_t mode=0,lastOrder=0,backendEpoch=0;
+    // GLFW 回调允许同步换窗。已退休的旧上下文只等在途回执，不再占有任何位移。
+    bool detached=false;
     std::set<uint64_t> used;
     std::map<uint64_t,Ticket> tickets;
 };
@@ -118,8 +120,13 @@ bool controlFacts(uint64_t handle,AmclControlSnapshotV1& out){if(foreign())retur
 bool sameEmission(const AmclLookEmissionV1& a,const AmclLookEmissionV1& b){return a.size==sizeof(a)&&
     a.consumer==b.consumer&&a.activation==b.activation&&a.target==b.target&&a.ticket==b.ticket&&
     a.prefix==b.prefix&&a.order==b.order&&a.backend==b.backend&&a.dx==b.dx&&a.dy==b.dy&&a.x==b.x&&a.y==b.y;}
-bool consumerCurrent(const Consumer& c,const AmclControlSnapshotV1& facts){return c.stats.gameSession==facts.gameSession&&
+bool consumerCurrent(const Consumer& c,const AmclControlSnapshotV1& facts){return !c.detached&&c.stats.gameSession==facts.gameSession&&
     c.stats.activation==facts.activation&&c.stats.target==facts.target&&c.stats.backend==facts.backend;}
+// 旧票可保留到 ABI 调用返回。消费者已经重新绑定时，仅核对新消费者和当前控制状态
+// 会让旧票也通过，必须同时核对领取时冻结的窗口与代次。
+bool ticketCurrent(const Consumer& c,const AmclControlSnapshotV1& facts,const AmclLookEmissionV1& e){
+    return consumerCurrent(c,facts)&&e.activation==facts.activation&&e.target==facts.target;
+}
 // 数学失败/overflow之前不改变family或stream。一次family采样先sum所有原增量，使用原
 // math计算公共gain/alpha，再分到每流；pending单位固定，旧policy余量不会重新缩放。
 // 同一数学实现接受完整表或栈上单流候选。常见样本不为一个raw值构造map节点，
@@ -351,13 +358,11 @@ int32_t bindConsumer(uint64_t handle,double x,double y){if(foreign())return AMCL
         it->second.backendEpoch==r.backendEpoch[facts.backend-1])return 0;
     // 重锚是真实consumer/target/activation退休点。旧backend运输位必须退出，不能把尚未
     // 消费、仍为兄弟ABI保留的old token认领到同宽高的新target。首个consumer允许启动前缀。
-    // 只有同一control consumer的完整事实和mode仍相同、仅backendEpoch发生变化，才是
-    // 真实backend退休后的重开。setBackendActive已清旧prefix的接收位，不能在此把重开后
-    // 新产生的首笔prefix再次清掉。target/activation/session/mode换代仍按原替换合同退休。
-    const bool backendRestartOnly=it!=r.consumers.end()&&consumerCurrent(it->second,facts)&&
-        it->second.mode==r.mode&&it->second.backendEpoch!=r.backendEpoch[facts.backend-1];
-    bool replacing=it!=r.consumers.end()&&!backendRestartOnly;
-    for(const auto& old:r.consumers)if(old.first!=handle&&old.second.stats.backend==facts.backend)replacing=true;
+    // 同一控制资源重开或从菜单重新抓取时，setBackendActive 已撤旧位，publishMode
+    // 已清理旧模式的全部前缀。重锚不能再扫掉此后才进入的新模式首帧。
+    const bool sameControl=it!=r.consumers.end()&&consumerCurrent(it->second,facts);
+    bool replacing=it!=r.consumers.end()&&!it->second.detached&&!sameControl;
+    for(const auto& old:r.consumers)if(old.first!=handle&&!old.second.detached&&old.second.stats.backend==facts.backend)replacing=true;
     if(it==r.consumers.end()&&r.consumers.size()>=kConsumers)return AMCL_LOOK_PRESSURE;
     try{Consumer c;c.stats.size=sizeof(c.stats);c.stats.backend=facts.backend;c.stats.consumer=handle;c.stats.gameSession=facts.gameSession;
         c.stats.activation=facts.activation;c.stats.target=facts.target;c.stats.x=x;c.stats.y=y;c.mode=r.mode;c.backendEpoch=r.backendEpoch[facts.backend-1];
@@ -402,7 +407,7 @@ int32_t ticketCheck(const AmclLookEmissionV1* e,bool claim){if(foreign())return 
     if(!resourceCurrent(resource))return AMCL_LOOK_STALE;
     std::lock_guard<std::mutex> lock(r.mutex);auto c=r.consumers.find(e->consumer);if(c==r.consumers.end())return AMCL_LOOK_STALE;
     auto t=c->second.tickets.find(e->ticket);if(t==c->second.tickets.end()||!sameEmission(t->second.emission,*e))return AMCL_LOOK_REJECTED;
-    auto p=r.prefixes.find(e->prefix);if(!consumerCurrent(c->second,facts)||p==r.prefixes.end()||!modeCurrent(r,p->second.identity.resource))return AMCL_LOOK_STALE;
+    auto p=r.prefixes.find(e->prefix);if(!ticketCurrent(c->second,facts,*e)||p==r.prefixes.end()||!modeCurrent(r,p->second.identity.resource))return AMCL_LOOK_STALE;
     if(!(r.activeBackends&(1u<<(e->backend-1)))||t->second.backendEpoch!=r.backendEpoch[e->backend-1])return AMCL_LOOK_STALE;
     // 停源可发生在prepare/claim和实际SDK写cache之间。原票含已经退休贡献时拒绝；
     // 边缘discard后可重新prepare同prefix，仅交付仍active的兄弟贡献，不逆向回滚已写cache。
@@ -416,7 +421,7 @@ int32_t complete(const AmclLookEmissionV1* e,uint32_t phase){if(foreign())return
     if(!e||e->size!=sizeof(*e)||phase>5)return AMCL_LOOK_REJECTED;AmclControlSnapshotV1 facts{};const bool exists=controlFacts(e->consumer,facts);
     auto& r=state();std::lock_guard<std::mutex> lock(r.mutex);auto c=r.consumers.find(e->consumer);if(c==r.consumers.end())return AMCL_LOOK_STALE;
     auto t=c->second.tickets.find(e->ticket);if(t==c->second.tickets.end()||(!t->second.claimed&&phase!=AMCL_CONTROL_DISCARDED)||!sameEmission(t->second.emission,*e))return AMCL_LOOK_REJECTED;
-    const bool current=exists&&consumerCurrent(c->second,facts)&&r.prefixes.count(e->prefix)&&
+    const bool current=exists&&ticketCurrent(c->second,facts,*e)&&r.prefixes.count(e->prefix)&&
         (r.activeBackends&(1u<<(e->backend-1)))&&t->second.backendEpoch==r.backendEpoch[e->backend-1];
     if(phase<=3&&current&&!t->second.cached){
         c->second.stats.x=e->x;c->second.stats.y=e->y;c->second.stats.availablePrefix=e->prefix;c->second.lastOrder=e->order;
@@ -430,7 +435,9 @@ int32_t complete(const AmclLookEmissionV1* e,uint32_t phase){if(foreign())return
     // 未cache且target当前的discard仅撤准备票，保运输持有供原consumer有界重试，GC不能抢token。
     // 最终不再重试时必须abandonPrefix；closeConsumer/资源stale同样可以真实结束此接收者。
     if(prefix!=r.prefixes.end()&&(phase!=AMCL_CONTROL_DISCARDED||t->second.cached||!current))prefix->second.receivers&=~(1u<<(e->backend-1));
-    c->second.tickets.erase(t);return current?0:AMCL_LOOK_STALE;}
+    c->second.tickets.erase(t);
+    if(c->second.detached&&c->second.tickets.empty())r.consumers.erase(c);
+    return current?0:AMCL_LOOK_STALE;}
 int32_t poll(uint64_t handle,double x,double y){if(foreign())return AMCL_LOOK_NOT_READY;if(!finite({x,y}))return AMCL_LOOK_REJECTED;
     AmclControlSnapshotV1 facts{};if(!controlFacts(handle,facts))return AMCL_LOOK_STALE;
     auto& r=state();std::lock_guard<std::mutex> lock(r.mutex);auto c=r.consumers.find(handle);
@@ -438,15 +445,49 @@ int32_t poll(uint64_t handle,double x,double y){if(foreign())return AMCL_LOOK_NO
         c->second.backendEpoch!=r.backendEpoch[facts.backend-1])return AMCL_LOOK_STALE;++c->second.stats.legalPollReads;return 0;}
 int32_t snapshot(uint64_t handle,AmclLookSnapshotV1* out){if(foreign())return AMCL_LOOK_NOT_READY;
     if(!out||out->size!=sizeof(*out))return AMCL_LOOK_REJECTED;auto& r=state();std::lock_guard<std::mutex> lock(r.mutex);
-    auto c=r.consumers.find(handle);if(c==r.consumers.end())return AMCL_LOOK_STALE;*out=c->second.stats;return 0;}
-void closeConsumer(uint64_t handle){if(foreign())return;auto& r=state();std::lock_guard<std::mutex> lock(r.mutex);
-    const auto c=r.consumers.find(handle);if(c!=r.consumers.end())for(auto& p:r.prefixes)p.second.receivers&=~(1u<<(c->second.stats.backend-1));
-    r.consumers.erase(handle);}
-int32_t abandonPrefix(uint64_t handle,uint64_t token){if(foreign())return AMCL_LOOK_NOT_READY;
-    auto& r=state();std::lock_guard<std::mutex> lock(r.mutex);const auto c=r.consumers.find(handle);const auto p=r.prefixes.find(token);
-    if(c==r.consumers.end()||p==r.prefixes.end())return AMCL_LOOK_STALE;
-    for(const auto& t:c->second.tickets)if(t.second.emission.prefix==token)return AMCL_LOOK_NOT_READY;
-    p->second.receivers&=~(1u<<(c->second.stats.backend-1));++c->second.stats.discarded;return 0;}
+    auto c=r.consumers.find(handle);if(c==r.consumers.end()||c->second.detached)return AMCL_LOOK_STALE;*out=c->second.stats;return 0;}
+void closeConsumer(uint64_t handle){
+    if(foreign())return;
+    auto& r=state();std::lock_guard<std::mutex> lock(r.mutex);
+    const auto c=r.consumers.find(handle);if(c==r.consumers.end()||c->second.detached)return;
+    for(auto& p:r.prefixes)p.second.receivers&=~(1u<<(c->second.stats.backend-1));
+    // GLFW 用同一控制句柄交接窗口。保留已经开始的 ABI 调用至真实返回，其余票立即撤销。
+    // 重开后不能再扫一遍接收位，否则会误删新窗口已经入队的第一笔移动。
+    if(c->second.stats.backend==1){
+        auto& tickets=c->second.tickets;
+        for(auto t=tickets.begin();t!=tickets.end();){
+            if(t->second.claimed)++t;else t=tickets.erase(t);
+        }
+        if(!tickets.empty()){c->second.detached=true;c->second.used.clear();return;}
+    }
+    r.consumers.erase(c);
+}
+// 接收方取走位移后即使没有可交付窗口，也必须结束本次运输。首条 GLFW
+// 样本可能在视角基准建立前被拒收，使用原控制句柄核实后端，不为丢弃操作创建虚假光标。
+int32_t abandonPrefix(uint64_t handle,uint64_t token){
+    if(foreign())return AMCL_LOOK_NOT_READY;
+    AmclControlSnapshotV1 facts{};
+    if(!controlFacts(handle,facts)||facts.backend<1||facts.backend>3)return AMCL_LOOK_STALE;
+    auto& r=state();std::lock_guard<std::mutex> lock(r.mutex);
+    const auto c=r.consumers.find(handle);const auto p=r.prefixes.find(token);
+    if(p==r.prefixes.end()||facts.gameSession!=r.session)return AMCL_LOOK_STALE;
+    const uint32_t bit=1u<<(facts.backend-1);
+    if(c!=r.consumers.end()){
+        for(const auto& t:c->second.tickets)if(t.second.emission.prefix==token)return AMCL_LOOK_NOT_READY;
+    }
+    if(c==r.consumers.end()||c->second.detached){
+        // 只放行尚未建基准的 GLFW 实体记录。旧句柄、虚拟运输和其他接收者不能借此释放。
+        const auto order=r.physicalOrders.find(p->second.identity.order);
+        if(facts.backend!=1||order==r.physicalOrders.end()||order->second!=token||
+           !(p->second.receivers&bit))return AMCL_LOOK_STALE;
+        for(const auto& other:r.consumers)if(!other.second.detached&&other.second.stats.backend==facts.backend)return AMCL_LOOK_STALE;
+    }else{
+        if(!consumerCurrent(c->second,facts))return AMCL_LOOK_STALE;
+        if(p->second.receivers&bit)++c->second.stats.discarded;
+    }
+    p->second.receivers&=~bit;
+    return 0;
+}
 // 已连接的实体流按原 map 顺序参与同族汇总；常用的一至两只指针只需栈上候选。
 // 独立暂存同族拥有的状态，稍后一次提交，历史 prefix 和其它族不因多接一只设备而复制。
 using PhysicalIterator = decltype(Registry::streams)::iterator;

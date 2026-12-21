@@ -4,6 +4,7 @@
  * native 全部收敛后才清理暂存。模组语义及运行兼容性由实际加载器解释，服务不读取 JAR 内
  * 元数据、不模拟全量模组依赖求解，也不把安装完成声明为组合一定能够运行。
  */
+import { installedTargetIdentity } from 'feature_core';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import {
   DownloadManager, DownloadTaskSpec, DownloadFileSpec, DownloadTaskView, computeFileSha1,
@@ -40,6 +41,8 @@ export interface ModInstallEnvironment {
 
 /** 调用方固定的安装请求；进入事务后不再读取页面当前选项。 */
 export interface ModInstallRequest {
+  /** 由资源面板捕获，排队后重复核实原目录与版本文件。 */
+  targetIdentity?: string;
   mcDir: string;
   versionId: string;
   versionIsolation: boolean;
@@ -115,6 +118,9 @@ export class ModInstallService {
     const dir = normalizeModDirectory(resourceKindToInstallDir(ResourceKind.MOD, request.mcDir, request.versionId, request.versionIsolation));
     const original = request.oldPath === undefined ? '' : (request.oldIdentity ?? updateFileIdentity(request.oldPath));
     await withModDirectoryLock<void>(dir, async (): Promise<void> => {
+      if (request.targetIdentity !== undefined && installedTargetIdentity(request.mcDir, request.versionId) !== request.targetIdentity) {
+        throw new Error('安装目标已变化，请重新选择实例');
+      }
       ensureModDirectory(dir);
       await recoverModTransaction(dir);
       if (hasModRecoveryJournal(dir)) throw new Error('上次模组事务已结束，但暂存清理尚未完成，请稍后重试');
@@ -124,7 +130,8 @@ export class ModInstallService {
       if (environment.loader.length === 0 || !isModVersionCompatible(request.root, environment.loader, environment.gameVersion))
         throw new Error('所选文件不支持目标版本 ' + environment.loader + ' / MC ' + environment.gameVersion);
       observer.phase('正在核对已装模组与依赖');
-      const initialFiles = await this.fingerprint(dir);
+      const initialFiles = await this.fingerprint(dir, observer);
+      this.checkCancelled(observer);
       const mr = request.router.repoFor(ModSource.MODRINTH);
       const cf = request.router.repoFor(ModSource.CURSEFORGE);
       const scanner = new LocalModScanner(mr === null ? null : mr as ModrinthRepository, cf === null ? null : cf as CurseForgeRepository);
@@ -196,7 +203,11 @@ export class ModInstallService {
         changes.push({ stagedRelative: indexRelative, newName: INSTALLED_MOD_INDEX_FILE, oldNames: [INSTALLED_MOD_INDEX_FILE],
           sha1: await computeFileSha1(staging + '/' + indexRelative) });
         this.checkCancelled(observer);
-        if (await this.fingerprint(dir) !== initialFiles) throw new Error('安装期间本地模组发生变化，已保留原文件，请刷新后重试');
+        if (await this.fingerprint(dir, observer) !== initialFiles) throw new Error('安装期间本地模组发生变化，已保留原文件，请刷新后重试');
+        // 最后一次读盘期间仍可能切换或重建实例。身份和取消必须在最后一个 await 之后确认。
+        if (request.targetIdentity !== undefined && installedTargetIdentity(request.mcDir, request.versionId) !== request.targetIdentity) {
+          throw new Error('安装目标已变化，请重新选择实例');
+        }
         if (request.oldPath !== undefined && updateFileIdentity(request.oldPath) !== original) throw new Error('待更新文件已改变');
         // 指纹读取会异步让出执行；用户在这段等待内仍可取消，必须在切入不可取消提交前再确认。
         this.checkCancelled(observer);
@@ -283,13 +294,16 @@ export class ModInstallService {
     return true;
   }
 
-  private async fingerprint(dir: string): Promise<string> {
-    const names = fs.listFileSync(dir).filter((name: string): boolean => name.endsWith('.jar') || name.endsWith('.jar.disabled')).sort();
+  private async fingerprint(dir: string, observer: ModInstallObserver): Promise<string> {
+    // 两次完整指纹仍然保留，目录清单和单项元数据均异步读取。
+    const names = (await fs.listFile(dir)).filter((name: string): boolean => name.endsWith('.jar') || name.endsWith('.jar.disabled')).sort();
+    const check = (): void => this.checkCancelled(observer);
     const entries: ModFingerprint[] = [];
     for (const name of names) {
-      const stat = fs.lstatSync(dir + '/' + name);
+      const stat = await fs.lstat(dir + '/' + name);
+      check();
       if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('拒绝操作非普通模组文件：' + name);
-      entries.push({ name: name, sha1: await computeFileSha1(dir + '/' + name) });
+      entries.push({ name: name, sha1: await computeFileSha1(dir + '/' + name, check) });
     }
     return JSON.stringify(entries);
   }

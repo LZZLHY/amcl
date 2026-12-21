@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "versionId": "26.4-rc-1",
+  "metadata": "26.4-rc-1.json",
+  "metadataSource": "https://piston-meta.mojang.com/v1/packages/12da65c7bd9c13d0ab40073c7541139e828d7650/26.4-rc-1.json",
+  "metadataSha1": "12da65c7bd9c13d0ab40073c7541139e828d7650",
+  "clientSha1": "b8967e09e2fa0ef9919b7affbaced5fb2598c2a8",
+  "ruleEnvironment": {
+    "os": "linux",
+    "arch": "aarch64",
+    "version": "5.10"
+  },
+  "expectedEffectiveEntryCount": 21,
+  "expectedJavaModules": [
+    "lwjgl",
+    "lwjgl-freetype",
+    "lwjgl-jemalloc",
+    "lwjgl-openal",
+    "lwjgl-opengl",
+    "lwjgl-sdl",
+    "lwjgl-shaderc",
+    "lwjgl-spvc",
+    "lwjgl-stb",
+    "lwjgl-vma",
+    "lwjgl-vulkan"
+  ],
+  "expectedLinuxNativeModules": [
+    "lwjgl",
+    "lwjgl-freetype",
+    "lwjgl-jemalloc",
+    "lwjgl-openal",
+    "lwjgl-opengl",
+    "lwjgl-sdl",
+    "lwjgl-shaderc",
+    "lwjgl-spvc",
+    "lwjgl-stb",
+    "lwjgl-vma"
+  ],
+  "clientBootstrap": {
+    "class": "com/mojang/blaze3d/platform/NativeLibrariesBootstrap.class",
+    "classSha256": "211661fbc7a5cb253dde58beb5b762fcf676eafad9c2884ca77c6ef0eec27105",
+    "eagerNativeModules": [
+      "lwjgl-freetype",
+      "lwjgl-openal",
+      "lwjgl-opengl",
+      "lwjgl-sdl",
+      "lwjgl-shaderc",
+      "lwjgl-spvc",
+      "lwjgl-stb",
+      "lwjgl-vma"
+    ],
+    "auditNotes": [
+      "已按 Mojang SHA-1 核对候选客户端，并从实际 NativeLibrariesBootstrap 字节码核实 SDL、FreeType、STB、OpenGL、OpenAL 与 Vulkan 显式加载路径。"
+    ]
+  }
+}

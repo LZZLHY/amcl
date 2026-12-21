@@ -17,8 +17,8 @@ import { BMCLAPI_BASE } from 'commons';
 import { AppLogger } from 'commons';
 import { LogTags } from 'commons';
 import { LOG_DOMAIN_MODLOADER } from 'commons';
-import { DownloadManager, DownloadTaskView } from '../download/DownloadManager';
-import { selectMcSourceUrls, fetchPublicMcMetadata, shouldUseBmclapiFirst, useOrderedMcDownload } from '../download/SourceProber';
+import { DownloadManager, DownloadTaskView, hashDownloadLibrary } from '../download/DownloadManager';
+import { canRelayPublicMcMetadata, selectMcSourceUrls, fetchPublicMcMetadata, shouldUseBmclapiFirst, useOrderedMcDownload } from '../download/SourceProber';
 import { buildSpecsForLibs, buildSpecForLib, parseDoneEventToBatchResult } from './MavenSpecBuilder';
 import { formatError } from 'commons';
 
@@ -427,6 +427,155 @@ export interface LibBatchDownloadResult {
   failedNames: string[];
 }
 
+/** 共享目录与安装沙箱分别核实每一级父目录。只在私有沙箱建目录，遇到链接或非目录放弃复用。 */
+async function libraryParents(root: string, relative: string, create: boolean): Promise<boolean> {
+  let dir = root;
+  const parts = relative.split('/');
+  for (let index = 0; index < parts.length; index++) {
+    if (index > 0) {
+      dir += '/' + parts[index - 1];
+      if (create && !fs.accessSync(dir)) {
+        try { await fs.mkdir(dir); } catch (_) { /* 同层并行创建后仍须核实类型。 */ }
+      }
+    }
+    const stat = await fs.lstat(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+  }
+  return true;
+}
+
+interface FabricDigest {
+  sha1: string;
+  sidecar: string;
+  obtainedAt: number;
+}
+
+// 同一进程连续安装时，网络抖动不应迫使刚核实过的相同版本重新下载。只留官方
+// 校验文件给出的摘要，不记路径命中结论，不落盘，命中也不延长最初的有效期。
+const FABRIC_DIGEST_TTL_MS = 30 * 60 * 1000;
+const FABRIC_DIGEST_LIMIT = 32;
+const verifiedFabricDigests = new Map<string, FabricDigest>();
+
+/** 只在本地原件和沙箱副本都核实后记住摘要。并发安装不得用先前的请求覆盖更新的记录。 */
+function rememberFabricDigest(proof: FabricDigest): void {
+  if (!proof.sidecar) return;
+  const previous = verifiedFabricDigests.get(proof.sidecar);
+  if (previous && previous.obtainedAt >= proof.obtainedAt) return;
+  verifiedFabricDigests.delete(proof.sidecar);
+  if (verifiedFabricDigests.size >= FABRIC_DIGEST_LIMIT) {
+    for (const oldest of verifiedFabricDigests.keys()) {
+      verifiedFabricDigests.delete(oldest);
+      break;
+    }
+  }
+  verifiedFabricDigests.set(proof.sidecar, proof);
+}
+
+/** profile 自带的摘要始终优先，不能由旧记录覆盖。缺省时只查本机已有的两个精确
+ * 坐标，逐次核对官方地址和当前来源许可。可变版本、失败响应和私有仓库不进入缓存。 */
+async function fabricDigest(lib: MavenLibEntry, relative: string, game: string, loader: string): Promise<FabricDigest | undefined> {
+  if (lib.sha1 !== undefined) {
+    if (!isValidSha1(lib.sha1)) return undefined;
+    return { sha1: lib.sha1.toLowerCase(), sidecar: '', obtainedAt: 0 };
+  }
+  if (lib.name !== 'net.fabricmc:intermediary:' + game && lib.name !== 'net.fabricmc:fabric-loader:' + loader) return undefined;
+  const url = 'https://maven.fabricmc.net/' + relative;
+  if (!/^net\/fabricmc\/(?:intermediary|fabric-loader)\/[0-9a-zA-Z_+.-]+\/[0-9a-zA-Z_+.-]+\.jar$/.test(relative) ||
+    !buildSpecForLib(lib, '/libraries')?.urls.includes(url)) return undefined;
+  const allowed = selectMcSourceUrls([url + '.sha1']);
+  if (allowed.length !== 1) return undefined;
+  const key = /:(?:latest|release)$|snapshot/i.test(lib.name) ? '' : allowed[0];
+  const cached = verifiedFabricDigests.get(key);
+  if (cached) {
+    const age = Date.now() - cached.obtainedAt;
+    if (age >= 0 && age < FABRIC_DIGEST_TTL_MS) return cached;
+    verifiedFabricDigests.delete(key);
+  }
+  const response = await DownloadManager.instance().fetchTextEx(allowed[0], [], 3, undefined, 256,
+    canRelayPublicMcMetadata(allowed));
+  const value = response.body.trim();
+  if (response.statusCode !== 200 || !isValidSha1(value)) return undefined;
+  return { sha1: value.toLowerCase(), sidecar: key, obtainedAt: Date.now() };
+}
+
+/** 只复用带可信内容身份的普通库。源只读，目的地是新建的安装沙箱，未通过的副本
+ * 不得混进待合并目录。原 Native 下载和合并时的内容/冲突检查均保持有效。 */
+async function stageFabricLibrary(lib: MavenLibEntry, target: string, shared: string, relative: string,
+  game: string, loader: string): Promise<boolean> {
+  const src = shared + '/' + relative;
+  const dst = target + '/' + relative;
+  let proof: FabricDigest | undefined = undefined;
+  let reused = false;
+  try {
+    if (!await libraryParents(shared, relative, false)) return false;
+    const stat = await fs.lstat(src);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > 64 * 1024 * 1024 ||
+      (lib.size !== undefined && lib.size > 0 && lib.size !== stat.size)) return false;
+    proof = await fabricDigest(lib, relative, game, loader);
+    if (!proof) return false;
+    reused = verifiedFabricDigests.get(proof.sidecar) === proof;
+    if (await hashDownloadLibrary(src) !== proof.sha1) {
+      // 旧文件被替换时不能凭路径继续用旧证据。只撤销本次看到的这一条。
+      if (verifiedFabricDigests.get(proof.sidecar) === proof) verifiedFabricDigests.delete(proof.sidecar);
+      return false;
+    }
+    if (!await libraryParents(target, relative, true) || fs.accessSync(dst)) return false;
+  } catch (_) { return false; } // 缺文件、元数据超时、文件系统暂不可读，均由原下载链判定。
+  // 使用库同目录下本次独占的临时名，读盘期间源被改写时绝不能将旧字节当作新库。
+  const stage = dst + '.amcl-fabric-copy';
+  if (fs.accessSync(stage)) throw new Error('Fabric 沙箱包含未归属的临时文件');
+  try {
+    try {
+      await fs.copyFile(src, stage);
+      const copy = await fs.lstat(stage);
+      if (!copy.isFile() || copy.isSymbolicLink() || await hashDownloadLibrary(stage) !== proof.sha1) return false;
+    } catch (_) { return false; } // 读取途中被移走或复制失败时，清理临时副本后走原下载。
+    if (!await libraryParents(target, relative, false) || fs.accessSync(dst)) throw new Error('Fabric 沙箱目标已变化');
+    await fs.rename(stage, dst);
+    lib.sha1 = proof.sha1;
+    if (reused) {
+      AppLogger.info(TAG, 'Fabric verified sidecar reused', LOG_DOMAIN_MODLOADER);
+    } else {
+      rememberFabricDigest(proof);
+    }
+    return true;
+  } finally {
+    // 异常时也必须确保副本已删除。清理失败必须阻止后续将临时文件带入共享目录。
+    if (fs.accessSync(stage)) await fs.unlink(stage);
+  }
+}
+
+/** 仅预热本次 Fabric 沙箱，两个工作者封顶。重复路径由原 Maven 规格编译器统一裁决。
+ * 一路取消或写入失败时，等另一路停写才交还沙箱，不把错误当作“未命中”。 */
+export async function stageFabricLibraries(libs: MavenLibEntry[], target: string, shared: string,
+  game: string, loader: string, checkActive: () => void): Promise<number> {
+  if (!shared || target === shared || !libs.length || libs.length > 512) return 0;
+  const paths = libs.map((lib: MavenLibEntry): string => mavenToRelativePath(lib.name));
+  const unique = new Set<string>();
+  for (let index = 0; index < paths.length; index++) {
+    const path = paths[index];
+    if (libs[index].storagePath !== undefined || libs[index].directUrl !== undefined) return 0;
+    if (!path || !path.endsWith('.jar') || unique.has(path.toLowerCase())) return 0;
+    unique.add(path.toLowerCase());
+  }
+  const faults: Error[] = [];
+  let next = 0;
+  let hits = 0;
+  const worker = async (): Promise<void> => {
+    try {
+      while (next < libs.length && !faults.length) {
+        checkActive();
+        const index = next++;
+        if (await stageFabricLibrary(libs[index], target, shared, paths[index], game, loader)) hits++;
+      }
+    } catch (error) { faults.push(error as Error); }
+  };
+  await Promise.all([worker(), worker()]);
+  if (faults.length) throw faults[0];
+  checkActive();
+  return hits;
+}
+
 /**
  * 下载单个 Maven 库到 libraries/ 目录
  * @param name Maven 坐标
@@ -714,11 +863,9 @@ const HASH_CHUNK_SIZE = 256 * 1024;
  * 2026-05-06 收敛到这里 — Forge installer.jar 校验 / Maven 库校验都用这一份。
  * 直读 256KB 块；异常直接抛（cryptoFramework / fileIo 原生消息），调用方按需包装。
  */
-// 2026-05-23 ArkTS 严格模式：cryptoFramework.createMd / fs.openSync / readSync /
-// updateSync / closeSync / digestSync 都报 'Function may throw'。整体包一层
-// try-catch + log + rethrow。详见 docs/guides/api-migration-2026-05.md。
-export async function computeFileSha1(path: string): Promise<string> {
-  return computeFileDigest(path, 'SHA1');
+// 摘要维持原分块边界，读盘与计算都在异步 API 完成，等待前一块消费完再复用内存。
+export async function computeFileSha1(path: string, checkActive?: () => void): Promise<string> {
+  return computeFileDigest(path, 'SHA1', checkActive);
 }
 
 /** 整合包归档可提供 SHA-512；沿用同一分块 IO/关闭纪律，不将大归档读入单块内存。 */
@@ -727,19 +874,23 @@ export async function computeFileSha512(path: string): Promise<string> {
 }
 
 /** 只由上述固定算法入口调用；摘要与文件异常向上传播，finally 保证句柄归还。 */
-async function computeFileDigest(path: string, algorithm: string): Promise<string> {
+async function computeFileDigest(path: string, algorithm: string, checkActive?: () => void): Promise<string> {
   let file: fs.File | null = null;
   try {
     let md = cryptoFramework.createMd(algorithm);
-    file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+    file = await fs.open(path, fs.OpenMode.READ_ONLY);
     let buffer = new ArrayBuffer(HASH_CHUNK_SIZE);
     while (true) {
-      let n = fs.readSync(file.fd, buffer);
-      if (n <= 0) break;
+      // 调用方需要取消时最多再等当前分块，异常仍经过 finally 归还文件。
+      checkActive?.();
+      let n = await fs.read(file.fd, buffer);
+      checkActive?.();
+      if (n === 0) break;
+      if (n < 0 || n > buffer.byteLength) throw new Error('读取文件失败');
       let chunk: cryptoFramework.DataBlob = { data: new Uint8Array(buffer, 0, n) };
-      md.updateSync(chunk);
+      await md.update(chunk);
     }
-    let digest = md.digestSync();
+    let digest = await md.digest();
     let hex = '';
     for (let i = 0; i < digest.data.length; i++) {
       let b = digest.data[i];

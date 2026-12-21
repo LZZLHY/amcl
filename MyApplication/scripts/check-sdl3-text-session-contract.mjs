@@ -1,31 +1,16 @@
 #!/usr/bin/env node
 /* Gate D SDL follow-up patch: typed text must be additive, owned and explicit. */
-import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
+import { loadPatchSeries } from './check-sdl3-multiwindow-contract.mjs';
 
 const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
-const SERIES = path.join(ROOT, 'prebuilt', 'sdl3', 'patches', 'series');
-const PATCH = path.join(ROOT, 'prebuilt', 'sdl3', 'patches',
-  '0006-openharmony-typed-text-session.patch');
-
-export function analyzeTextSessionContract({ seriesText, patchText }) {
-  const checks = [];
+export function analyzeTextSessionContract({ source, events }) {
+  const checks = [{ label: 'window event pump consumes AMCL input',
+    ok: /^\s*OPENHARMONY_AMCL_PumpEvents\(\);/m.test(events) }];
   const requireText = (label, pattern) => {
-    checks.push({ label, ok: pattern.test(patchText) });
+    checks.push({ label, ok: pattern.test(source) });
   };
-  const names = seriesText.split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'));
-  checks.push({
-    label: '0005 remains before additive 0006',
-    ok: names.indexOf('0005-openharmony-pointer-device-identity.patch') >= 0 &&
-      names.indexOf('0006-openharmony-typed-text-session.patch') ===
-        names.indexOf('0005-openharmony-pointer-device-identity.patch') + 1,
-  });
-  checks.push({ label: '0006 is a follow-up patch (not a replacement)',
-    ok: patchText.includes('diff --git a/src/video/openharmony/SDL_openharmonyamcl.c') &&
-      !patchText.includes('new file mode') });
   requireText('64-byte backend envelope stays asserted',
     /64-byte backend envelope|64 bytes|sizeof\(AMCL_BackendInputEvent\) == 64/);
   requireText('text event types 10..14 are additive',
@@ -42,8 +27,9 @@ export function analyzeTextSessionContract({ seriesText, patchText }) {
     /AMCL_BACKEND_EVENT_TEXT_SELECTION[\s\S]*OPENHARMONY_RecordTextDegradation/);
   requireText('session END/ABORT clears editing',
     /AMCL_BACKEND_EVENT_TEXT_SESSION[\s\S]*SDL_SendEditingText\("", 0, 0\)/);
-  requireText('RESET clears active preedit with held input',
-    /case AMCL_BACKEND_EVENT_RESET:[\s\S]*?SDL_ResetKeyboard\(\)[\s\S]*?OPENHARMONY_ReleaseHeldMouseButtons[\s\S]*?SDL_SendEditingText\("", 0, 0\)/);
+  // 新版 RESET 先退休 typed 来源的贡献，再清同一文本会话的预编辑。
+  requireText('RESET retires typed controls and clears preedit',
+    /case AMCL_BACKEND_EVENT_RESET:\s*(?:\+?\s*\/\/[^\n]*\n)?\+?\s*OPENHARMONY_RetireControls\(2, 0, false, false\);\s*\+?\s*SDL_SendEditingText\("", 0, 0\)/);
   requireText('malformed and packet-read failures are observable',
     /amcl_typed_text_degraded_editing[\s\S]*commit-read/);
   return {
@@ -53,13 +39,11 @@ export function analyzeTextSessionContract({ seriesText, patchText }) {
 }
 
 export function readContract(root = ROOT) {
-  const seriesPath = path.join(root, 'prebuilt', 'sdl3', 'patches', 'series');
-  const patchPath = path.join(root, 'prebuilt', 'sdl3', 'patches',
-    '0006-openharmony-typed-text-session.patch');
-  return {
-    seriesText: fs.readFileSync(seriesPath, 'utf8'),
-    patchText: fs.readFileSync(patchPath, 'utf8'),
-  };
+  const { files } = loadPatchSeries(path.join(root, 'prebuilt/sdl3/upstream/series'), root);
+  const source = files.get('src/video/openharmony/SDL_openharmonyamcl.c');
+  const events = files.get('src/video/openharmony/SDL_openharmonyevents.c');
+  if (!source) throw new Error('Missing SDL window input implementation');
+  return { source, events: events ?? '' };
 }
 
 function main() {

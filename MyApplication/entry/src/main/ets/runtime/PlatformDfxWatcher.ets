@@ -16,8 +16,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { hiAppEvent } from '@kit.PerformanceAnalysisKit';
 import { AbilityConstant } from '@kit.AbilityKit';
 import { process, util } from '@kit.ArkTS';
-import { ensureDirSync, writeEvidenceTextAtomic, writeEvidenceTextAtomicAsync, setLedgerProcessRunNonce,
-  ledgerLaunchManifestsAsync, LedgerState } from 'commons';
+import { ensureDirSync, writeEvidenceTextAtomic, writeEvidenceTextAtomicAsync, setLedgerProcessRunNonce } from 'commons';
 
 const TAG: string = 'amcl_platform_dfx';
 interface ProcessRun { pid: number; nonce: string; startedAt: number; }
@@ -34,14 +33,24 @@ export class PlatformDfxWatcher {
 
   /** 装配层注入有界唤醒端口；回调只通知owner，不在系统回调内匹配账本或上传内容。 */
   static setRecoveryWake(callback: () => void): void { PlatformDfxWatcher.recoveryWake = callback; }
-  static flushPending(): Promise<void> { return PlatformDfxWatcher.persistence; }
+  // 失败原件仍在内存时，显式唤醒重放自己的写入；后续事件写成功不能覆盖前一份的失败。
+  private static failedWrites: Set<() => Promise<void>> = new Set<() => Promise<void>>();
+  static async flushPending(): Promise<void> {
+    await PlatformDfxWatcher.persistence.catch((): void => {});
+    for (const operation of Array.from(PlatformDfxWatcher.failedWrites)) {
+      PlatformDfxWatcher.failedWrites.delete(operation);
+      PlatformDfxWatcher.queuePersistence_(operation);
+    }
+    await PlatformDfxWatcher.persistence;
+    if (PlatformDfxWatcher.failedWrites.size > 0) throw new Error('平台事件尚未完整保存');
+  }
 
   /** 原件file+directory同步成功才唤醒；没有64条截断，未归属证据保持原始字节。 */
   private static queuePersistence_(operation: () => Promise<void>): void {
     const previous = PlatformDfxWatcher.persistence;
     const job: Promise<void> = previous.catch((): void => {}).then(operation);
     PlatformDfxWatcher.persistence = job;
-    job.catch((): void => { /* 原件写失败不消费任何恢复义务，下一次冷启动重新核实。 */ });
+    job.catch((): void => { PlatformDfxWatcher.failedWrites.add(operation); });
   }
 
   /** 在 EntryAbility.onCreate 尽早注册，应用重启后系统才会投递上次事件。 */
@@ -93,12 +102,10 @@ export class PlatformDfxWatcher {
     };
     const previous = PlatformDfxWatcher.previousRun;
     PlatformDfxWatcher.queuePersistence_(async (): Promise<void> => {
+      // 先保存系统原件和上轮已知进程身份。关联工作由后台完成，接收进程不是事件目标。
       if (previous !== undefined) {
-        for (const manifest of await ledgerLaunchManifestsAsync(filesDir)) {
-          if (manifest?.runNonce !== previous.nonce || manifest.ownerPid !== previous.pid) continue;
-          if (manifest.state !== LedgerState.RUNNING && manifest.state !== LedgerState.INTERRUPTED) continue;
-          payload['activityId'] = manifest.activityId; payload['runNonce'] = previous.nonce; break;
-        }
+        payload['previousOwnerPid'] = previous.pid;
+        payload['previousRunNonce'] = previous.nonce;
       }
       await writeEvidenceTextAtomicAsync(path, JSON.stringify(payload));
       // 跨进程唤醒提示在原件之后发布；提示可覆盖，原件不可覆盖，owner一次归档全部未消费事件。

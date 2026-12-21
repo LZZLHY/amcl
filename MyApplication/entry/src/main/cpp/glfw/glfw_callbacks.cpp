@@ -470,8 +470,9 @@ void glfwSetWindowTitle(GLFWwindow* window, const char* title) {
     window->title = copy;
     if (!window->auxiliary) desktopCommand(AMCL_DESKTOP_TITLE, 0, 0, 0, 0, title);
 }
-void glfwSetWindowIcon(GLFWwindow* window, int count, const GLFWimage* images) {
-    if (amclDesktopHostResolve() && g_errorCallback) g_errorCallback(0x0001000C, "HarmonyOS public Window API does not expose runtime application icons");
+void glfwSetWindowIcon(GLFWwindow*, int, const GLFWimage*) {
+    // 鸿蒙窗口沿用系统应用图标。MC 1.20.1 此时仍用启动错误回调，上报不支持会中止建窗。
+    // 设置和恢复默认都保留现有图标，不保存调用方的临时像素，也不改动线程错误槽。
 }
 void glfwSetWindowPos(GLFWwindow* window, int xpos, int ypos) { if (window && !window->auxiliary) desktopCommand(AMCL_DESKTOP_MOVE, xpos, ypos); }
 void glfwGetWindowPos(GLFWwindow* window, int* xpos, int* ypos) {

@@ -29,7 +29,7 @@ import { checkModuleCoverage } from './check-lwjgl-module-coverage.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(SCRIPT_DIR, '..');
-export const LWJGL_COVERAGE_TARGETS = ['26.3', '26.3-pre-1', '26.4-snapshot-1'];
+export const LWJGL_COVERAGE_TARGETS = ['26.3', '26.3-initial', '26.3-pre-1', '26.4-snapshot-1', '26.4-rc-1'];
 const POLICY_PATH = join(ROOT, 'prebuilt', 'lwjgl3', 'target-manifest-coverage.json');
 const MODERN_MANIFEST_PATH = join(ROOT, 'prebuilt', 'lwjgl3', 'modern-slot.manifest.json');
 const STATES = new Set(['provided', 'intentional-fallback', 'unsupported']);
@@ -273,7 +273,9 @@ function verifyAuditedTarget(policy, descriptor, problems) {
     problems.push(`target ${descriptor.versionId} has no independent auditedTargets identity`);
     return;
   }
-  if (descriptor.metadataSha1 !== audited.metadataSha1) {
+  // 同一正式客户端可被 Mojang 修订依赖元数据。旧版本也必须匹配独立冻结的摘要及同一 client/class。
+  const acceptedMetadata = [audited.metadataSha1, ...(audited.priorMetadataSha1 ?? [])];
+  if (!acceptedMetadata.includes(descriptor.metadataSha1)) {
     problems.push(`${descriptor.versionId}: descriptor metadataSha1 does not match audited target`);
   }
   if (descriptor.clientSha1 !== audited.clientSha1) {

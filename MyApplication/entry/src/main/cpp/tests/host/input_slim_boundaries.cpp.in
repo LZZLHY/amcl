@@ -4,6 +4,8 @@
 #include "@CPP@/tests/host/stubs/amcl_log_stub.cpp"
 #include "@CPP@/platform/cursor_lock.h"
 #include "@CPP@/platform/cursor_capture_context.h"
+#include "@CPP@/platform/native_mouse_route_policy.h"
+#include "@CPP@/input/platform_input_ingress.h"
 #include "@CPP@/platform/desktop_host_api.h"
 #include "@CPP@/platform/desktop_gamepad_mapping.h"
 #include "@CPP@/platform/gamepad_topology.h"
@@ -24,21 +26,50 @@
 #undef OH_LOG_INFO
 #define OH_LOG_WARN(...) ((void)0)
 #define OH_LOG_INFO(...) ((void)0)
+#undef OH_LOG_ERROR
+#define OH_LOG_ERROR(...) ((void)0)
 #define LOG_APP 0
+// 只替代事务返回值。鼠标移动必须沿实际 NAPI 分支通过接收回执，不能在入口提前判活。
+namespace amcl::input {
+namespace census {
+enum class Channel {LookFromArktsMotion, LookRelativeRejected, WindowFilterMouseSeen, WindowMouseMovement};
+void Bump(Channel){}
+}
+AmclLegacyPhysicalOutcome raw=AMCL_LEGACY_PHYSICAL_TYPED_ROUTE_HANDLED;
+PlatformInputRelativeFallbackResult fallback=PlatformInputRelativeFallbackResult::TypedRouteRejected;
+AmclLegacyPhysicalOutcome PlatformInputPhysicalRelativeTransaction(double,double,bool,
+    PlatformInputRelativeEnqueue,const PlatformInputPointerIdentity&){return raw;}
+PlatformInputRelativeFallbackResult PlatformInputUnverifiedRelativeFallbackTransaction(
+    double,double,bool,PlatformInputRelativeFallbackEnqueue){return fallback;}
+}
 namespace capture_fixture {
 std::mutex g_mutex;
 amcl::input::CursorCaptureContext g_context;
-std::atomic<bool> g_foregroundAllowed{true},g_lockedFlag{false},g_followMovement{false},g_sawRelativeSample{false};
-std::atomic<int32_t> g_pointerActivitySinceLock{0};std::atomic<int64_t> g_lockedAtNs{0};
+std::atomic<bool> g_foregroundAllowed{true},g_lockedFlag{false};
+@WATCH_STATE@
 bool g_locked=false;int32_t g_lockedWindowId=0;
 int lockCalls=0,unlockCalls=0,unlockTarget=0,unlockCode=0;
 int32_t Lock(int32_t,bool){++lockCalls;return 0;}
 int32_t Unlock(int32_t window){++unlockCalls;unlockTarget=window;return unlockCode;}
 struct Resolver{int32_t(*lock)(int32_t,bool)=Lock;int32_t(*unlock)(int32_t)=Unlock;};
 const Resolver& ResolveLocked(){static Resolver resolver;return resolver;}
-int64_t MonotonicNs(){return 1;}
+int64_t clockNs=1;
+int64_t MonotonicNs(){return clockNs;}
 AmclCursorLockResult CursorLockFailureResult(int32_t){return AMCL_CURSOR_LOCK_PLATFORM_ERROR;}
 @CURSOR@
+using Input_MouseEvent=int;
+using GetMouseActionFn=int32_t(*)(const Input_MouseEvent*);
+struct Monitor {GetMouseActionFn mouseAction=[](const int* action){return *action;};}g_resolver;
+constexpr int32_t kMouseActionMove=1;
+@MOVE_FILTER@
+void ohos_note_arkts_relative_motion(){amcl_cursor_lock_note_relative_sample();}
+void move(amcl::input::ArktsPhysicalMotionRoute route,double dx){
+ const amcl::input::ArktsPhysicalMotionDecision decision{route,dx,0};
+ amcl::input::PlatformInputPointerIdentity pointerIdentity{};
+ const auto RoutePhysicalRelativeChecked=nullptr;
+ const auto ohos_send_cursor_delta_checked=nullptr;
+ @MOTION@
+}
 void check(){
  g_context.Surface(true);g_context.Focused(true);
  CHECK(amcl_cursor_lock_set(42,true)==AMCL_CURSOR_LOCK_OK&&g_lockedFlag);
@@ -49,6 +80,28 @@ void check(){
  unlockCode=1;CHECK(amcl_cursor_lock_set(43,false)==AMCL_CURSOR_LOCK_PLATFORM_ERROR);
  amcl_cursor_lock_note_focus_lost();const int calls=unlockCalls;
  CHECK(amcl_cursor_lock_set(0,false)==AMCL_CURSOR_LOCK_UNCHANGED&&unlockCalls==calls&&g_lockedWindowId==0);
+ using namespace amcl::input;
+ unlockCode=0;
+ auto activity=[](int action){for(int i=0;i<35;++i)CHECK(!MouseEventFilter(&action));};
+ for(int scenario=0;scenario<6;scenario++){
+  g_followFallbackLatched=false;g_followMovement=false;
+  CHECK(amcl_cursor_lock_set(42,true)==AMCL_CURSOR_LOCK_OK);
+  activity(2);activity(3);activity(5);clockNs+=3000000000LL;
+  CHECK(!amcl_cursor_lock_watchdog_tick());
+  raw=AMCL_LEGACY_PHYSICAL_TYPED_ROUTE_HANDLED;
+  move(ArktsPhysicalMotionRoute::RawRelative,1); // 此前成功过也不能掩盖后续失效
+  activity(1);
+  if(scenario==0)raw=AMCL_LEGACY_PHYSICAL_ENQUEUE_FAILED;
+  if(scenario==3)raw=AMCL_LEGACY_PHYSICAL_EMITTED;
+  fallback=scenario==5?PlatformInputRelativeFallbackResult::Enqueued:PlatformInputRelativeFallbackResult::TypedRouteRejected;
+  move(scenario>=4?ArktsPhysicalMotionRoute::UnverifiedRelativeFallback:ArktsPhysicalMotionRoute::RawRelative,scenario==1?0:1);
+  CHECK(!amcl_cursor_lock_watchdog_tick());
+  clockNs+=2100000000LL;
+  CHECK(amcl_cursor_lock_watchdog_tick()==(scenario==0||scenario==1||scenario==4));
+  CHECK(!amcl_cursor_lock_watchdog_tick());
+  CHECK(amcl_cursor_lock_set(42,false)==AMCL_CURSOR_LOCK_OK);
+ }
+ std::puts("PASS cursor activity: MOVE only, rejected/zero/raw/legacy/fallback, post-success stall, one-shot recovery");
 }
 }
 namespace gamepad_fixture {

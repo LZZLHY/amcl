@@ -155,6 +155,41 @@ await test('mobile device list, full keyboard and physical controller readiness 
   assert.equal(notices, finalCount);
 });
 
+// 设备名可以保留，自动收起触控必须服从真实指针能力。失败只重试原枚举，不复活已拔出的同号设备。
+await test('mouse/touchpad inventory: transient failure recovers; stale retries fenced; bounded retry on outage',async()=>{
+ for (const pointer of ['mouse','touchpad']) {
+  let listener,fail=false,listFails=false,reads=0;
+  const sdk={on:(_topic,handler)=>{listener=handler;},KeyboardType:{ALPHABETIC_KEYBOARD:2},
+   getDeviceList:async()=>{++reads;if(listFails)throw Error('list');return [8,9];},
+   getDeviceInfoSync:id=>{if(id===8&&fail)throw Error('detail');return {name:'device '+id,sources:[id===8?pointer:'keyboard']};},
+   getKeyboardTypeSync:()=>2};
+  const e=environment({'@ohos.multimodalInput.inputDevice':{default:sdk}});
+  const m=e.load(prefix+'InputDeviceMonitor.ets').getInputDeviceMonitor();
+  m.ensureStarted();await flush();
+  assert.ok(m.hasMouse()&&m.mobileControlCapability().mouse);
+  fail=true;await m.refreshCapability();
+  assert.deepEqual(m.connectedDevices().map(v=>v.id),[8,9],'短暂查询失败保留设备名称');
+  assert.equal(m.hasMouse(),false);assert.equal(m.mobileControlCapability().mouse,false);
+  assert.equal(e.timers.size,1);
+  fail=false;e.runTimers();await flush();
+  assert.ok(m.hasMouse()&&m.mobileControlCapability().mouse);
+  assert.equal(e.timers.size,0);
+  fail=true;await m.refreshCapability();
+  const stale=[...e.timers.values()][0].fn;
+  listener({type:'remove',deviceId:8});listener({type:'add',deviceId:8});await flush();
+  const atReplacement=reads;stale();await flush();
+  assert.equal(reads,atReplacement,'旧回调不能重新枚举或撤当前代次的重试');
+  assert.equal(e.timers.size,1);assert.equal(m.hasMouse(),false);
+  for(let i=0;i<6;i++){e.runTimers();await flush();}
+  assert.equal(e.timers.size,0);assert.equal(reads,atReplacement+3);
+  fail=false;await m.refreshCapability();assert.equal(m.hasMouse(),true);
+  listFails=true;listener({type:'remove',deviceId:8});await flush();
+  assert.equal(m.hasMouse(),false,'明确拔出后整表失败也必须撤捕获资格');
+  listFails=false;e.runTimers();await flush();
+  assert.equal(m.hasMouse(),false,'旧清单不能覆盖真实 remove');assert.equal(e.timers.size,0);
+ }
+});
+
 await test('scope/client safe MAX without reuse, actual UTF8 budget and called-unknown acquire remains pending',()=>{
  const env=environment({}, {[prefix+'InputDeviceConnectionLease.ets']:s=>s.replace('let nextApplicationScope: number = 1','let nextApplicationScope: number = Number.MAX_SAFE_INTEGER'),
   [prefix+'SourceControlClient.ets']:s=>s.replace('let nextControlClientId: number = 1','let nextControlClientId: number = Number.MAX_SAFE_INTEGER')});

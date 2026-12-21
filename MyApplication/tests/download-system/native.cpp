@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <cstring>
+#include <cstdarg>
 #include <fcntl.h>
 #include <unistd.h>
 #include <curl/curl.h>
@@ -60,9 +61,23 @@ void* operator new(std::size_t bytes) {
 void operator delete(void* value) noexcept { std::free(value); }
 void operator delete(void* value, std::size_t) noexcept { std::free(value); }
 
+// 利用宿主已经替换的日志边界，在准入后、分配首个 NetFile 前精确插入一次取消。
+// 生产代码无测试开关。只有下方用例登记的任务可以消费这次请求。
+static std::atomic<uint64_t> cancel_at_admission{0};
 extern "C" {
 void amclLogPrint(AmclLogLevel, unsigned int, const char*, const char*, ...) {}
-void amclLogWrite(AmclLogLevel, const char*, const char*, ...) {}
+void amclLogWrite(AmclLogLevel, const char*, const char* message, ...) {
+    auto id = cancel_at_admission.load();
+    if (id && std::strstr(message, "batch admitted task=")) {
+        va_list args;
+        va_start(args, message);
+        const auto admitted = va_arg(args, unsigned long long);
+        va_end(args);
+        if (admitted == id && cancel_at_admission.compare_exchange_strong(id, 0)) {
+            assert(download::DownloadEngine::instance().cancelTask(id));
+        }
+    }
+}
 void amclLogWriteFor(long long, AmclLogLevel, const char*, const char*, ...) {}
 void amclLogFlush() {}
 long long amclLogGetThreadActivity() { return 0; }
@@ -222,7 +237,10 @@ public:
     const std::string host;
 
     explicit StatusHttpFixture(size_t size, std::string bind_host = "127.0.0.1")
-        : payload(size, 's'), host(std::move(bind_host)) {
+        : StatusHttpFixture(std::string(size, 's'), std::move(bind_host)) {}
+    /** 允许发送带 NUL 的真实 JAR 固定样本，仍走原有 HTTP 和下载引擎。 */
+    StatusHttpFixture(std::string body, std::string bind_host)
+        : payload(std::move(body)), host(std::move(bind_host)) {
         listener = ::socket(AF_INET, SOCK_STREAM, 0);
         assert(listener >= 0);
         sockaddr_in address{};
@@ -249,7 +267,8 @@ public:
                 int status = 404;
                 const bool head = request.compare(0, 5, "HEAD ") == 0;
                 const bool oversized_head = head && request.find(" /oversize ") != std::string::npos;
-                if (request.find(" /ok ") != std::string::npos || request.find(" /oversize ") != std::string::npos) { status = 200; ++success_requests; }
+                if (request.find(" /ok ") != std::string::npos || request.find(" /oversize ") != std::string::npos ||
+                    request.find(" /objects/") != std::string::npos) { status = 200; ++success_requests; }
                 else if (request.find(" /forbidden ") != std::string::npos) status = 403;
                 else if (request.find(" /server ") != std::string::npos) status = 500;
                 else if (request.find(" /rate ") != std::string::npos) status = 503;
@@ -304,6 +323,218 @@ static void purgeSettled(download::DownloadEngine& engine, uint64_t task_id) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     assert(false && "native owner did not become purgeable");
+}
+
+// 与 ArkTS 桥走同一个入口。等待态只含 ID，路径归属和文件对象在 start 后才生效。
+// 成功、取消和拒绝都要能观察终态。拒绝的批次不能借原 ID 重试或清理别人的暂存。
+static void deferredPreparation(download::DownloadEngine& engine, const fs::path& root) {
+    using download::LoadState;
+    StatusHttpFixture server(4, "127.0.0.69");
+    const auto base = root / "deferred";
+    const auto objects = base / "assets" / "objects";
+    download::Sha1 sha;
+    sha.update("ssss", 4);
+    const std::string digest = sha.finalizeHex();
+    const auto leaf = objects / digest.substr(0, 2) / digest;
+    download::LoaderDownload::Config cfg;
+    cfg.name = "deferred objects";
+    cfg.objects = {objects.string(), {server.url("/objects/")}, digest + "4", 1, true};
+    auto queued = engine.reserveTask(cfg);
+    assert(queued && !queued->prepared() && queued->files().empty());
+    assert(queued->progressSnapshot().files_total == 1 && !fs::exists(base));
+    assert(engine.cancelTask(queued->taskId()));
+    waitForSettled(queued);
+    assert(queued->state() == LoadState::Aborted && !engine.startTask(queued->taskId()));
+    assert(!engine.resumeTask(queued->taskId()) && !fs::exists(base));
+    purgeSettled(engine, queued->taskId());
+    auto denied = [&](download::LoaderDownload::Config invalid) {
+        auto task = engine.reserveTask(std::move(invalid));
+        assert(task && task->state() == LoadState::Waiting && !task->prepared());
+        assert(engine.startTask(task->taskId()));
+        waitForSettled(task);
+        assert(task->state() == LoadState::Failed && task->error());
+        assert(!engine.resumeTask(task->taskId()) && !engine.retryFailedFiles(task->taskId(), {}));
+        assert(engine.deleteTaskFiles(task->taskId()) == 0);
+        purgeSettled(engine, task->taskId());
+    };
+    auto malformed = cfg;
+    malformed.objects.count = 2;
+    denied(malformed);
+    malformed.objects.rows += "\n" + digest + "4";
+    denied(malformed);
+    malformed.objects.rows = digest + "4\n" + std::string(40, 'z') + "4";
+    denied(malformed);
+    auto misplaced = config("outside", base, root / "outside.jar");
+    denied(misplaced);
+    auto aliases = config("aliases", base, base / "common");
+    aliases.files.push_back(aliases.files[0]);
+    aliases.files.back().local_path = (base / "sub" / ".." / "common").string();
+    denied(aliases);
+    auto owner = engine.createTask(config("owner", objects, leaf));
+    assert(owner->state() == LoadState::Waiting);
+    denied(cfg);
+    assert(server.success_requests == 0 && !fs::exists(base));
+    assert(engine.cancelTask(owner->taskId()));
+    purgeSettled(engine, owner->taskId());
+
+    // 与 McDownloader 一样，由业务方先准备可信根。引擎只可在其内部创建缺失的前缀目录。
+    fs::create_directories(objects);
+    // 经过真实 HTTP、SHA-1、落盘、进度终态以及第二次复用。分母和计数在首次 tick 前也准确。
+    for (int pass = 0; pass < 2; ++pass) {
+        auto task = engine.reserveTask(cfg);
+        std::atomic<int> callbacks{0};
+        task->setOnComplete([&](bool success, bool aborted, auto error, const auto& p) {
+            if (error) std::cerr << "object transfer: " << error->toString() << std::endl;
+            assert(success && !aborted && !error && p.files_done == 1 && p.bytes_done == 4);
+            ++callbacks;
+        });
+        assert(engine.startTask(task->taskId()));
+        waitForSettled(task);
+        assert(task->state() == LoadState::Finished && callbacks == 1);
+        const auto snapshot = task->progressSnapshot();
+        assert(snapshot.files_total == 1 && snapshot.files_done == 1 && snapshot.overall_progress == 1);
+        assert(snapshot.bytes_total == 4 && snapshot.bytes_done == 4 && snapshot.speed_bps == 0);
+        assert(readFixtureFile(leaf) == "ssss" && server.success_requests == 1);
+        purgeSettled(engine, task->taskId());
+    }
+    // 前缀恰好与摘要一致的目录也不能通过链接读写外部文件。
+    fs::rename(leaf.parent_path(), base / "original");
+    const auto outside = base / "elsewhere";
+    write(outside / digest, "USER");
+    fs::create_directory_symlink(outside, leaf.parent_path());
+    auto linked = engine.reserveTask(cfg);
+    assert(engine.startTask(linked->taskId()));
+    waitForSettled(linked);
+    assert(linked->state() == LoadState::Failed && readFixtureFile(outside / digest) == "USER");
+    assert(server.success_requests == 1);
+    purgeSettled(engine, linked->taskId());
+    // 取消与解析/构造并发。正在建批的文件不可见，取消必须能等到线程退出和所有权释放。
+    auto many = cfg;
+    many.objects.root = (root / "cancel-prepare" / "assets" / "objects").string();
+    many.objects.rows.clear();
+    many.objects.count = 5404;
+    for (size_t n = 0; n < many.objects.count; ++n) {
+        const auto text = std::to_string(n);
+        download::Sha1 key;
+        key.update(text.data(), text.size());
+        if (n) many.objects.rows += '\n';
+        many.objects.rows += key.finalizeHex() + "4";
+    }
+    for (int i = 0; i < 4; ++i) {
+        auto task = engine.reserveTask(many);
+        assert(engine.startTask(task->taskId()));
+        if (i) std::this_thread::yield();
+        assert(task->progressSnapshot().files_total == 5404);
+        assert(engine.cancelTask(task->taskId()));
+        waitForSettled(task);
+        assert(task->state() == LoadState::Aborted);
+        assert(task->files().empty() || task->files().size() == 5404);
+        purgeSettled(engine, task->taskId());
+    }
+    // 三路启动共享原有线程屏障。已存在 539 个对象，最后一个通过真实 HTTP 补齐。
+    // 最后一件已存在但等长损坏，只有实际核验摘要才能触发下载。
+    auto cached = cfg;
+    const auto cache_root = base / "parallel" / "assets" / "objects";
+    cached.objects.root = cache_root.string();
+    cached.objects.count = 540;
+    cached.objects.rows.clear();
+    for (size_t i = 0; i + 1 < cached.objects.count; ++i) {
+        const std::string payload = std::to_string(1000 + i);
+        download::Sha1 key;
+        key.update(payload.data(), payload.size());
+        const std::string hash = key.finalizeHex();
+        write(cache_root / hash.substr(0, 2) / hash, payload);
+        cached.objects.rows += hash + "4\n";
+    }
+    const auto replace = cache_root / digest.substr(0, 2) / digest;
+    write(replace, "FAIL");
+    cached.objects.rows += digest + "4";
+    for (int round = 0; round < 3; ++round) {
+        auto real = engine.reserveTask(cached);
+        std::atomic<int> callbacks{0};
+        real->setOnComplete([&](bool ok, bool aborted, auto error, const auto& p) {
+            if (ok) assert(!aborted && !error && p.files_done == 540 && p.bytes_done == 2160);
+            ++callbacks;
+        });
+        assert(engine.startTask(real->taskId()));
+        if (round == 1) {
+            // 允许并发检查先完成。逻辑终态可能先于回调/线程退出，收敛后只能结算一次。
+            for (int spin = 0; spin < 2000 && !real->prepared(); ++spin) std::this_thread::yield();
+            engine.cancelTask(real->taskId());
+        }
+        waitForSettled(real);
+        assert(callbacks == 1);
+        if (round != 1) {
+            assert(real->state() == LoadState::Finished);
+            const auto progress = real->progressSnapshot();
+            assert(progress.verified_files == 540 && progress.verified_bytes == 2160);
+            assert(progress.cached_bytes == (round == 0 ? 2156 : 2160));
+            assert(progress.received_bytes == (round == 0 ? 4 : 0));
+            assert(real->runtimeCount() == (round == 0 ? 1 : 0));
+            assert(real->activeFiles().empty());
+        }
+        assert(readFixtureFile(replace) == "ssss" && server.success_requests == 2);
+        purgeSettled(engine, real->taskId());
+    }
+    // 还未分配传输对象就取消时，局部重试只检查被选中的一件。其余空槽仍算取消，
+    // 不能替用户整批重试、报告全部成功或永久停在 Loading。之后重试剩余件可以正常交付。
+    {
+        auto job = engine.reserveTask(cached);
+        cancel_at_admission.store(job->taskId());
+        assert(engine.startTask(job->taskId()));
+        waitForSettled(job);
+        assert(cancel_at_admission.load() == 0 && job->state() == LoadState::Aborted && job->runtimeCount() == 0);
+        assert(!engine.retryFailedFiles(job->taskId(), { (base / "not-in-this-task").string() }));
+        assert(engine.retryFailedFiles(job->taskId(), { replace.string() }));
+        waitForSettled(job);
+        auto p = job->progressSnapshot();
+        assert(job->state() == LoadState::Aborted && p.execution_epoch == 2 && p.verified_files == 1);
+        assert(p.cached_bytes == 4 && p.received_bytes == 0 && p.files_done == 540);
+        assert(engine.retryFailedFiles(job->taskId(), {}));
+        waitForSettled(job);
+        p = job->progressSnapshot();
+        assert(job->state() == LoadState::Finished && p.execution_epoch == 3 && p.verified_files == 540);
+        assert(p.cached_bytes == 2160 && p.received_bytes == 0 && job->runtimeCount() == 0);
+        assert(server.success_requests == 2);
+        purgeSettled(engine, job->taskId());
+        std::cout << "PASS partial retry of unclaimed objects after interrupted preparation" << std::endl;
+    }
+    // 使用生产桥相同的控制入口。取消可先于建批返回，终态仍由后台发出，原执行未收敛绝不放行。
+    for (int round = 0; round < 2; ++round) {
+        auto job = engine.reserveTask(cached);
+        std::atomic<int> results{0}, hints{0};
+        const auto caller = std::this_thread::get_id();
+        job->setOnExecutionSettled([&](const download::TaskProgress& notice) {
+            assert(notice.execution_settled && notice.execution_epoch == 1);
+            ++hints;
+        });
+        job->setOnComplete([&](bool success, bool aborted, auto error, const auto& progress) {
+            assert(std::this_thread::get_id() != caller && !error);
+            assert((success || aborted) && !engine.purgeTask(job->taskId()));
+            assert(!engine.observedSettled(job->taskId(), progress.execution_epoch));
+            ++results;
+        });
+        assert(engine.startTask(job->taskId()));
+        if (!round) {
+            assert(engine.requestCancel(job->taskId()));
+            assert(engine.requestCancel(job->taskId()));
+        }
+        waitForSettled(job);
+        assert(results == 1 && (round == 0 || job->state() == LoadState::Finished));
+        for (int i = 0; i < 400 && !hints.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        assert(hints > 0 && engine.observedSettled(job->taskId(),1));
+        assert(!engine.observedSettled(job->taskId(),2));
+        assert(!engine.requestPurge(job->taskId()));
+        for (int i = 0; i < 400 && engine.getTask(job->taskId()); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        assert(!engine.getTask(job->taskId()));
+        // 等后台通知彻底退出，避免测试捕获的局部引用在 Lambda 执行时销毁。
+        for (int i=0; i<400 && hints.load()<2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        assert(hints == 2);
+    }
+    std::cout << "PASS asynchronous bridge control, terminal callback guard, settled event and deferred reclamation" << std::endl;
+    std::cout << "PASS bounded asset verification, same-size corruption, cancellation and warm reuse" << std::endl;
+    std::cout << "PASS deferred admission, cancellation, conflicts, aliases, HTTP, verified cache and snapshots" << std::endl;
 }
 
 /** 自动回收与维护预占可并发；暂时冲突必须保持终态，稍后才可获得新 Waiting owner。 */
@@ -437,6 +668,46 @@ static void startupHttpBarrier(download::DownloadEngine& engine, const fs::path&
     assert(next->state() == download::LoadState::Waiting && !engine.getTask(task->taskId()));
     engine.cancelTask(next->taskId()); purgeSettled(engine, next->taskId());
     std::cout << "PASS real HEAD startup blocks reclaim and cleanup until native execution exits" << std::endl;
+}
+
+/** 旧 Maven 件缺少摘要：200 错误页与只有文件头的传输都不得替换原件，成功后可直接复用。 */
+static void legacyJarDelivery(download::DownloadEngine& engine, const fs::path& root) {
+    // Python zipfile 生成的单文件 STORE 归档，含 EOCD 注释。按长度取值，不能丢掉内嵌 NUL。
+    constexpr char sample[] =
+        "\x50\x4b\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x21\x50\x2d\xd9\x36\xd7"
+        "\x02\x00\x00\x00\x02\x00\x00\x00\x05\x00\x00\x00\x78\x2e\x74\x78\x74\x4f"
+        "\x4b\x50\x4b\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x21\x50\x2d"
+        "\xd9\x36\xd7\x02\x00\x00\x00\x02\x00\x00\x00\x05\x00\x00\x00\x00\x00\x00"
+        "\x00\x00\x00\x00\x00\x80\x01\x00\x00\x00\x00\x78\x2e\x74\x78\x74\x50\x4b"
+        "\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00\x33\x00\x00\x00\x25\x00\x00\x00"
+        "\x06\x00\x7a\x69\x70\x2d\x6f\x6b";
+    const std::string jar(sample, sizeof(sample) - 1);
+    const auto target = root / "legacy.jar";
+    write(target, "previous");
+    for (const auto& bytes : {std::string("<html>edge error</html>"), jar.substr(0, 4), jar.substr(0, jar.size() - 1), jar}) {
+        StatusHttpFixture server(bytes, "127.0.0.1");
+        auto cfg = config("legacy jar verify", root, target);
+        cfg.files[0].urls = {server.url("/ok")};
+        cfg.files[0].check.expected_size = -1;
+        cfg.files[0].check.require_jar = true;
+        auto task = engine.createTask(cfg);
+        assert(engine.startTask(task->taskId()));
+        waitForSettled(task);
+        const bool valid = bytes == jar;
+        assert(task->state() == (valid ? download::LoadState::Finished : download::LoadState::Failed));
+        assert(readFixtureFile(target) == (valid ? jar : "previous"));
+        if (!valid) engine.deleteTaskFiles(task->taskId());
+        purgeSettled(engine, task->taskId());
+        if (valid) {
+            const int calls = server.success_requests.load();
+            auto cached = engine.createTask(cfg);
+            assert(engine.startTask(cached->taskId()));
+            waitForSettled(cached);
+            assert(cached->state() == download::LoadState::Finished && server.success_requests == calls);
+            purgeSettled(engine, cached->taskId());
+        }
+    }
+    std::cout << "PASS legacy JAR: HTTP 200 body, structural check, atomic publish and reuse" << std::endl;
 }
 
 /** 失败清理只删除实际 staging 收据；旧 final 与后来替换的用户 part 都须保留。 */
@@ -1033,6 +1304,7 @@ static void terminationErrorCopy() {
 
 int main(int argc, char** argv) {
     // 定向入口运行同一生产核心和正式用例，便于小修验证；默认仍运行完整既有回归。
+    const bool preparation_only = argc == 3 && std::string(argv[2]) == "--preparation-only";
     const bool unknown_size_only = argc == 3 && std::string(argv[2]) == "--unknown-size-only";
     const bool metadata_only = argc == 3 && std::string(argv[2]) == "--metadata-only";
     const bool relay_only = argc == 3 && std::string(argv[2]) == "--relay-only";
@@ -1043,7 +1315,7 @@ int main(int argc, char** argv) {
     const bool cold_source_race_only = argc == 3 && std::string(argv[2]) == "--cold-source-race-only";
     const bool cold_source_yield_only = argc == 3 && std::string(argv[2]) == "--cold-source-yield-only";
     const bool cold_source_reverse_only = argc == 3 && std::string(argv[2]) == "--cold-source-reverse-only";
-    assert(argc == 2 || unknown_size_only || metadata_only || relay_only || redirect_url_only || transport_only || callback_rebalance_only || transfer_probe_only || cold_source_race_only || cold_source_yield_only || cold_source_reverse_only);
+    assert(argc == 2 || preparation_only || unknown_size_only || metadata_only || relay_only || redirect_url_only || transport_only || callback_rebalance_only || transfer_probe_only || cold_source_race_only || cold_source_yield_only || cold_source_reverse_only);
     fs::path parent = fs::absolute(argv[1]).lexically_normal();
     assert(parent != parent.root_path());
     fs::path root = parent / ("native-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
@@ -1089,6 +1361,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (transport_only) {
+        legacyJarDelivery(engine, root);
         // 只选择既有真实网络/文件用例，保留全部原断言；full仍独立验证持目录FD改名等
         // 平台文件系统契约。此入口可在Drvfs上检验正文、错误、Range、取消及资源收敛。
         for (size_t size : {size_t(4096), size_t(3 * 1024 * 1024)}) {
@@ -1126,6 +1399,13 @@ int main(int argc, char** argv) {
         engine.shutdown();
         return 0;
     }
+    if (preparation_only) {
+        unknown_size_cases::pausedKnownPrefix(engine, root);
+        deferredPreparation(engine, root);
+        engine.shutdown();
+        fs::remove_all(root);
+        return 0;
+    }
     if (unknown_size_only) {
         runUnknownSizeCases(engine, root);
         engine.shutdown();
@@ -1142,6 +1422,8 @@ int main(int argc, char** argv) {
     fileTaskIdentity(engine, root);
     startupCallbackBarrier(engine, root);
     startupHttpBarrier(engine, root);
+    deferredPreparation(engine, root);
+    unknown_size_cases::pausedKnownPrefix(engine, root);
     metadataTrustedParent(root);
     unknownSizeStartsAfterFirstSource(engine, root);
     oversizedHeadNeverReachesStorage(engine, root);
@@ -1193,6 +1475,7 @@ int main(int argc, char** argv) {
     verifiedExistingArtifact(engine, root);
     verifiedExistingArtifact(engine, root, true);
     connectionFailureStillChangesFamily(engine, root);
+    legacyJarDelivery(engine, root);
     cleanupPreservesForeignFiles(engine, root);
     runTransportPolicyCases(engine, root);
     runSourceContributionCases(engine, root);

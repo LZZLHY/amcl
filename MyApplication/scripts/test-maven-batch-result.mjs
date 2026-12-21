@@ -24,7 +24,7 @@ function libraries(count = 18) {
  * 均来自生产 DownloadManager。每组独占模块缓存、单例及 Native 注册表，不复用旧终态。
  * outcomes 是 successive Native task 的结果，避免第二轮重试继承首轮故障。
  */
-function harness(outcomes = [{ success: true }], extra = {}) {
+function harness(outcomes = [{ success: true }], extra = {}, scheduling = {}) {
   const bindings = {
     commons: { AppLogger: log, LogTags: { MOD_MAVEN: 'MavenUtils' },
       LOG_DOMAIN_MODLOADER: 0, BMCLAPI_BASE: 'https://bmclapi2.bangbang93.com',
@@ -33,7 +33,7 @@ function harness(outcomes = [{ success: true }], extra = {}) {
     '@kit.CryptoArchitectureKit': { cryptoFramework: {} },
     ...extra,
   };
-  const load = loader(bindings);
+  const load = loader(bindings, scheduling);
   const DM = load('feature_core/src/main/ets/download/DownloadManager.ets');
   const Maven = load('feature_core/src/main/ets/modloader/MavenUtils.ets');
   const Builder = load('feature_core/src/main/ets/modloader/MavenSpecBuilder.ets');
@@ -83,7 +83,7 @@ function harness(outcomes = [{ success: true }], extra = {}) {
   const manager = new DM.DownloadManager();
   manager.caBundleInitialized_ = true;
   DM.DownloadManager._instance = manager;
-  return { Maven, Builder, DM, manager, records, cancellations, load };
+  return { Maven, Builder, DM, manager, records, cancellations, load, engine };
 }
 
 /** 断言批量输入条目数守恒；failedNames按坐标去重，失败计数仍覆盖每个重复输入。 */
@@ -259,6 +259,105 @@ function pass(name) { cases.push(name); console.log('PASS: ' + name); }
   assert.equal(spec.check.size, 22); assert.equal(spec.check.sha1, 'a'.repeat(40));
   assert.deepEqual(Array.from(spec.urls), ['https://private.invalid/fixture.jar?rev=1']);
   pass('旧单库API仅委托Native并等待release，再执行原只读JAR门，不提前删除目标');
+}
+// 共享库存仅提供候选，不把文件名和大小当成内容证明。模拟系统 I/O 时仍执行
+// 真实的坐标解析、摘要地址准入、并行收敛、私有副本核验以及最终下载规格编译。
+{
+  const shared='/games/libraries',sandbox='/private/owner/libraries',content=new Map(),dirs=new Set([shared,sandbox]);
+  const good='a'.repeat(40),bad='b'.repeat(40),queries=[];
+  let linked='',corrupt=false,active=0,peak=0,late=false;
+  const io={
+    accessSync:p=>content.has(p)||dirs.has(p),mkdir:async p=>dirs.add(p),
+    lstat:async p=>{if(!io.accessSync(p))throw Error('missing');return {size:22,isSymbolicLink:()=>p===linked,
+      isFile:()=>content.has(p),isDirectory:()=>dirs.has(p)};},
+    async copyFile(a,b){assert.ok(a.startsWith(shared+'/')&&b.startsWith(sandbox+'/'));content.set(b,corrupt?bad:content.get(a));},
+    async rename(a,b){assert.ok(!content.has(b));content.set(b,content.get(a));content.delete(a);},
+    async unlink(p){assert.ok(p.startsWith(sandbox+'/'));content.delete(p);}
+  };
+  let now=Date.now();
+  const h=harness(undefined,{'@kit.CoreFileKit':{fileIo:io}},{Date:class extends Date {static now(){return now;}}});
+  h.engine.hashLibrary=async p=>content.get(p);
+  h.manager.fetchTextEx=async (url,mirrors,timeout,headers,limit)=>{
+    queries.push({url,mirrors,timeout,headers,limit});active++;peak=Math.max(peak,active);
+    try{await new Promise(resolve=>setTimeout(resolve,10));late=true;return {statusCode:200,body:good+'\n'};}
+    finally{active--;}
+  };
+  const lib=name=>({name,url:'https://maven.fabricmc.net/'});
+  const list=[lib('net.fabricmc:intermediary:1.21.1'),lib('net.fabricmc:fabric-loader:0.20.1'),
+    {...lib('org.ow2.asm:asm:9.10.1'),size:22,sha1:good}];
+  function prepare(item){
+    const rel=h.Maven.mavenToRelativePath(item.name),p=shared+'/'+rel;
+    for(let j=p.lastIndexOf('/');j>shared.length;j=p.lastIndexOf('/',j-1))dirs.add(p.slice(0,j));
+    content.set(p,good);return p;
+  }
+  const paths=list.map(prepare);
+  const stage=(items,check=()=>{})=>h.Maven.stageFabricLibraries(items,sandbox,shared,'1.21.1','0.20.1',check);
+  assert.equal(await stage(list),3);assert.equal(peak,2);assert.equal(queries.length,2);
+  assert.ok(queries.every(v=>v.url.startsWith('https://maven.fabricmc.net/net/fabricmc/')&&v.url.endsWith('.jar.sha1')&&v.timeout===3&&v.limit===256&&v.mirrors.length===0));
+  assert.ok(h.Builder.buildSpecsForLibs(list,sandbox).specs.every(spec=>spec.check.sha1===good));
+  for(const src of paths){assert.equal(content.get(src),good);assert.equal(content.get(src.replace(shared,sandbox)),good);content.delete(src.replace(shared,sandbox));}
+  content.set(paths[0],bad);assert.equal(await stage([list[0]]),0);assert.equal(content.get(paths[0]),bad);
+  content.set(paths[0],good);linked=shared+'/net/fabricmc';assert.equal(await stage([list[0]]),0);linked='';
+  corrupt=true;assert.equal(await stage([list[0]]),0);corrupt=false;assert.ok(![...content.keys()].some(p=>p.startsWith(sandbox)));
+  assert.equal(await stage([list[0],list[0]]),0);
+  assert.equal(await stage([{...list[0],sha1:undefined,url:'https://example.invalid/private/'}]),0);assert.equal(queries.length,2);
+  assert.equal(await stage([lib('net.fabricmc:intermediary:1.21.2')]),0);assert.equal(queries.length,2);
+  // 同一平板换代理后，第二个安装重新读取的 profile 不一定含摘要。只要官方摘要仍有效，
+  // 两份文件都必须复核，严禁重用第一次安装的对象或依赖元数据请求再次成功。
+  const fetch=h.manager.fetchTextEx;
+  let offlineQueries=0;
+  h.manager.fetchTextEx=async()=>{offlineQueries++;throw Error('sidecar network down');};
+  const fresh=()=>list.slice(0,2).map(row=>lib(row.name));
+  const clearCopies=()=>paths.forEach(src=>content.delete(src.replace(shared,sandbox)));
+  now+=15*60*1000;
+  const again=fresh();
+  assert.equal(await stage(again),2);assert.equal(offlineQueries,0);
+  assert.ok(h.Builder.buildSpecsForLibs(again,sandbox).specs.every(spec=>spec.check.sha1===good));
+  clearCopies();
+  assert.equal(await stage([{...fresh()[0],sha1:bad}]),0);
+  assert.equal(await stage([{...fresh()[0],sha1:'invalid'}]),0);
+  corrupt=true;assert.equal(await stage([fresh()[0]]),0);corrupt=false;
+  assert.equal(offlineQueries,0);assert.ok(![...content.keys()].some(p=>p.startsWith(sandbox)));
+  content.set(paths[0],bad);assert.equal(await stage([fresh()[0]]),0);content.set(paths[0],good);
+  assert.ok(!content.has(paths[0].replace(shared,sandbox)));
+  // 命中不能滑动续期。上次服务不可达、时钟回拨、不同坐标都要重新拿官方依据。
+  const previousQueries=offlineQueries;
+  now+=15*60*1000;
+  assert.equal(await stage([fresh()[1]]),0);assert.equal(offlineQueries,previousQueries+1);
+  h.manager.fetchTextEx=fetch;
+  assert.equal(await stage(fresh()),2);clearCopies();
+  const count=queries.length;
+  now-=1000;
+  assert.equal(await stage(fresh()),2);clearCopies();assert.equal(queries.length,count+2);
+  const other=lib('net.fabricmc:fabric-loader:0.20.2');prepare(other);
+  assert.equal(await h.Maven.stageFabricLibraries([other],sandbox,shared,'1.21.1','0.20.2',()=>{}),1);
+  assert.equal(queries.length,count+3);assert.ok(queries.at(-1).url.endsWith('/0.20.2/fabric-loader-0.20.2.jar.sha1'));
+  now+=31*60*1000;
+  pass('Fabric sidecar reuse survives network loss only for the same verified bytes, authority and bounded lifetime');
+  let calls=0;late=false;
+  await assert.rejects(stage([lib(list[0].name),lib(list[1].name)],()=>{if(++calls===2)throw Error('cancelled');}),/cancelled/);
+  assert.equal(active,0);assert.ok(late);assert.equal(content.get(paths[0]),good);
+  h.manager.fetchTextEx=async()=>{throw Error('timeout');};
+  assert.equal(await stage([lib(list[1].name)]),0);
+  assert.ok(![...content.keys()].some(p=>p.endsWith('.amcl-fabric-copy')));
+  pass('Fabric verifies shared copies and exact sidecars, rejects unsafe or changed bytes and joins on cancellation');
+  // 限定内存上限。可变版本、来自 profile 的值和校验失败的副本不能让下一次安装跳过请求。
+  const unknownVersion=async (suffix,sha1=undefined)=>{
+    const item={...lib('net.fabricmc:fabric-loader:'+suffix),sha1};
+    const src=prepare(item);
+    const hits=await h.Maven.stageFabricLibraries([item],sandbox,shared,'1.21.1',suffix,()=>{});
+    content.delete(src.replace(shared,sandbox));return hits;
+  };
+  let officialQueries=0;
+  h.manager.fetchTextEx=async()=>{officialQueries++;return {statusCode:200,body:good};};
+  assert.equal(await unknownVersion('1.0-SNAPSHOT'),1);assert.equal(await unknownVersion('1.0-SNAPSHOT'),1);
+  assert.equal(await unknownVersion('0.21.0',good),1);
+  corrupt=true;assert.equal(await unknownVersion('0.21.0'),0);corrupt=false;
+  assert.equal(await unknownVersion('0.21.0'),1);assert.equal(officialQueries,4);
+  for(let n=1;n<=32;n++)assert.equal(await unknownVersion('0.21.'+n),1);
+  assert.equal(await unknownVersion('0.21.32'),1);assert.equal(officialQueries,36);
+  assert.equal(await unknownVersion('0.21.0'),1);assert.equal(officialQueries,37);
+  pass('Fabric verified sidecars exclude changing versions, unverified copies and profile-only hashes and evict old entries');
 }
 await new Promise(resolve => setTimeout(resolve, 10));
 console.log('Maven batch result regression passed: ' + cases.length + ' groups');

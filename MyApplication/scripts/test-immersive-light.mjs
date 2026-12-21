@@ -8,19 +8,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
-import { PROJECT_ROOT, assertExternalOutputPath } from './lib/workspace-paths.mjs';
-import { loadActionComponent } from './lib/unified-actions-fixture.mjs';
+import { PROJECT_ROOT, assertExternalOutputPath, resolveWorkspacePath } from './lib/workspace-paths.mjs';
+import { verifySkillCases } from './lib/skill-business-check.mjs';
+import { loadActionComponent, actionUiReceiver } from './lib/unified-actions-fixture.mjs';
 
 const index = process.argv.indexOf('--output');
-if (index < 0) throw new Error('请通过 --output 指定外置证据目录');
-const output = assertExternalOutputPath(process.argv[index + 1]);
+const output = assertExternalOutputPath(index < 0 ? resolveWorkspacePath('run','immersive-light') : process.argv[index + 1]);
 fs.mkdirSync(output, { recursive: true });
 const startedAt = new Date().toISOString(), passed = [];
 const pass = name => { passed.push(name); console.log('PASS ' + name); };
 const sourcePaths = ['commons/src/main/ets/common/DockLight.ets', 'commons/src/main/ets/common/ImmersiveLight.ets',
   'feature_system/src/main/ets/PreferenceManager.ets', 'entry/src/main/ets/components/ImmersiveLightRuntime.ets',
   'entry/src/main/ets/components/ImmersiveTitleScaffold.ets', 'entry/src/main/ets/components/ImmersiveLightSettings.ets',
-  'entry/src/main/ets/pages/tabs/SettingsTab.ets', 'entry/src/main/ets/pages/Index.ets'];
+  'entry/src/main/ets/pages/tabs/SettingsTab.ets', 'entry/src/main/ets/pages/Index.ets',
+  'entry/src/main/ets/launcherskill/ConfirmedSettings.ets', 'entry/src/main/ets/pages/tabs/SettingsCatalog.ets'];
 const sourceHashes = () => Object.fromEntries(sourcePaths.map(file => [file,
   createHash('sha256').update(fs.readFileSync(path.join(PROJECT_ROOT, file))).digest('hex')]));
 const initialHashes = sourceHashes();
@@ -42,11 +43,22 @@ for (const mode of Object.values(M)) {
   assert.equal(result.enabled, mode !== M.OFF);
   assert.equal(result.navigationMode, mode === M.OFF ? M.AUTO : mode);
   assert.equal(result.bottomBar, true); assert.equal(result.titleButtons, false);
+  assert.equal(result.collapseOnScroll,true); assert.equal(result.autoHide,false);
 }
 for (const raw of ['', '{}', 'null', '{"version":2}', '{"version":1,"enabled":true,"navigationMode":"off","bottomBar":true,"titleButtons":true}']) {
   assert.equal(decode(raw).enabled, false);
+  assert.equal(decode(raw).collapseOnScroll,false,'损坏或不认识的配置仍使用安全常驻状态');
 }
 const selected = new Preferences(); selected.titleButtons = true; selected.navigationMode = M.EXQUISITE;
+const originalV1 = '{"version":1,"enabled":true,"navigationMode":"exquisite","bottomBar":true,"titleButtons":true}';
+assert.equal(new Preferences().collapseOnScroll,true,'未设置时默认横屏上滑收起');
+assert.deepEqual(decode(originalV1), selected, '旧记录补上默认的横屏收起，材质、模块和定时隐藏不受影响');
+assert.equal(decode(encode({ ...selected,collapseOnScroll:false })).collapseOnScroll,false,'显式关闭不能被默认值覆盖');
+for (const fields of [{autoHideSeconds:0},{autoHideSeconds:'10'},{autoHideSeconds:12},
+  {collapseOnScroll:1},{autoHide:null}]) {
+  assert.throws(() => encode({...selected,...fields}), /无效/);
+  assert.equal(decode(JSON.stringify({...selected,...fields})).autoHide,false);
+}
 assert.deepEqual(decode(encode(selected)), selected);
 const disabled = copy(selected); disabled.enabled = false;
 assert.equal(resolve(disabled, Module.BOTTOM_BAR, true, true), M.OFF);
@@ -81,6 +93,8 @@ const PreferenceManager = makePureEtsLoader({ commons,
 const context = { preferencesDir: '/light-controls' }, a = new PreferenceManager(context), b = new PreferenceManager(context);
 const data = storage();
 assert.equal(a.immersiveLightPreferences.navigationMode, M.GENTLE);
+assert.equal(a.immersiveLightPreferences.collapseOnScroll,true);
+assert.equal(a.strictImmersiveLight().collapseOnScroll,true);
 assert.equal(data.cache.has(key), false, '读取迁移不应提前标记新记录已保存');
 let release;
 data.steps.push(() => new Promise(resolve => { release = resolve; }));
@@ -178,18 +192,52 @@ settings.preferences = requests.at(-1); settings.requestTitleButtons_(false); as
 settings.requestEnabled_(true); settings.preferences = requests.at(-1);
 settings.requestBottomBar_(false); assert.equal(settings.preferences.bottomBar, true);
 settings.saving = true; settings.requestNavigationMode_(M.AUTO); assert.equal(requests.length, 3);
+settings.requestBehavior_('autoHide','on'); assert.equal(requests.length,3);
+settings.saving = false; settings.hasPresets = false;
+settings.requestBehavior_('autoHide','on'); assert.equal(requests.length,3);
+settings.hasPresets = true; settings.requestBehavior_('autoHideSeconds','30'); assert.equal(requests.length,3);
+settings.requestBehavior_('autoHide','on'); assert.equal(settings.preferences.autoHide,false);
+settings.preferences = requests.at(-1); settings.requestBehavior_('autoHideSeconds','30');
+assert.equal(requests.at(-1).autoHideSeconds,30); assert.equal(requests.at(-1).collapseOnScroll,true);
 const settingsCatalog = load('entry/src/main/ets/pages/tabs/SettingsCatalog.ets');
+// 运行真实设置行声明。按钮拥有唯一交互，滑块只渲染确认态，文字和开关不各自反转一次。
+const visual=actionUiReceiver();
+const DockControls=loadActionComponent('entry/src/main/ets/components/ImmersiveLightSettings.ets','ImmersiveLightSettings',{
+  methods:['BehaviorContent_','DockSwitch_','requestBehavior_','dockOn_'],render:true,
+  globals:{...visual.globals,Color:colors,TextAlign:{Center:'center'},ToggleType:{Switch:'switch'},
+    Toggle:visual.globals.Image,AccessibilityRoleType:{SWITCH:'switch'}},
+  dependencies:{commons:common,'./SettingsPrimitives':{SettingsDivider:visual.globals.Row,SettingsHint:visual.globals.Text}}});
+const controls=new DockControls(), actions=[];
+Object.assign(controls,{theme,hasPresets:true,saving:false,preferences:new Preferences(),onChange:next=>actions.push(next)});
+const draw=()=>{visual.clear();controls.BehaviorContent_();return id=>visual.records.find(r=>r.modifiers.id?.[0]===id)?.modifiers;};
+for(const [id,field] of [['dock-auto-hide','autoHide'],['dock-collapse-on-scroll','collapseOnScroll']]){
+  const initial=controls.preferences[field];
+  for(const on of [!initial,initial,!initial,initial]){
+    const find=draw(), row=find(id),indicator=find(id+'-indicator');
+    assert.equal(row.accessibilityRole[0],'switch');assert.equal(row.accessibilityChecked[0],!on);
+    assert.equal(indicator.hitTestBehavior[0],'HitTestMode.None');assert.equal(indicator.focusable[0],false);
+    assert.equal(indicator.onChange,undefined);assert.equal(indicator.onClick,undefined);
+    assert.equal(find('dock-hide-delay-10').enabled[0],controls.preferences.autoHide);
+    const prior=actions.length;row.onClick[0]();assert.equal(actions.length,prior+1);
+    assert.equal(actions.at(-1)[field],on);assert.equal(controls.preferences[field],!on);
+    controls.preferences=actions.at(-1);
+  }
+}
+controls.saving=true;const blocked=draw()('dock-auto-hide');assert.equal(blocked.enabled[0],false);
+blocked.onClick[0]();assert.equal(actions.length,8);
+pass('底部栏开关整行接收单次操作，滑块不抢事件，关闭时保留置灰时长与行位');
 const Tab = component('entry/src/main/ets/pages/tabs/SettingsTab.ets', 'SettingsTab', { commons: { ...common,
   ...load('commons/src/main/ets/common/device/DeviceProfile.ets'), ...load('commons/src/main/ets/common/SheetSizes.ets'),
   ...load('commons/src/main/ets/common/Theme.ets'), JDK_AUTO: 'auto',
   DistributionPolicy: { isStore: () => true, allowPublisherServices: () => false },
   DiagnosticPolicy: { hasTestHooks: () => false }, DeviceProfile: { isPC: () => false } },
-  // 本组只执行设置分区与返回订阅；其余业务入口显式隔离，误走它们会因缺少能力直接失败。
+  // 分区、光感读写和返回订阅走生产方法。无关的开发诊断路由不得被触发。
   'entry/ProductDeveloperSettings': { developerToolRoute() { assert.fail('光感设置不应触发开发诊断路由'); } },
   '../../launcherskill/LauncherSkillBus': load('entry/src/main/ets/launcherskill/LauncherSkillBus.ets'),
   '../../launcherskill/SettingsSkillValues': load('entry/src/main/ets/launcherskill/SettingsSkillValues.ets'),
   'entry/ProductBuildProfile': { ProductBuildProfile: { product: 'default' } },
   '../../components/TouchLearningStore': {}, '@kit.ArkUI': {}, '@kit.AbilityKit': {},
+  '../../components/LayerRetreatPolicy': load('entry/src/main/ets/components/LayerRetreatPolicy.ets'),
   // 设置栏目从设备 API 级别生成可见项；本组在受支持的 API 20 环境验证进入与返回。
   '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion: 20 } },
   '@kit.PerformanceAnalysisKit': {}, './SettingsCatalog': settingsCatalog,
@@ -205,7 +253,54 @@ tab.activeSection = 'appearance'; tab.visible = false; tab.syncSectionBack_();
 assert.equal(backHandler, undefined); assert.equal(stale(), false);
 tab.canRunGame = false; tab.settingsQuery = '光感';
 assert.ok(tab.visibleSections_().some(section => section.id === 'appearance'));
-tab.visible = true; tab.syncSectionBack_(); tab.aboutToDisappear(); assert.equal(backHandler, undefined);
+tab.visible = true; tab.syncSectionBack_();
+const covers=[]; tab.onDockCovered=blocked=>covers.push(blocked);
+tab.showSettingsSheet=true; tab.notifyDockCover_(); tab.showSettingsSheet=false; tab.notifyDockCover_();
+assert.deepEqual(covers,[true,false]);
+// 真实入口经确认存储回读。断言旧记录缺键、产品拒绝、写失败、时间白名单及两开关互不覆盖。
+const {readConfirmedSetting}=makePureEtsLoader({ commons,update:{},feature_system:{PreferenceManager} })(
+  'entry/src/main/ets/launcherskill/ConfirmedSettings.ets');
+const cfg = {preferencesDir:'/light-actions'}, persisted=storage(cfg.preferencesDir);
+persisted.cache.set(key,originalV1); persisted.disk.set(key,originalV1);
+const manager=new PreferenceManager(cfg);
+assert.deepEqual(manager.strictImmersiveLight(),selected);
+tab.immersiveLight=manager.immersiveLightPreferences;
+tab.skillInteractive=()=>true;
+tab.readCommittedSettings=id=>readConfirmedSetting(manager,id);
+tab.onImmersiveLightChange=async next=>{
+  try { await manager.saveImmersiveLightPreferences(next); tab.immersiveLight=manager.immersiveLightPreferences; return true; }
+  catch { return false; }
+};
+const write=(part,value)=>tab.runSettingsSkill_('setLauncherLightMaterial',{part,value});
+const read=()=>tab.runSettingsSkill_('readLauncherSetting',{item:'immersive'});
+const unsupported=await write('autoHide','on'); assert.equal(unsupported.state,'failed');
+tab.immersiveLightHasPresets=true;
+assert.equal((await write('autoHideSeconds','5')).state,'failed');
+assert.equal((await read()).collapseOnScroll,true,'旧记录在真实具名入口使用相同默认值');
+const off=await write('collapseOnScroll','off');assert.equal(off.collapseOnScroll,false);
+assert.equal(new PreferenceManager(cfg).strictImmersiveLight().collapseOnScroll,false);
+assert.equal(decode(persisted.disk.get(key)).collapseOnScroll,false);
+const accepted=await write('collapseOnScroll','on');
+assert.equal(accepted.collapseOnScroll,true); assert.equal(accepted.autoHide,false);
+assert.equal((await write('autoHide','on')).autoHide,true);
+for (const seconds of [5,10,15,30,60]) {
+  const changed=await write('autoHideSeconds',String(seconds));
+  assert.equal(changed.autoHideSeconds,seconds); assert.equal(changed.collapseOnScroll,true);
+  assert.equal(decode(persisted.disk.get(key)).autoHideSeconds,seconds);
+}
+for (const bad of ['1','6','0','05','1e1','off','smooth']) assert.equal((await write('autoHideSeconds',bad)).state,'failed');
+persisted.steps.push(async()=>{ throw Error('write failed'); });
+assert.equal((await write('autoHide','off')).state,'failed');
+assert.equal((await read()).autoHide,true);
+const stored=await read(); assert.equal(stored.autoHideSeconds,60);
+assert.equal(stored.titleButtons,true); assert.equal(stored.navigation,'exquisite');
+assert.equal((await write('autoHide','off')).autoHideSeconds,60);
+assert.equal(new PreferenceManager(cfg).immersiveLightPreferences.collapseOnScroll,true);
+tab.skillInteractive=()=>false;
+verifySkillCases('setLauncherLightMaterial',accepted,unsupported,'L057');
+verifySkillCases('readLauncherSetting',stored,await read(),'L057');
+tab.aboutToDisappear(); assert.equal(backHandler, undefined);
+pass('底栏收展独立设置、旧版兼容、五档时间、具名读写、写失败与旧系统拒绝');
 pass('设置事件不可变、总关闭保留模块、保存禁重、商店搜索与可见二级返回');
 
 assert.deepEqual(sourceHashes(), initialHashes, '回归期间生产源码发生变化');

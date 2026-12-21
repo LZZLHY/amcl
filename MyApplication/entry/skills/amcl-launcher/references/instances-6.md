@@ -2,7 +2,7 @@
 
 ### continueModpackRecovery
 
-从选定的原持久记录恢复。仅本次 adapter 实际入队才返回 accepted；旧卡需要用户检查。可用 getResourceInstall 按 operationRef 查询原结果。
+在下载管理恢复原安装，只有任务获得调度才返回 accepted。已在运行的任务须核对原卡片。可用 getResourceInstall 按 operationRef 查询原结果。
 
 执行参数
 
@@ -30,7 +30,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ### dismissModpackRecovery
 
-前台确认放弃指定的原持久安装/补齐记录。
+在下载管理单独确认放弃未完成安装或停止补齐，保留原归档和已交付实例。
 
 执行参数
 

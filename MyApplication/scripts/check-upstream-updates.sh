@@ -7,6 +7,7 @@
 #                                                    # 不一致时调 gh CLI 开 issue（CI 用）
 #
 # 监控对象：
+#   • [sdl3-native] 窗口与手柄共同采用的官方分支 commit
 #   • [mobileglues] official source main / Android renderer / plugin / release-index
 #   • [openal-soft].upstream  最新 release tag vs deps.lock tag
 #   • [lwjgl-natives].upstream  最新 release tag vs deps.lock tag
@@ -65,8 +66,24 @@ echo "=== AMCL upstream-watch ==="
 echo "    deps.lock: $DEPS_LOCK"
 echo ""
 
+# 两份库共用一次上游查询。ABI 对照 tag 与产品 pin 分别维护，查询失败不报成新版。
+CHECK_FAILED=0
+SDL_UPSTREAM=$(read_lock sdl3-native upstream)
+SDL_BRANCH=$(read_lock sdl3-native branch)
+SDL_PIN=$(read_lock sdl3-native commit)
+if [[ -n "$SDL_UPSTREAM" && -n "$SDL_BRANCH" && "$SDL_PIN" =~ ^[0-9a-f]{40}$ ]] &&
+   SDL_REF=$(git ls-remote --exit-code --heads "$SDL_UPSTREAM" "refs/heads/$SDL_BRANCH") &&
+   read -r SDL_HEAD SDL_REFNAME <<< "$SDL_REF" &&
+   [[ "$SDL_HEAD" =~ ^[0-9a-f]{40}$ && "$SDL_REFNAME" == "refs/heads/$SDL_BRANCH" ]]; then
+    report "SDL3 official/$SDL_BRANCH (window and controller)" "$SDL_PIN" "$SDL_HEAD" \
+        "按 prebuilt/sdl3/README.md 审阅两套 series、共享头与 ABI；此提醒只比较官方提交"
+else
+    echo "无法核实 SDL3 锁定的官方分支，本次缺少其更新结果" >&2
+    CHECK_FAILED=1
+fi
+
 # 1. MobileGlues has four distinct upstream surfaces. The source repository has
-# no V2.0.0 tag, so source-main drift is a commit review signal, not a claim that
+# no matching source release tag, so source-main drift is a commit review signal, not a claim that
 # a new release exists. Android plugin/renderer and the separate release-index
 # are reported independently; check-mg-pin verifies their locked object relation.
 MG_UPSTREAM=$(read_lock mobileglues upstream)
@@ -115,6 +132,21 @@ if [ -n "$MG_RELEASE_REPO" ] && [ -n "$MG_RELEASE_TAG" ] && [ -n "$MG_RELEASE_PI
         "官方 release-index tag 缺失或被移动；停止发布并人工核查（它不是 source 仓 tag）"
 fi
 
+# MobileGL 基线跟随官方发行 tag，包括 alpha；已有鸿蒙 fork 的提交号只用于消费。
+MGL_UPSTREAM=$(read_lock mobilegl upstream)
+MGL_TAG=$(read_lock mobilegl release_tag)
+MGL_LATEST=''
+if MGL_REFS=$(git -c versionsort.suffix=-alpha -c versionsort.suffix=-beta -c versionsort.suffix=-rc \
+    ls-remote --refs --tags --sort=-version:refname "$MGL_UPSTREAM" 'v[0-9]*'); then
+    MGL_LATEST=$(awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+(\.[0-9]+)?(-(alpha|beta|rc)\.[0-9]+)?$/ && !found {sub(/^refs\/tags\//,"",$2); print $2; found=1}' <<< "$MGL_REFS")
+fi
+if [[ -n "$MGL_TAG" && -n "${MGL_LATEST:-}" ]]; then
+    report "MobileGL release" "$MGL_TAG" "$MGL_LATEST" "核对官方发行和鸿蒙下游补丁，复验实际 Vulkan 渲染库"
+else
+    echo "无法核实 MobileGL 的官方发行 tag" >&2
+    CHECK_FAILED=1
+fi
+
 # 2. OpenAL Soft (latest release tag)
 OAL_UPSTREAM=$(read_lock openal-soft upstream)
 OAL_PIN=$(read_lock openal-soft tag)
@@ -157,6 +189,7 @@ fi
 
 echo ""
 if [ "$DRIFT_COUNT" = 0 ]; then
+    if (( CHECK_FAILED )); then exit 1; fi
     echo "=== All deps in sync with upstream ==="
     exit 0
 fi
@@ -194,4 +227,5 @@ Action items (per docs/guides/third-party-deps-restructure-plan.md §4):
         --label "deps,upstream-watch" || true
 fi
 
-# 退出码 0 即可（不阻塞 PR；watch 是提示性质）
+# 上游有变化属于提醒；网络或锁定身份无法核实要让监听作业报告失败。
+exit "$CHECK_FAILED"

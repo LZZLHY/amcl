@@ -3,9 +3,10 @@
 //
 // The stable paths are deliberately unversioned:
 //   prebuilt/lwjgl3/jars -> rawfile/lwjgl -> device lwjgl-ohos
-// 3.4.2 replaces 3.4.1 in this slot. LWJGL 3.2.3 (_v322/lwjgl-ohos-322) and
+// 3.4.3 replaces 3.4.2 in this slot. LWJGL 3.2.3 (_v322/lwjgl-ohos-322) and
 // LWJGL 2 are separate compatibility slots and are never touched here.
 
+import { locateLwjglPython, lwjglPostprocessEnvironment } from './lib/lwjgl-postprocess-jdk.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -36,7 +37,7 @@ const upstreamDir = upstreamDirIndex >= 0
 
 function fail(message) { throw new Error(message); }
 function sha256(path) { return createHash('sha256').update(readFileSync(path)).digest('hex'); }
-function run(file, args) { execFileSync(file, args, { cwd: root, stdio: 'inherit' }); }
+function run(file, args, env = process.env) { execFileSync(file, args, { cwd: root, stdio: 'inherit', env }); }
 
 function lockSection(text, name) {
   const lines = text.split(/\r?\n/);
@@ -49,18 +50,6 @@ function lockSection(text, name) {
     values.set(lines[i].slice(0, equals).trim(), lines[i].slice(equals + 1).split('#', 1)[0].trim());
   }
   return values;
-}
-
-function locatePython() {
-  const candidates = process.env.AMCL_PYTHON
-    ? [{ file: process.env.AMCL_PYTHON, prefix: [] }]
-    : process.platform === 'win32'
-      ? [{ file: 'py', prefix: ['-3'] }, { file: 'python3', prefix: [] }, { file: 'python', prefix: [] }]
-      : [{ file: 'python3', prefix: [] }, { file: 'python', prefix: [] }];
-  for (const candidate of candidates) {
-    if (spawnSync(candidate.file, [...candidate.prefix, '--version']).status === 0) return candidate;
-  }
-  fail('Python 3 is required for deterministic LWJGL jar post-processing');
 }
 
 async function download(url, target) {
@@ -141,21 +130,26 @@ try {
     if (!expected || actual !== expected) fail(`${module} upstream sha256=${actual}, expected=${expected || '<missing>'}`);
   }
 
-  const python = locatePython();
-  run(python.file, [...python.prefix, join(scriptDir, 'patch-lwjgl-module-info.py'), stage]);
+  const python = locateLwjglPython();
+  const jdkEnvironment = lwjglPostprocessEnvironment(python.command, python.prefix);
+  run(python.command, [...python.prefix, join(scriptDir, 'patch-lwjgl-module-info.py'), stage]);
   // core 的 MR 隐藏包与新增 NanoVG 模块均需完整 ModulePackages；必须与维护者
   // 首次后处理使用同一顺序，否则干净下载无法重生 manifest 锁定的最终 JAR。
-  run(python.file, [...python.prefix, join(scriptDir, 'patch-lwjgl-modulepackages.py'),
+  run(python.command, [...python.prefix, join(scriptDir, 'patch-lwjgl-modulepackages.py'),
     join(stage, 'lwjgl.jar'), join(stage, 'lwjgl-nanovg.jar')]);
-  run(process.execPath, [join(scriptDir, 'lwjgl-stack-backfill/apply.mjs'), stage]);
+  run(process.execPath, [join(scriptDir, 'lwjgl-stack-backfill/apply.mjs'), stage], jdkEnvironment);
   // Order is part of the locked ZIP identity, including bridge and TinyFD metadata.
-  run(process.execPath, [join(scriptDir, 'build-prebuilt-jars.mjs'), '--force', '--lwjgl-dir', stage]);
-  run(python.file, [...python.prefix, join(scriptDir, 'lwjgl-stb-compat/prepare.py'), '--jar-dir', stage, '--module', 'stb']);
-  run(python.file, [...python.prefix, join(scriptDir, 'lwjgl-stb-compat/prepare.py'), '--jar-dir', stage, '--module', 'tinyfd']);
+  run(process.execPath, [join(scriptDir, 'build-prebuilt-jars.mjs'), '--force', '--lwjgl-dir', stage], jdkEnvironment);
+  run(python.command, [...python.prefix, join(scriptDir, 'lwjgl-stb-compat/prepare.py'), '--jar-dir', stage, '--module', 'stb'], jdkEnvironment);
+  run(python.command, [...python.prefix, join(scriptDir, 'lwjgl-stb-compat/prepare.py'), '--jar-dir', stage, '--module', 'tinyfd'], jdkEnvironment);
   // TinyFD 的布尔重载补全会用 Java ZIP writer 重写容器；最终 native 指纹绑定
   // 必须随后执行，才能重现锁定的 OHOS TinyFD JAR 字节。不能把摘要门放宽成
   // 只比较 class 内容，也不能用本机既有 JAR 掩盖全新下载无法重建的问题。
-  run(python.file, [...python.prefix, join(scriptDir, 'finalize-lwjgl-native-hashes.py'), '--jar-dir', stage]);
+  run(python.command, [...python.prefix, join(scriptDir, 'finalize-lwjgl-native-hashes.py'), '--jar-dir', stage]);
+  // SDL 事件布局在所有通用处理之后按锁定基线修补；输入、输出分别校验。
+  run(python.command, [...python.prefix, join(scriptDir, 'lwjgl-sdl-compat/build.py'),
+    '--source', join(root, 'prebuilt/lwjgl3/lwjgl3_src'), '--jar-dir', stage,
+    '--output', join(stage, 'lwjgl-sdl.jar')]);
   if (inspectFinal) {
     const report = readdirSync(stage).filter((name) => name.endsWith('.jar')).sort().map((name) => ({
       name,

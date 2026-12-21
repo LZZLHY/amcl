@@ -2,6 +2,7 @@
  * 验证旧进程活着不能派发、仅新进程重试一次，以及异步出帧后故障不触发重启。
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import compiler from './lib/ets-compiler.mjs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
@@ -26,10 +27,15 @@ const ticket = { id, parentPid: 21, activityId: 100, rootActivityId: 100, attemp
   version: '26.2', mcDir: '/mc', gameDir: '/mc/world', jdk: '25', xmx: 2048, preferenceStamp: 'auto', retryProfile: '' };
 const failure = { id, parentPid: 21, activityId: 100, childPid: 22, createdAt: 1200, profile: 'mobilegl',
   nextProfile: 'mobileglues', stage: 'admission', code: 'vulkan_capability_rejected', presentCount: 0, automatic: true };
-for (const scenario of ['dead', 'waiting', 'alive', 'unknown', 'new-selection', 'explicit']) {
+for (const scenario of ['dead', 'waiting', 'alive', 'unknown', 'new-selection', 'explicit', 'account', 'isolation', 'jdk', 'slot', 'memory', 'jvm', 'process']) {
   let now = 1500, iterations = 0, claimed = 0; const dispatches = [];
   let subject;
-  const Probe = methods('entry/src/main/ets/pages/Index.ets', ['recoverGraphics_'], {
+  // 初始状态先由生产方法生成摘要，再单独改变每种实际启动条件。摘要值不在夹具里伪造。
+  const player = { id:'private-id', uuid:'private-uuid' };
+  const Probe = methods('entry/src/main/ets/pages/Index.ets', ['recoverGraphics_', 'graphicsLaunchStamp_', 'assertGraphicsRetry_', 'launchScopeKey_'], {
+    getAccountManager: () => ({ getSelectedId:()=>player.id, getSelectedForLaunch:()=>player }),
+    resolveInstanceGameDir: (_root,_version,isolation) => isolation ? '/mc/world' : '/mc',
+    ProductInputProfile: { selection:()=>({isolatedGameProcess:subject.isolated}) },
     ...policy, Date: { now: () => now },
     // 原图形恢复矩阵运行于default：新增store授权比较不能替代既有PID/锁/候选判据。
     GameRunAdmission: { isAllowed: () => true, assertToken() {} },
@@ -38,20 +44,39 @@ for (const scenario of ['dead', 'waiting', 'alive', 'unknown', 'new-selection', 
       desktopGameProcessState: () => scenario === 'unknown' ? -1 : scenario === 'waiting' && iterations < 2 ? 1 : 0,
       desktopProcessAlive: () => ['alive', 'new-selection'].includes(scenario) ? 1 : scenario === 'waiting' && iterations < 2 ? 1 : 0 },
     GraphicsHistoryStore: { outcome: () => undefined },
-    GraphicsRecoveryStore: { ticket: () => ticket, failure: () => failure, claim: () => { claimed++; return true; } },
+    GraphicsRecoveryStore: { preferenceHash: text => createHash('sha256').update(text).digest('hex'),
+      ticket: () => ticket, failure: () => failure, claim: () => { claimed++; return true; } },
     DesktopLaunchSnapshot: { discard() {} }, AppLogger: { warn() {} }, TAG: 'test', LOG_DOMAIN_LAUNCH: 1,
   });
   subject = new Probe();
   Object.assign(subject, { graphicsRecoveryPolling_: false, pendingGraphicsRecoveryId_: id, context: { filesDir: '/sandbox' },
     pendingRunAdmission_: '',
-    mcVersion: '26.2', mcRoot: () => '/mc', graphicsPreferenceStamp_: () => scenario === 'explicit' ? 'mobilegl' : 'auto',
+    mcVersion: '26.2', mcRoot: () => '/mc', graphicsPreferenceStamp_: () => subject.setting,
+    versionIsolation:true, isolated:true, selectedJdkVersion:'auto', slot:'25:1', selected:'25', memory:2048, setting:'auto',
+    getPrefManager_:()=>({resolveLaunch:()=>({jdkVersion:'',xmx:subject.memory})}),
+    getLaunchCoordinator_:()=>({resolveJdk:()=>subject.selected}),
+    getJdkManager_:()=>({installedSlotIdentity:()=>subject.slot}),
     safeToast_() {}, performLaunch: async retry => {
       assert.ok(scenario === 'dead' || iterations >= 2); dispatches.push(retry);
     } });
+  ticket.preferenceStamp=subject.graphicsLaunchStamp_(ticket.gameDir,ticket.jdk,ticket.xmx);
+  assert.match(ticket.preferenceStamp,/^[a-f0-9]{64}$/);
+  assert(!JSON.stringify(ticket).includes('private-'));
+  if (scenario==='account') player.uuid='other-player';
+  if (scenario==='isolation') subject.versionIsolation=false;
+  if (scenario==='jdk') subject.selected='17';
+  if (scenario==='slot') subject.slot='25:2';
+  if (scenario==='memory') subject.memory=4096;
+  if (scenario==='jvm') subject.setting='different JVM flags';
+  if (scenario==='explicit') subject.setting='mobilegl';
+  if (scenario==='process') subject.isolated=false;
   await subject.recoverGraphics_();
   assert.equal(subject.graphicsRecoveryPolling_, false);
   if (['dead', 'waiting'].includes(scenario)) {
-    assert.deepEqual(dispatches, [{ rootActivityId: 100, attempt: 1, profile: 'mobileglues' }]);
+    assert.deepEqual(dispatches, [{ rootActivityId: 100, attempt: 1, profile: 'mobileglues', launchStamp:ticket.preferenceStamp }]);
+    assert.doesNotThrow(()=>subject.assertGraphicsRetry_(dispatches[0]));
+    player.id='late-change';
+    assert.throws(()=>subject.assertGraphicsRetry_(dispatches[0]),/手动重新启动/);
     await subject.recoverGraphics_(); assert.equal(claimed, 1, '不能重复消费故障');
     assert.equal(subject.preLaunchGameDir, ticket.gameDir);
   } else { assert.equal(dispatches.length, 0, scenario); assert.equal(claimed, 0, scenario); }

@@ -261,7 +261,8 @@ export class RuntimeCatalogRepository {
    */
   configure(channel: string, source: string, webEnabled: boolean): Promise<void> {
     const normalized = channel === 'preview' ? 'preview' : 'stable';
-    if (this.configured && this.channel === normalized && this.source === source && this.webEnabled === webEnabled) {
+    if (this.configured && this.channel === normalized && this.source === source && this.webEnabled === webEnabled
+      && (this.configuration !== null || this.ledgerLoaded)) {
       return this.configuration !== null ? this.configuration : Promise.resolve();
     }
     this.configured = true; this.channel = normalized; this.source = source; this.webEnabled = webEnabled;
@@ -320,13 +321,22 @@ export class RuntimeCatalogRepository {
     if (this.ledgerLoaded) return;
     const path = this.context.filesDir + '/runtime-catalog/accepted.json';
     let raw = '';
+    let observed: boolean = false;
     try {
       const stat = fs.lstatSync(path);
-      if (!stat.isFile() || stat.size <= 0 || stat.size > 5 * RUNTIME_CATALOG_LIMIT) throw new Error('信任账本类型或大小无效');
+      observed = true;
+      if (!stat.isFile() || stat.size <= 0 || stat.size > 5 * RUNTIME_CATALOG_LIMIT) {
+        this.ledgerFailure = 'JDK目录信任记录损坏，已暂停新下载并保留已安装运行时';
+        this.ledgerCorrupt = true; this.ledgerLoaded = true; return;
+      }
       raw = fs.readTextSync(path);
     } catch (error) {
-      if (catalogMissing(error as Object)) { this.ledgerLoaded = true; return; }
-      this.ledgerFailure = 'JDK目录信任记录损坏，已暂停新下载并保留已安装运行时'; this.ledgerCorrupt = true; this.ledgerLoaded = true; return;
+      // 已见过的记录读失败或在读取中消失，绝不按首次使用处理，也不能拿空投影覆盖它。
+      if (!observed && this.ledgerFailure === '' && catalogMissing(error as Object)) {
+        this.ledgerLoaded = true; return;
+      }
+      this.ledgerFailure = '暂时无法读取 JDK 目录信任记录，已暂停新下载，请重试检查';
+      return;
     }
     try {
       const ledger = JSON.parse(raw) as RuntimeAcceptedLedger;
@@ -353,6 +363,7 @@ export class RuntimeCatalogRepository {
         if (catalog.channel === normalized) { this.previous = catalog; this.current = catalog; }
       }
       this.acceptedEnvelopes = originals; this.acceptedSnapshots = projections; this.ledgerLoaded = true;
+      this.ledgerFailure = '';
     } catch (error) {
       if (generation !== this.generation) return;
       this.ledgerFailure = 'JDK目录信任记录损坏，已暂停新下载并保留已安装运行时'; this.ledgerCorrupt = true; this.ledgerLoaded = true;
@@ -390,6 +401,15 @@ export class RuntimeCatalogRepository {
   private async refreshConfigured(generation: number): Promise<RuntimeRefreshResult> {
     if (this.configuration !== null) await this.configuration;
     if (generation !== this.generation) return { ok:false,error:'JDK 目录设置已改变，请重新检查',catalog:this.snapshot() };
+    // 手动刷新在同一代先补读账本。仍不可读时不发请求，不进入写失败的重提交流程。
+    if (!this.ledgerLoaded && this.ledgerFailure !== '') {
+      const retry = this.loadCachedCatalogs(this.channel, generation);
+      this.configuration = retry;
+      try { await retry; }
+      finally { if (this.configuration === retry) this.configuration = null; }
+      if (generation !== this.generation) return { ok:false,error:'JDK 目录设置已改变，请重新检查',catalog:this.snapshot() };
+      if (!this.ledgerLoaded) return {ok:false,error:this.ledgerFailure,catalog:this.snapshot()};
+    }
     return this.refreshOnce();
   }
 

@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -137,9 +138,17 @@ function inventoryIssues({ currentCatalog = catalog, currentSources = sources } 
     if (position < 0) { issues.push(`CI步骤缺失或调序：${step.id}`); continue; }
     ciCursor = position + name.length;
     let cursor = ciCursor;
-    for (const line of (step.run ?? '').split('\n')) {
+    // 只有登记到原始步骤及原始正文摘要的委托，才可替换内联实现。
+    const delegation = baseline.approvedCiDelegations.find(item => item.step === step.id);
+    if (delegation && createHash('sha256').update(step.run).digest('hex') !== delegation.originalRunSha256) {
+      issues.push(`CI 委托与历史输入不匹配：${step.id}`);
+    }
+    for (const line of (delegation?.run ?? step.run ?? '').split('\n')) {
       if (!line.trim() || line.trimStart().startsWith('#')) continue;
-      const required = normalizeText(line), next = ci.indexOf(required, cursor);
+      // 保留原始 CI 快照；源码迁移只替换登记步骤中匹配的原路径。
+      const migration = baseline.ciPathMigrations.find(item => item.step === step.id && line.trim().split(/\s+/)[0] === item.from);
+      const required = normalizeText(migration ? line.replace(migration.from, migration.to) : line);
+      const next = ci.indexOf(required, cursor);
       if (next < 0) { issues.push(`CI内联门禁缺失：${step.id}: ${required}`); break; }
       cursor = next + required.length;
     }
@@ -201,6 +210,15 @@ test('更新界面回归绑定本轮 SDK 转换目录，失败会阻止构建', 
     const issues = inventoryIssues({ currentSources: { ...sources, 'build-hap.ps1': changed } });
     assert(issues.some(issue => issue.includes(callsite)), name);
   }
+});
+
+test('现役 SDL pin 的独立 CI 委托不可移除或替换为旧版本文字检查', () => {
+  const file = '.github/workflows/ci.yml';
+  const command = 'run: node scripts/check-sdl3-artifact.mjs --provenance-only';
+  const changed = sources[file].replace(command, 'run: echo SDL pin');
+  assert.notEqual(changed, sources[file]);
+  assert(inventoryIssues({ currentSources: { ...sources, [file]: changed } }).some(issue =>
+    issue.includes('ci:structure-check:08') && issue.includes('--provenance-only')));
 });
 
 test('最终HAP/动态provenance不能退化为可缓存或可延期检查', () => {

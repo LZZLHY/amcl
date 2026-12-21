@@ -1,4 +1,49 @@
-// 此文件由test-mobilegl-buffer-lifetime.py在真实BufferObject.cpp之后编译。
+#if defined(AMCL_MOBILEGL_PIPE_TEST)
+using MobileGL::MG_State::GLState::BufferObject;
+// 包含上游完整 BufferTest 后复用其本地 resource ops。应用拿到的指针、公开映射状态、
+// 申请后备缓冲和失败后的重试均由真实 BufferObject 决定。
+TEST_F(BufferTest, AmclPublishedMappingRetainsPointerAndCallerFlags) {
+    ZeroCopyMockBackend mock;
+    g_zeroCopyMock = &mock;
+    ScopedBackendOps backend(&kZeroCopyMockOps);
+    BufferObject buffer(101);
+    buffer.AllocateImmutableStorage(256, nullptr, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT);
+    auto* first = buffer.AcquireMemoryRange({64,128}, BufferMappingAccessBit::Write |
+        BufferMappingAccessBit::Persistent | BufferMappingAccessBit::FlushExplicit);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first, mock.gpu.data() + 64);
+    (void)buffer.EnsureGpuResidentStorage();
+    EXPECT_EQ(first, buffer.GetMappedPointer());
+    EXPECT_TRUE(buffer.GetMappingAccess() & BufferMappingAccessBit::FlushExplicit);
+    static_cast<Uint8*>(first)[3] = 0x5a;
+    buffer.FlushMemoryRange(3,1);
+    EXPECT_EQ(mock.gpu[67],0x5a);
+    buffer.ReleaseMemory();
+    EXPECT_EQ(buffer.GetMappedPointer(),nullptr);
+    g_zeroCopyMock = nullptr;
+}
+
+TEST_F(BufferTest, AmclDeclinedPersistentReadRollsBackAndMayRetry) {
+    ZeroCopyMockBackend mock;
+    g_zeroCopyMock = &mock;
+    mock.provideMap = false;
+    ScopedBackendOps backend(&kZeroCopyMockOps);
+    BufferObject buffer(102);
+    buffer.AllocateImmutableStorage(256, nullptr, GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT);
+    auto access = BufferMappingAccessBit::Read | BufferMappingAccessBit::Persistent | BufferMappingAccessBit::Coherent;
+    EXPECT_EQ(buffer.AcquireMemoryRange({64,128},access),nullptr);
+    EXPECT_FALSE(buffer.IsMapped());
+    EXPECT_EQ(buffer.GetMappedPointer(),nullptr);
+    mock.provideMap = true;
+    auto* retry = buffer.AcquireMemoryRange({64,128},access);
+    ASSERT_NE(retry, nullptr);
+    EXPECT_EQ(retry, mock.gpu.data() + 64);
+    EXPECT_TRUE(buffer.IsBackendPersistentMapped());
+    buffer.ReleaseMemory();
+    g_zeroCopyMock = nullptr;
+}
+#else
+// 旧 fork 的负控及历史复验在真实 BufferObject.cpp 之后编译。
 // 只替换GPU分配边界，所有映射、shadow释放、查询、flush和生命周期来自产品实现。
 using namespace MobileGL;
 using namespace MobileGL::MG_State::GLState;
@@ -102,3 +147,4 @@ int main(int argc,char** argv) {
     SetBufferBackendOps(nullptr);
     std::cout<<"PASS real BufferObject: published pointer lifetime, explicit/read/coherent maps, fallback, readback, alignment and nonpersistent flush\n";
 }
+#endif

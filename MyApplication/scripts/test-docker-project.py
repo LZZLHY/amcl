@@ -23,7 +23,7 @@ class ProjectContract(unittest.TestCase):
     def setUp(self):
         self.temporary=temporary_directory(prefix='docker-project-')
         self.root=Path(self.temporary.name)
-        self.sdk=self.root/'sdk'
+        self.sdk=self.root/'native/sysroot'
         for name in project.SENTINELS:
             path=self.sdk/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(name)
         self.calls=[]; self.busy=False; self.foreign=False; self.volume_busy=False
@@ -117,6 +117,15 @@ class ProjectContract(unittest.TestCase):
     def test_foreign_checkout_is_never_replaced(self):
         self.foreign=True
         with self.assertRaisesRegex(RuntimeError,'foreign'): self.execute()
+    def test_sdl_one_off_preserves_stopped_builder_and_refuses_active_builder(self):
+        self.foreign=True
+        project.check_service('builder', one_off=True)
+        self.busy=True
+        with self.assertRaisesRegex(RuntimeError,'running'):
+            project.check_service('builder', one_off=True)
+        with self.assertRaisesRegex(ValueError,'SDL3'):
+            self.execute(one_off=True,component='smoke')
+
     def test_image_must_be_immutable(self):
         with patch.object(project,'docker',return_value='latest'):
             with self.assertRaises(ValueError): project.image_id('image')
@@ -162,6 +171,20 @@ class ProjectContract(unittest.TestCase):
     def test_lwjgl_vma_patch_is_part_of_reuse_identity(self):
         """真实输入列表必须携带VMA补丁，改补丁不能沿用原构建缓存身份。"""
         key = 'prebuilt/lwjgl3/local-worktree.patch'
+        # 构造真实生产函数要求的 SDK 目录结构。此用例的唯一变量仍然是 VMA 补丁。
+        native = self.sdk.parent
+        for name, content in {
+            'llvm/include/libcxx-ohos/include/c++/v1/__config_site': '#define _LIBCPP_ABI_NAMESPACE __n1\n',
+            'llvm/lib/aarch64-linux-ohos/libc++_shared.so': 'libc++',
+            'llvm/lib/clang/15/lib/aarch64-linux-ohos/libclang_rt.builtins.a': 'builtins',
+            'llvm/lib/clang/15/lib/aarch64-linux-ohos/clang_rt.crtbegin.o': 'begin',
+            'llvm/lib/clang/15/lib/aarch64-linux-ohos/clang_rt.crtend.o': 'end',
+            'llvm/lib/clang/15/include/stdarg.h': 'builtin header',
+            'oh-uni-package.json': '{}', 'NOTICE.txt': 'notice',
+        }.items():
+            path = native/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding='utf8')
         before = project.input_identity('lwjgl', IMAGE, self.sdk)
         self.assertIn(key, before['files'])
         original_digest = project.digest

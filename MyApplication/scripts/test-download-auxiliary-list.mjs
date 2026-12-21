@@ -111,6 +111,17 @@ for (const event of ['onScrollFrameBegin', 'onTouch', 'onReachStart', 'onDidScro
 }
 renderPane.hidden_ = 0; list.modifiers.onScrollIndex[0](0, 50); assert.equal(renderPane.scrollable_, false);
 list.modifiers.onScrollIndex[0](0, 10); assert.equal(renderPane.scrollable_, true);
+// 只接受同一次主动浏览的真实位移。预计帧、方向反转、回弹、短结果和失去可见性不能误收。
+let browsed=0;
+renderPane.onBrowse=()=>browsed++;
+const gesture = list.modifiers;
+gesture.onScrollStart[0](); gesture.onDidScroll[0](13,1); gesture.onDidScroll[0](-1,1);
+gesture.onDidScroll[0](10,1); gesture.onDidScroll[0](15,2); assert.equal(browsed,0);
+gesture.onDidScroll[0](11,1); gesture.onDidScroll[0](7,1); gesture.onDidScroll[0](40,1);
+assert.equal(browsed,1); gesture.onScrollStop[0](); gesture.onDidScroll[0](40,1); assert.equal(browsed,1);
+gesture.onScrollIndex[0](0,50); gesture.onScrollStart[0](); gesture.onDidScroll[0](40,1); assert.equal(browsed,1);
+gesture.onScrollIndex[0](0,10); renderPane.active=false; gesture.onDidScroll[0](40,1); assert.equal(browsed,1);
+renderPane.active=true;
 groups.push('real-builder-fixed-viewport-event-wiring-and-hit-release');
 
 // 父页面真实Builder传入目录/查询身份和业务插槽；焦点与主Tab可见性均到达同一宿主。
@@ -147,6 +158,10 @@ Object.assign(tab, { theme: {}, hostVisible: true, dlSubTab: 0, versionSearch: '
 tab.VersionItem = version => { assert.equal(version.id, '1.21'); };
 // 版本页只显示筛选层，恢复区域不占用列表视口；JDK 仍独立使用目录层。
 tab.DlVersionTab(); assert.equal(calls.at(-1).firstEnabled, false); assert.equal(calls.at(-1).secondEnabled, true);
+let raised=0; tab.onBrowse=()=>raised++;
+const reportVersion=calls.at(-1).onBrowse;
+tab.isLandscape=false; reportVersion(); assert.equal(raised,0);
+tab.isLandscape=true; reportVersion(); assert.equal(raised,1);
 const childReceiver = { unrelatedChildState: true };
 // 按原生BuilderParam调用约定以子实例调用，箭头必须继续读取父页；不预bind方法掩盖错误。
 for (const slot of ['firstLayer', 'secondLayer', 'items', 'empty']) calls.at(-1)[slot].call(childReceiver);
@@ -171,6 +186,9 @@ tab.versionSearch = '26'; tab.versionSearchFocused_ = true; tab.DlVersionTab();
 assert.notEqual(calls.at(-1).resetKey, oldKey); assert.equal(calls.at(-1).blocked, true);
 tab.hostVisible = false; tab.DlVersionTab(); assert.equal(calls.at(-1).active, false);
 tab.hostVisible = true; tab.dlSubTab = 5; tab.DlJdkTab();
+reportVersion(); assert.equal(raised,1,'旧版本列表不能影响 JDK');
+calls.at(-1).onBrowse(); assert.equal(raised,2);
+tab.hostVisible=false; calls.at(-1).onBrowse(); assert.equal(raised,2); tab.hostVisible=true;
 assert.equal(calls.at(-1).active, true); assert.equal(calls.at(-1).firstEnabled, true);
 assert.equal(calls.at(-1).secondEnabled, false); assert.equal(calls.at(-1).itemCount, 3);
 for (const slot of ['firstLayer', 'secondLayer', 'items', 'empty']) calls.at(-1)[slot].call(childReceiver);

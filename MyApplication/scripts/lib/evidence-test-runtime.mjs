@@ -97,6 +97,10 @@ export function evidenceRuntime(options = {}) {
   const logger = { info() {}, warn() {}, error() {}, flush() {} };
   const fileUtils = { ensureDirSync: p => fs.mkdirSync(p, { recursive: true }), removeDirRecursive: p => fs.rmSync(p, { recursive: true, force: true }) };
   const context = { filesDir: directory, tempDir: path.join(directory, 'temp') };
+  // 每个夹具拥有独立且可回读的 ArkUI 应用状态，诊断失败和成功恢复沿真实状态更新回调。
+  const appValues = new Map([['uiAbilityContext', context]]);
+  const appStorage = options.appStorage ?? { get: key => appValues.get(key), setOrCreate: (key, value) => appValues.set(key, value) };
+
   fs.mkdirSync(context.tempDir);
   function load(rel) {
     const absolute = path.resolve(repo, rel);
@@ -171,7 +175,7 @@ export function evidenceRuntime(options = {}) {
         };
       } } };
       if (name === 'commons') return { AppLogger: logger, LOG_DOMAIN_UI: 0, ...fileUtils,
-        ...Object.assign({}, ...['Base64Util', 'EvidenceTypes', 'EvidencePresentation', 'EvidenceIo', 'SessionEnvironment', 'SessionCapture', 'SessionEvidence', 'EvidenceExportSnapshot', 'LogExport', 'ActivityLedger', 'ActivityStorage', 'LogEvent', 'LogErrorSignal', 'LogNoiseFilter', 'GameLogPaths'].map(file => load('commons/src/main/ets/utils/' + file + '.ets'))),
+        ...Object.assign({}, ...['Base64Util', 'EvidenceTypes', 'EvidencePresentation', 'EvidenceIo', 'LedgerRecoveryIndex', 'SessionEnvironment', 'SessionCapture', 'SessionEvidence', 'EvidenceExportSnapshot', 'LogExport', 'ActivityLedger', 'ActivityStorage', 'LogEvent', 'LogErrorSignal', 'LogNoiseFilter', 'GameLogPaths'].map(file => load('commons/src/main/ets/utils/' + file + '.ets'))),
         ...options.commons };
       if (name.startsWith('.')) return load(path.relative(repo, path.resolve(path.dirname(absolute), name + '.ets')));
       throw new Error('Unsupported test boundary: ' + name);
@@ -180,7 +184,7 @@ export function evidenceRuntime(options = {}) {
     // 因此纯任务模型的枚举、默认字段和状态/进度辅助函数仍完整来自生产模块，
     // 不必为了缺SDK装饰器而在各测试复制一份会遗漏新恢复策略的任务模型。
     new Function('require', 'module', 'exports', 'AppStorage', 'Observed', 'setTimeout', 'clearTimeout', compiled)(
-      dependency, module, module.exports, options.appStorage ?? { get: () => context }, target => target,
+      dependency, module, module.exports, appStorage, target => target,
       options.scheduling?.setTimeout ?? setTimeout, options.scheduling?.clearTimeout ?? clearTimeout);
     return module.exports;
   }

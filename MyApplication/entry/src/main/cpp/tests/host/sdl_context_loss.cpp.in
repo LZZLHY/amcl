@@ -60,7 +60,7 @@ bool SDL_SetError(const char*){return false;}
 bool SDL_UninitializedVideo(){return false;}
 const char* SDL_GetError(){return "injected EGL context loss";}
 void SDL_LogError(int,const char*,...){}
-void SDL_setenv_unsafe(const char*,const char*,int){restartRequired=true;}
+void OPENHARMONY_AMCL_RequestRendererRestart(){restartRequired=true;}
 void SDL_SendWindowEvent(SDL_Window* window,int,int,int){++closeCalls;if(destroyOnClose){window->internal=nullptr;live=nullptr;}}
 void OPENHARMONY_AMCL_UpdatePresentedForeground(){}
 bool OPENHARMONY_ApplyPendingAuxiliaryResize(SDL_VideoDevice*,SDL_Window*,SDL_GLContext){return true;}

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import sys
 sys.dont_write_bytecode=True
 from lib.workspace_paths import external_output_path
+from lib.sdl_recipe import copy_bytes, source_copies
 ROOT=Path(__file__).resolve().parents[1]
 
 def verify_sdk_tree(sdk):
@@ -23,7 +24,7 @@ def verify_sdk_tree(sdk):
     section=re.search(r'^\[sdl3-native\]\s*\n([\s\S]*?)(?=^\[|\Z)',lock,re.M).group(1)
     pin=re.search(r'^commit\s*=\s*([a-f0-9]{40})',section,re.M).group(1)
     if proof.get('pin')!=pin:raise ValueError('SDK_PIN_MISMATCH')
-    series_path=ROOT/'prebuilt/sdl3/patches/series';series_bytes=series_path.read_bytes()
+    series_path=ROOT/'prebuilt/sdl3/upstream/series';series_bytes=series_path.read_bytes()
     series=[line.strip() for line in series_bytes.decode('utf-8').splitlines() if line.strip() and not line.startswith('#')]
     if len(series)!=len(set(series)):raise ValueError('CURRENT_SERIES_DUPLICATE')
     final=proof.get('sdkFinal')
@@ -31,7 +32,7 @@ def verify_sdk_tree(sdk):
     # 同时校完整集合和实际应用顺序；不能只检查旧摘要愿意给出的patch项。
     if set(proof.get('patches',{}))!=set(series) or final.get('series')!=series:raise ValueError('SDK_SERIES_INCOMPLETE')
     for name in series:
-        if hashlib.sha256((ROOT/'prebuilt/sdl3/patches'/name).read_bytes()).hexdigest()!=proof['patches'][name]:raise ValueError('SDK_PATCH_DRIFT:'+name)
+        if hashlib.sha256((ROOT/'prebuilt/sdl3/upstream'/name).read_bytes()).hexdigest()!=proof['patches'][name]:raise ValueError('SDK_PATCH_DRIFT:'+name)
     modes={item['mode']:item['exit'] for item in proof['modes']}
     if not final.get('restoredProduction') or modes.get('production')!=0 or modes.get('restored-production')!=0:raise ValueError('SDK_NOT_RESTORED')
     spec=importlib.util.spec_from_file_location('owned_sdk_contract',ROOT/'scripts/test-sdl-control-delivery.py')
@@ -49,8 +50,18 @@ def verify_sdk_tree(sdk):
     sources={name:bound(name,final['consumptionSources'][name],'SDK_SOURCE') for name in control.SDK_CONSUMPTION_PATHS}
     exports={name:bound(name,final['cmakeExports'][name],'SDK_CMAKE') for name in control.SDK_CMAKE_EXPORT_PATHS}
     consumer=bound('consumer.c',final.get('generatedConsumer'),'SDK_CONSUMER')
-    expected_series={'path':'prebuilt/sdl3/patches/series','bytes':len(series_bytes),'sha256':hashlib.sha256(series_bytes).hexdigest()}
+    expected_series={'path':'prebuilt/sdl3/upstream/series','bytes':len(series_bytes),'sha256':hashlib.sha256(series_bytes).hexdigest()}
     if final.get('seriesRaw')!=expected_series:raise ValueError('SDK_SERIES_RAW_IDENTITY')
+    # 收据绑定被编译的整个映射；仅文件名相同不能令旧 SDK 或替换过的目标头通过。
+    copies = source_copies(ROOT)
+    recorded = final.get('sourceHeaders', {})
+    if set(recorded) != set(copies):
+        raise ValueError('SDK_SOURCE_HEADERS_INCOMPLETE')
+    for name, origin in copies.items():
+        data = copy_bytes(origin)
+        expected = {'path':name, 'bytes':len(data), 'sha256':hashlib.sha256(data).hexdigest()}
+        if recorded[name] != expected or (sdk/'source'/name).read_bytes() != data:
+            raise ValueError('SDK_SOURCE_HEADER_DRIFT:' + name)
     for name in ('control_delivery.h','control_delivery_client.h'):
         if (sdk/'source/src/video/openharmony'/name).read_bytes()!=(ROOT/'entry/src/main/cpp/input/delivery'/name).read_bytes():raise ValueError('SDK_NEUTRAL_RAW_MIRROR:'+name)
     return {'path':str(summary),'sha256':hashlib.sha256(summary.read_bytes()).hexdigest(),'pin':pin,

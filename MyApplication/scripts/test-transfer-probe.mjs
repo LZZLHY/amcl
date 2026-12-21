@@ -14,8 +14,13 @@ function actualMethod(relative, className, name, bindings) {
   inputs.push({ path: relative, sha256: crypto.createHash('sha256').update(source).digest('hex') });
   const ast = compiler.createSourceFile(filename, source, compiler.ScriptTarget.Latest, true);
   const type = ast.statements.find(node => node.name?.getText(ast) === className);
-  const method = type.members.find(node => node.name?.getText(ast) === name); assert.ok(method);
-  const result = compiler.transpileModule('class Harness {' + method.getText(ast) + '}', {
+  // 抽取真实传输路由和字段初值，桥接测试会实际执行生产 URL 选择。
+  const members = (Array.isArray(name) ? name : [name]).map(key => {
+    const member = type.members.find(node => node.name?.getText(ast) === key);
+    assert.ok(member, key);
+    return member.getText(ast);
+  });
+  const result = compiler.transpileModule('class Harness {' + members.join('\n') + '}', {
     compilerOptions: { target: compiler.ScriptTarget.ES2020 }, reportDiagnostics: true });
   assert.equal((result.diagnostics ?? []).filter(item => item.category === compiler.DiagnosticCategory.Error).length, 0);
   return new Function(...Object.keys(bindings), result.outputText + ';return Harness;')(...Object.values(bindings));
@@ -32,7 +37,7 @@ const sample = { httpStatus: 206, receivedBytes: 262144, elapsedMs: 900, ttfbMs:
   completedSample: true, rangeHonored: true, errorKind: '' };
 responder = async () => sample;
 assert.deepEqual(await wrapper.probeTransfer('https://official.example/file', 1048576), sample);
-assert.deepEqual(calls.pop(), ['https://official.example/file', 1048576, 262144, 5, 'amcl/0.1 (OHOS; libcurl/8.10.1)']);
+assert.deepEqual(calls.pop(), ['https://official.example/file', 1048576, 262144, 5, undefined]);
 assert.equal(active, 0); passed.push('defaults and all metrics pass through production wrapper');
 for (const args of [[0], [1048576, 524289], [1048576, 262144, 9], [NaN], [1048576, 1.5]]) {
   const before = calls.length; await assert.rejects(wrapper.probeTransfer('https://official.example/file', ...args), /bounds/);
@@ -64,11 +69,13 @@ wrapper.caBundleInitialized_ = false;
 await assert.rejects(wrapper.probeTransfer('https://official.example/file', 1048576), /CA bundle/);
 assert.equal(active, 0); passed.push('CA initialization remains mandatory');
 const bridgeCalls = [];
-const Bridge = actualMethod('entry/src/main/ets/runtime/ProcessRuntime.ets', 'EntryDownloadEngine', 'probeTransfer', {
+const Bridge = actualMethod('entry/src/main/ets/runtime/ProcessRuntime.ets', 'EntryDownloadEngine', ['validationTransport_', 'transportUsed_', 'transportUrl_', 'probeTransfer'], {
   testNapi: { downloadProbeTransfer(...args) { bridgeCalls.push(args); return Promise.resolve(sample); } }
 });
 assert.deepEqual(await new Bridge().probeTransfer('https://official.example/file', 4096, 2048, 3, 'amcl/custom'), sample);
 assert.deepEqual(bridgeCalls[0], ['https://official.example/file', 4096, 2048, 3, 'amcl/custom']);
+await new Bridge().probeTransfer('https://official.example/file', 4096, 2048, 3);
+assert.equal(bridgeCalls[1][4], undefined);
 passed.push('real HAP bridge forwards every measurement argument to the new NAPI entry');
 fs.mkdirSync(path.dirname(output), { recursive: true });
 fs.writeFileSync(output, JSON.stringify({ recordedAt: new Date().toISOString(), passed: passed.length, cases: passed, inputs }, null, 2));

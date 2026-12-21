@@ -85,10 +85,10 @@ void amcl_cursor_lock_set_foreground(bool foreground);
 // 连相对量也停了，视角会完全消失 —— 那比有边界严重得多。本函数让看门狗能区分
 // "玩家还没动鼠标"和"这台设备钉住后就没有相对量了"。
 //
-// 热路径安全：稳态下只做一次 relaxed 原子读。可从任意线程调用。
+// 仅在原路由接受非零位移之后调用，清零当前连续未接收的 MOVE 观察期。
 void amcl_cursor_lock_note_relative_sample(void);
 
-// 窗口层看到了一个鼠标事件。由 window_event_filter 的鼠标过滤回调调用。
+// 窗口层看到一个鼠标 MOVE。按钮和滚轮没有移动义务，不参与活动统计。
 //
 // 它回答的是"鼠标到底有没有在动"，而不是"我们收到了什么"—— 窗口过滤器位于 ArkUI
 // 分发之前，不受任何门控/转换影响，所以是这件事最可靠的信号。
@@ -133,9 +133,8 @@ bool amcl_cursor_lock_watchdog_tick(void);
 //   一旦漂到屏幕边缘就不再变化 ⇒ MOVE 停止上报 ⇒ rawDelta 断流 ⇒ 视角卡死。
 //   用户报的「鼠标飘在外面」与「转视角还是有边界」是同一件事的两个侧面。
 //
-// 兜底：`amcl_cursor_lock_watchdog_tick()`。若钉住后 2s 内一个相对样本都没有，
-// 说明该设备钉住后连 rawDelta 也停了（视角全无，比有边界严重得多），
-// 此时一次性降级回 follow=true 并打 ERROR 日志。降级只在本进程内生效。
+// 兜底：`amcl_cursor_lock_watchdog_tick()`。若真实移动持续积累且 2s 没有接受相对量，
+// 尝试一次 follow=true 并记录原因。是否恢复仍由后续位移回执确认。
 
 // 查询系统指针当前所在的 display 坐标。
 //

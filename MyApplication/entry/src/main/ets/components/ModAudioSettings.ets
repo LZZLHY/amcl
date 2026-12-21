@@ -8,6 +8,7 @@ import { SettingsHint, SettingsToggleRow } from './SettingsPrimitives';
 @Component
 export struct ModAudioSettings {
   @Prop theme: ThemeColors = {} as ThemeColors;
+  @Prop highlighted: boolean = false;
   @StorageProp('modAudioUserEnabled') private microphoneEnabled_: boolean = false;
   @StorageProp('modAudioPermissionGranted') private granted: boolean = false;
   @State private saving: boolean = false;
@@ -49,16 +50,16 @@ export struct ModAudioSettings {
 
   build() {
     Column() {
-      SettingsToggleRow({ title: '允许模组使用麦克风',
-        description: '用于游戏内语音聊天和 AI 交互，仅在游戏前台采集',
+      SettingsToggleRow({ title: '允许模组使用麦克风', highlighted: this.highlighted,
+        description: this.microphoneEnabled_ && !this.granted ? '尚未获得系统麦克风权限' :
+          '仅在游戏前台且模组请求时录音，开启后请重启游戏',
         value: this.microphoneEnabled_, saving: this.saving, theme: this.theme,
         controlId: 'modMicrophoneEnabledSwitch',
         onChange: (enabled: boolean): void => { this.change_(enabled); } });
-      Column({ space: 6 }) {
-        SettingsHint({ text: this.microphoneEnabled_ && !this.granted ? '系统麦克风权限尚未授予。' :
-          '开启后重新启动游戏，以便模组重新扫描麦克风。录音仅在模组请求时开始。', theme: this.theme });
-        if (this.errorText.length > 0) SettingsHint({ text: this.errorText, theme: this.theme, isError: true });
-      }.width('100%').padding({ left: 16, right: 16, bottom: 16 });
+      if (this.errorText.length > 0) {
+        Column() { SettingsHint({ text: this.errorText, theme: this.theme, isError: true }); }
+          .width('100%').padding({ left: 16, right: 16, bottom: 16 });
+      }
     }.width('100%').id('settings-item-mod-audio').onAreaChange((): void => { this.onLayout(); });
   }
 }

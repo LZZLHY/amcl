@@ -18,6 +18,7 @@
  * 创建日期：2026-05-11
  */
 
+import { installedTargetIdentity } from 'feature_core';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { ActivityLogger } from 'commons';
 import { LOG_DOMAIN_DOWNLOAD } from 'commons';
@@ -184,6 +185,8 @@ export function buildTaskName(kind: ResourceKind, primaryFilename: string, extra
 // ============================================================
 
 export interface InstallBatchRequest {
+  /** 由资源面板捕获，排队后重复核实原目录与版本文件。 */
+  targetIdentity?: string;
   kind: ResourceKind;
   /** .minecraft 根目录（不带尾部 /） */
   mcDir: string;
@@ -235,6 +238,9 @@ export class ModInstaller {
    * @throws ModRepoError / Error 网络或磁盘失败
    */
   async installBatch(req: InstallBatchRequest, onProgress?: DownloadListener): Promise<DownloadTaskView> {
+    if (req.targetIdentity !== undefined && installedTargetIdentity(req.mcDir, req.versionId) !== req.targetIdentity) {
+      throw new Error('安装目标已变化，请重新选择实例');
+    }
     let targetDir = resourceKindToInstallDir(req.kind, req.mcDir, req.versionId, req.versionIsolation);
     this.ensureDir(targetDir);
 

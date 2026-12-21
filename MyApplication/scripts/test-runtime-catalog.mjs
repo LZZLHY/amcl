@@ -389,6 +389,31 @@ try {
   assert.equal(JSON.parse(Buffer.from(JSON.parse(accepted.envelopes[0]).payload,'base64url')).catalogRevision,transientCatalog.catalogRevision);
 } finally { fileIo.fsyncSync=originalSync; }
 count++;
+// 读取异常与格式损坏分开。首次失败不准推荐，重复失败不写空账本；同进程成功重读后仍拒绝回退。
+{
+  const file = '/app/runtime-catalog/accepted.json', original = files.get(file);
+  const read = fileIo.readTextSync, before = calls.length;
+  let attempts = 0;
+  fileIo.readTextSync = path => {
+    if (path === file && ++attempts <= 2) throw Error('temporary read error');
+    return read(path);
+  };
+  try {
+    const retry = freshRepository(); await retry.configure('stable','github',false);
+    assert.match(retry.recommendationUnavailableReason(),/暂时无法读取/);
+    assert.equal(retry.buildFor('17'),undefined);
+    assert.equal((await retry.refresh()).ok,false);
+    assert.equal(calls.length,before); assert.equal(files.get(file),original);
+    remote=envelopes(c);
+    assert.equal((await retry.refresh()).ok,false);
+    assert.equal(attempts,3);
+    assert.equal(retry.snapshot().catalogRevision,transientCatalog.catalogRevision);
+    remote=envelopes(transientCatalog);
+    assert.equal((await retry.refresh()).ok,true);
+    assert.notEqual(retry.buildFor('17'),undefined);
+  } finally { fileIo.readTextSync = read; }
+  count++;
+}
 files.set('/app/runtime-catalog/accepted.json','{unknown');durable=freshRepository();await durable.configure('stable','github',false);
 const beforeCorruptCalls=calls.length;assert.equal((await durable.refresh()).ok,false);assert.match(durable.recommendationUnavailableReason(),/信任记录损坏/);
 assert.equal(durable.buildFor('17'),undefined);assert.equal(calls.length,beforeCorruptCalls);assert.equal(durable.definitions().length,4);count++;

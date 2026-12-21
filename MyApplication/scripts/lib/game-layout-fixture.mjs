@@ -65,12 +65,15 @@ export function fixture() {
     if (pid === 100) {
       prefs('amcl_accounts').putSync('account_player', JSON.stringify({id:'player',type:'msa'}));
       prefs('amcl_accounts').putSync('selected_account_id', 'player');
+      // 初始登录代表已确认的历史数据。重建父进程时只恢复持久态，后续未刷盘的改动不得混入。
+      ownerDurable.set('amcl_accounts', new Map(ownerData.get('amcl_accounts')));
     }
     const dependencies = { 'commons': common, 'gamecontrol': gamecontrol,
       // 私有快照的输入契约版本直接加载生产纯模块；不复制版本常量制造恒真判据。
       'launch': makePureEtsLoader()('launch/src/main/ets/ResolvedInputPlan.ets'),
       './EvidenceIo': io, './FileUtils': { ensureDirSync: path => fs.mkdirSync(path, { recursive: true }) },
-      'libentry.so': { default: { desktopProcessId: () => pid, desktopGameProcessState: () => state.lock } },
+      'libentry.so': { default: { desktopProcessId: () => pid, desktopGameProcessState: () => state.lock,
+        desktopProcessAlive: target => target === 200 ? (state.childAlive ?? state.lock) : -1 } },
       '@kit.CoreFileKit': { fileIo: disk.kitFs }, '@kit.AbilityKit': {},
       '@kit.ArkTS': { util: { generateRandomUUID: randomUUID } },
       '@kit.ArkData': { preferences: { getPreferencesSync: (_context, options) => { xmlOpens++; return prefs(options.name); } } },
@@ -99,7 +102,7 @@ export function fixture() {
       load('gamecontrol/src/main/ets/LayoutStore.ets'), load('gamecontrol/src/main/ets/LayoutMerge.ets'),
       load('gamecontrol/src/main/ets/GameSessionLayoutRepository.ets'), load('gamecontrol/src/main/ets/LayoutBudget.ets'),
       load('gamecontrol/src/main/ets/LayoutSourceNormalization.ets'));
-    return { load, store: gamecontrol.getLayoutStore(), process: common.ProcessPreferences,
+    return { pid, load, store: gamecontrol.getLayoutStore(), process: common.ProcessPreferences,
       journal: load(ROOT_JOURNAL).GameLayoutJournal, snapshot: load(ROOT_SNAPSHOT).DesktopLaunchSnapshot,
       xmlOpens: () => xmlOpens, sink: () => installedSink };
   }
@@ -107,11 +110,11 @@ export function fixture() {
   const activity = Date.now() - 1000;
   return { disk, state, ownerData, owner, child, activity,
     path: disk.directory + '/game-layout-journal/' + SNAPSHOT + '.json',
-    async launchV2() {
-      const ref = await owner.snapshot.prepare(disk.context, 100, '1.16.5', activity);
+    async launchV2(launcher = owner) {
+      const ref = await launcher.snapshot.prepare(disk.context, launcher.pid, '1.16.5', activity);
       this.v2Id = ref.id;
       state.lock = 1;
-      child.snapshot.consume(disk.context, ref.id, ref.account, 100, activity, 200, '1.16.5');
+      child.snapshot.consume(disk.context, ref.id, ref.account, launcher.pid, activity, child.pid, '1.16.5');
       await child.store.init(disk.context);
       return ref;
     },

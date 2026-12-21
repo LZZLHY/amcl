@@ -4,9 +4,26 @@
  * 覆盖采样合并保真、方向、部分拒收、接触结束与取消，不能代替设备或游戏消费验收。
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 
 const { VirtualMouseModel } = makePureEtsLoader()('gamecontrol/src/main/ets/VirtualMouseModel.ets');
+
+// 只验证交付矢量的几何约束。系统实际布局仍需结合原屏幕密度核对，不能用宿主模拟字体偏移。
+{
+  const svg = readFileSync(new URL('../entry/src/main/resources/base/media/virtual_mouse_wheel_arrow.svg', import.meta.url), 'utf8');
+  const box = svg.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number);
+  assert.deepEqual(box, [0, 0, 18, 12]);
+  assert.doesNotMatch(svg, /\btransform\s*=/);
+  const outline = svg.match(/<path\b[^>]*\bd="([^"]+)"/)[1];
+  assert.match(outline, /^M[\d. ]+(?:L[\d. ]+)+Z$/);
+  const points = [...outline.matchAll(/[ML]([\d.]+) +([\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])]);
+  assert.ok(points.length >= 3);
+  for (const [x, y] of points) {
+    assert(x >= 0 && x <= box[2] && y >= 0 && y <= box[3]);
+    assert(points.some(([u, v]) => u + x === box[2] && v === y), '轮廓必须围绕轮槽中线镜像');
+  }
+}
 
 /** 每个夹具有独立面板和已接受输出；失败包不计为已交付，不伪造Native成功。 */
 function fixture(rejectCall = 0, acceptedCallback = () => {}) {

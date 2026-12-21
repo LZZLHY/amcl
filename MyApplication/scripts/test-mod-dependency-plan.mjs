@@ -163,3 +163,14 @@ for (const source of [T.ModSource.MODRINTH, T.ModSource.CURSEFORGE]) {
 }
 console.log('PASS: MR/CF Quilt dual single-loader queries, Fabric-only fallback, shared file, MC/loader/client checks, branch errors, exact pins and installed reuse');
 console.log('PASS: actual Iris pin, ID-only dependencies, inactive/corrupt/old deps, recursive installed deps, optional subtrees, conflicting/all incoming pins, required errors, selected loader/MC, stable default and update pin');
+
+// 主项不在依赖行中，但同样是本轮选择。可选项未选时不能阻断无关的合法计划。
+for(const [edge,selected,refused] of [[dep('A','incompatible'),true,true],[dep('A','incompatible','a1'),true,true],
+  [dep('A','incompatible','a2'),true,false],[dep('A','incompatible'),false,false]]){
+  const plan=await resolver({B:[v('b1','B',[edge])]}).resolve(v('a1','A',[dep('B',selected?'required':'optional')]),opt);
+  assert.equal(R.dependencyPlanErrors(plan).length>0,refused);
+}
+const compatible=await R.compatibleVersionCandidates(async(_s,_pid,tags)=>tags.includes('fabric')?
+  [v('f','mod'),v('other','x'),{...v('bad','mod'),loaders:['forge']}]:[v('f','mod')],'modrinth','mod','quilt','1.21.11');
+assert.deepEqual(Array.from(compatible,x=>x.id),['f']);
+console.log('PASS 主模组冲突、可选前置与 Quilt 两路候选去重');

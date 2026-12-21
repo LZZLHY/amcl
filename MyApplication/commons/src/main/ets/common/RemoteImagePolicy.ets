@@ -94,6 +94,8 @@ export class RemoteImageCacheEntry<T> {
   bytes: number;
   pins: number;
   lastUse: number = 0;
+  /** 内容新鲜度独立于访问顺序；命中不会为可变地址续期。 */
+  expiresAt: number = Number.MAX_SAFE_INTEGER;
   /** UIContext 已失效时不能证明最后一帧结束，改为仅移除强引用、交给 GC 回收。 */
   disposeAllowed: boolean = true;
 
@@ -127,9 +129,9 @@ export class RemoteImageMemoryCache<T> {
   }
 
   /** 命中同时更新 LRU；pin=true 为新消费者增加一个租约。 */
-  get(key: string, pin: boolean = false): RemoteImageCacheEntry<T> | null {
+  get(key: string, pin: boolean = false, allowStale: boolean = false): RemoteImageCacheEntry<T> | null {
     const entry: RemoteImageCacheEntry<T> | undefined = this.entries_.get(key);
-    if (entry === undefined) return null;
+    if (entry === undefined || (!allowStale && Date.now() >= entry.expiresAt)) return null;
     entry.lastUse = ++this.clock_;
     if (pin) entry.pins++;
     return entry;
@@ -140,13 +142,24 @@ export class RemoteImageMemoryCache<T> {
    * 先验证容量和在用项，拒绝不可能容纳的项时不会破坏已有缓存。
    */
   put(key: string, value: T, bytes: number, pins: number = 0): RemoteImageCacheEntry<T> | null {
-    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > this.maxBytes_ || this.entries_.has(key)) return null;
+    const old: RemoteImageCacheEntry<T> | undefined = this.entries_.get(key);
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > this.maxBytes_
+      || (old !== undefined && Date.now() < old.expiresAt)) return null;
     let pinnedBytes: number = 0;
     let pinnedCount: number = 0;
     this.entries_.forEach((entry: RemoteImageCacheEntry<T>): void => {
       if (entry.pins > 0) { pinnedBytes += entry.bytes; pinnedCount++; }
     });
     if (pinnedBytes + bytes > this.maxBytes_ || pinnedCount + 1 > this.maxEntries_) return null;
+    // 替换过期图时，仍有消费者的旧帧继续计入同一预算，旧租约只能归还原对象。
+    if (old !== undefined) {
+      if (old.pins === 0) this.remove_(old);
+      else {
+        this.entries_.delete(key);
+        old.key = '\u0000retired-' + (++this.clock_).toString();
+        this.entries_.set(old.key, old);
+      }
+    }
     while (this.bytes_ + bytes > this.maxBytes_ || this.entries_.size + 1 > this.maxEntries_) {
       let oldest: RemoteImageCacheEntry<T> | null = null;
       this.entries_.forEach((entry: RemoteImageCacheEntry<T>): void => {

@@ -531,6 +531,10 @@ export default class LauncherSkill {
     await invokeSkill(info, "getTaskControlOperation", argv);
   }
 
+  public async configureHomeScene(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
+    await invokeSkill(info, "configureHomeScene", argv);
+  }
+
   public async findLauncherSettings(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
     await invokeSkill(info, "findLauncherSettings", argv);
   }
@@ -737,6 +741,18 @@ export default class LauncherSkill {
 
   public async openPlayerSupport(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
     await invokeSkill(info, "openPlayerSupport", argv);
+  }
+
+  public async readMessagePreferences(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
+    await invokeSkill(info, "readMessagePreferences", argv);
+  }
+
+  public async setMessagePreference(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
+    await invokeSkill(info, "setMessagePreference", argv);
+  }
+
+  public async refreshOfficialMessages(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {
+    await invokeSkill(info, "refreshOfficialMessages", argv);
   }
 
   public async readMessages(info: scriptManager.ArkTSScriptInfo, ...argv: string[]): Promise<void> {

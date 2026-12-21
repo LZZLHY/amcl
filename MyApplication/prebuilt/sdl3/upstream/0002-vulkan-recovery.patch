@@ -1,0 +1,160 @@
+--- a/src/dynapi/SDL_dynapi.sym
++++ b/src/dynapi/SDL_dynapi.sym
+@@ -5,6 +5,7 @@
+     SDL_AMCL_InputControlProtocolV1;
+     SDL_AMCL_InputLookProtocolV1;
+     SDL_AMCL_AuxHostProtocolV2;
++    SDL_AMCL_VulkanResourceEpoch;
+     SDL_AcquireCameraFrame;
+     SDL_AcquireGPUCommandBuffer;
+     SDL_AcquireGPUSwapchainTexture;
+--- a/src/video/openharmony/SDL_openharmonywindow.h
++++ b/src/video/openharmony/SDL_openharmonywindow.h
+@@ -118,6 +118,10 @@
+     // until the first valid broker snapshot is committed.
+     // Compared against the broker's lock-free peek once per event pump.
+     Uint64 amcl_generation;
++    /* 只有成功创建应用的 VkSurface 后才写绑定 epoch；几何变化不替代资源身份。 */
++    Uint64 amcl_vulkan_surface_epoch;
++    Uint64 amcl_vulkan_observed_generation;
++    Uint64 amcl_vulkan_observed_epoch;
+     // Set while the host has no usable surface (or a rebuild is incomplete):
+     // swaps fail fast instead of touching a retired buffer queue.
+     bool amcl_surface_suspended;
+--- a/src/video/openharmony/SDL_openharmonyvulkan.c
++++ b/src/video/openharmony/SDL_openharmonyvulkan.c
+@@ -34,6 +34,7 @@
+ #include "SDL_openharmonywindow.h"
+ 
+ #include "SDL_openharmonyvulkan.h"
++#include "../../events/SDL_windowevents_c.h"
+ 
+ 
+ bool OPENHARMONY_Vulkan_LoadLibrary(SDL_VideoDevice *_this, const char *path)
+@@ -124,6 +125,61 @@
+     return extensionsForOpenHarmony;
+ }
+ 
++/* 运行在 SDL 游戏视频线程。以 generation/state/generation 过滤并发发布。 */
++static bool OHOS_VulkanReady(const AMCL_NativeWindowLeaseBrokerV2 *broker, Uint64 *generation)
++{
++    const Uint64 first = broker->peekGeneration();
++    if (!first || broker->peekState() != 1u || first != broker->peekGeneration()) {
++        return false;
++    }
++    *generation = first;
++    return true;
++}
++
++/* 调用者取得一个引用；成功时移交给 SDL_Window，所有失败分支必须归还。 */
++static bool OHOS_VulkanAcquire(const AMCL_NativeWindowLeaseBrokerV2 *broker,
++                               AMCL_NativeWindowIdentityV1 *identity)
++{
++    SDL_zero(*identity);
++    identity->structSize = sizeof(*identity);
++    identity->abiVersion = 1;
++    if (broker->acquireIdentity(NULL, 0, identity) != 1) {
++        return false;
++    }
++    Uint64 generation;
++    if (identity->nativeWindow && identity->resourceEpoch && identity->width > 0 && identity->height > 0 &&
++        OHOS_VulkanReady(broker, &generation) && generation == identity->generation) {
++        return true;
++    }
++    if (identity->nativeWindow) broker->release(identity->nativeWindow);
++    return false;
++}
++
++/* AMCL 私有入口，仅接受本映像的当前上屏 Vulkan 窗口；旧宿主或非呈现窗口返回 0。 */
++SDL_DECLSPEC Uint64 SDLCALL SDL_AMCL_VulkanResourceEpoch(SDL_Window *window, int created)
++{
++    if (!window || window != OPENHARMONY_GetPresentedWindow(SDL_GetVideoDevice()) ||
++        !(window->flags & SDL_WINDOW_VULKAN) || !window->internal) return 0;
++    SDL_WindowData *data = window->internal;
++    const AMCL_NativeWindowLeaseBrokerV2 *broker = data->native_window_lease_broker;
++    if (data->role != OPENHARMONY_WINDOW_PRESENTED || data->native_xcomponent ||
++        !AMCL_PresentationBrokerValid(broker) || !AMCL_PresentationHasIdentity(broker)) return 0;
++    if (created == 1) return data->amcl_vulkan_surface_epoch;
++    /* 前台由宿主生命周期发布，后台保留的 nativeWindow 不能授权同代重建。 */
++    if (created == 2) return broker->structSize >= AMCL_INPUT_FOREGROUND_BROKER_SIZE &&
++        broker->peekInputForeground && broker->peekInputForeground() == 1u;
++    Uint64 generation;
++    if (created != 0 || !OHOS_VulkanReady(broker, &generation)) return 0;
++    if (data->amcl_vulkan_observed_generation != generation) {
++        AMCL_NativeWindowIdentityV1 identity;
++        if (!OHOS_VulkanAcquire(broker, &identity)) return 0;
++        data->amcl_vulkan_observed_generation = identity.generation;
++        data->amcl_vulkan_observed_epoch = identity.resourceEpoch;
++        broker->release(identity.nativeWindow);
++    }
++    return data->amcl_vulkan_observed_epoch;
++}
++
+ bool OPENHARMONY_Vulkan_CreateSurface(SDL_VideoDevice *_this,
+                                  SDL_Window *window,
+                                  VkInstance instance,
+@@ -148,15 +204,63 @@
+     createInfo.sType = VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS;
+     createInfo.pNext = NULL;
+     createInfo.flags = 0;
+-    createInfo.window = (OHNativeWindow *) windowData->native_window;
++    const AMCL_NativeWindowLeaseBrokerV2 *broker = windowData->native_window_lease_broker;
++    const bool hosted = windowData->role == OPENHARMONY_WINDOW_PRESENTED && !windowData->native_xcomponent &&
++        AMCL_PresentationBrokerValid(broker) && AMCL_PresentationHasIdentity(broker);
++    AMCL_NativeWindowIdentityV1 identity;
++    PFN_vkDestroySurfaceKHR destroy = NULL;
++    if (hosted) {
++        destroy = (PFN_vkDestroySurfaceKHR)vkGetInstanceProcAddr(instance, "vkDestroySurfaceKHR");
++        if (!destroy) return SDL_SetError("vkDestroySurfaceKHR unavailable");
++        if (!OHOS_VulkanAcquire(broker, &identity)) return SDL_SetError("AMCL_VK_PUBLICATION_CHANGED");
++    }
++    createInfo.window = (OHNativeWindow *)(hosted ? identity.nativeWindow : windowData->native_window);
+     result = vkCreateSurfaceOHOS(instance, &createInfo, allocator, surface);
+     if (result != VK_SUCCESS) {
++        if (hosted) {
++            Uint64 now;
++            broker->release(identity.nativeWindow);
++            if (result == VK_ERROR_SURFACE_LOST_KHR ||
++                (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR &&
++                 (!OHOS_VulkanReady(broker, &now) || now != identity.generation))) {
++                return SDL_SetError("AMCL_VK_PUBLICATION_CHANGED (%s)", SDL_Vulkan_GetResultString(result));
++            }
++        }
+         if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+             return SDL_SetError("vkCreateSurfaceOHOS failed: %s, was the window created with SDL_WINDOW_VULKAN?", SDL_Vulkan_GetResultString(result));
+         } else {
+             return SDL_SetError("vkCreateSurfaceOHOS failed: %s", SDL_Vulkan_GetResultString(result));
+         }
+     }
++    if (hosted) {
++        /* 显式建面是接纳新物理窗口的边界。WSI 已独立持有本次 surface 的引用与呈现 token。 */
++        Uint64 now;
++        const bool current = OHOS_VulkanReady(broker, &now) && now == identity.generation;
++        if (!current || !SDL_SetPointerProperty(SDL_GetWindowProperties(window),
++                            SDL_PROP_WINDOW_OPENHARMONY_WINDOW_POINTER, identity.nativeWindow)) {
++            destroy(instance, *surface, allocator);
++            *surface = VK_NULL_HANDLE;
++            broker->release(identity.nativeWindow);
++            return current ? false : SDL_SetError("AMCL_VK_PUBLICATION_CHANGED");
++        }
++        void *old = windowData->native_window_lease_owned ? windowData->native_window : NULL;
++        const bool resized = windowData->surface_width != identity.width || windowData->surface_height != identity.height;
++        windowData->native_window = identity.nativeWindow;
++        windowData->native_window_lease_owned = true;
++        windowData->native_window_lease_generation = identity.generation;
++        windowData->amcl_generation = identity.generation;
++        windowData->amcl_vulkan_surface_epoch = identity.resourceEpoch;
++        windowData->amcl_vulkan_observed_epoch = identity.resourceEpoch;
++        windowData->amcl_vulkan_observed_generation = identity.generation;
++        windowData->surface_width = identity.width;
++        windowData->surface_height = identity.height;
++        if (old) broker->release(old);
++        SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "AMCL_VK_BOUND window=%u generation=%" SDL_PRIu64
++                    " epoch=%" SDL_PRIu64 " native=%p surface=%p size=%dx%d",
++                    (unsigned)window->id, (Uint64)identity.generation, (Uint64)identity.resourceEpoch,
++                    identity.nativeWindow, (void *)(uintptr_t)*surface, identity.width, identity.height);
++        if (resized) SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, identity.width, identity.height);
++    }
+     return true;
+ }
+ 
