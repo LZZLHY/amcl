@@ -4,6 +4,7 @@
  * 不推送、不发布应用，公开仓也不承担私有工程的日常开发。
  */
 import fs from 'node:fs';
+import { releaseTag } from '../validate-update-feeds.mjs';
 import { assertPublicAccountFile } from './public-accounts.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -230,6 +231,12 @@ export function prepareExport({ source, publicRoot, expectedCommit }) {
   const derived = deriveEvidence(frozen, policy);
   const app = parseJson5(frozen.get('AppScope/app.json5')?.toString('utf8') ?? '').app;
   if (typeof app?.versionName !== 'string' || !Number.isSafeInteger(app.versionCode) || app.versionCode <= 0) throw new Error('Invalid frozen application version');
+  const release={versionName:app.versionName,versionCode:app.versionCode};
+  // 同号用户包须绑定实际编译阶段。开源快照只携带发行事实，不读取私有开发日志。
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(app.versionName)) {
+    release.releaseKind=frozen.get('commons/src/main/ets/common/Constants.ets')?.toString('utf8').match(/APP_RELEASE_KIND\s*=\s*'([^']+)'/)?.[1];
+    release.tag=releaseTag(release);
+  }
   for (const relative of policy.requiredInputs) if (!outputs.has(relative)) throw new Error(`Missing public build/test input: ${relative}`);
   for (const relative of policy.requiredPublicInputs) if (!fs.existsSync(checkedPath(publicRoot, `MyApplication/${relative}`))) throw new Error(`Missing public-owned build input: ${relative}`);
   const dependencies = collectDependencyInputs({ files: frozen, dependencyWorktrees, sourceCommit: expectedCommit });
@@ -244,7 +251,7 @@ export function prepareExport({ source, publicRoot, expectedCommit }) {
   const manifest = {
     schema: 1, sourceCommit: expectedCommit, sourceBranch: git(source, ['branch', '--show-current']).trim(), sourceDirty: false,
     note: 'Manually exported release source from immutable Git objects. Public-owned documentation and tooling are maintained separately. No continuous source synchronization.',
-    release: { versionName: app.versionName, versionCode: app.versionCode }, exporter: { schemaVersion: 2, policySha256: digest(policyBytes) },
+    release, exporter: { schemaVersion: 2, policySha256: digest(policyBytes) },
     dependencyWorktrees, lockedBinaryInputs: policy.lockedBinaryInputs, publicEvidence: derived.evidence,
     publicEvidenceLockSha256: contentIdentity(derived.files.get('gate0-evidence.lock'), 'lf').sha256,
     mobileglReadmeFactsSha256: doc.factsSha256, publicGitmodulesSha256: contentIdentity(gitmodules, 'lf').sha256, entries,

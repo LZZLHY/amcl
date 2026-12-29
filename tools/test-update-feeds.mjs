@@ -35,7 +35,7 @@ function write(root, relative, value) {
 }
 function fixture(name, feeds = []) {
   const root = path.join(owned, name); fs.mkdirSync(root);
-  const stable = manifest(), releases = [stable, ...feeds].map(identity);
+  const stable = manifest(), releases = [...new Map([stable,...feeds].map(m=>[m.tag,identity(m)])).values()];
   write(root, 'update.json', stable); write(root, 'updates/sideload/stable.json', stable);
   for (const f of feeds) write(root, `updates/${f.delivery.assets[0].product}/${f.updateChannel}.json`, f);
   write(root, 'changelog.json', { latest: releases.at(-1), releases });
@@ -146,6 +146,47 @@ try {
     assert.throws(()=>validateUpdateFeeds(root),/protocol/);
     next.delivery.protocol=2;delete next.delivery.assets[0].websiteUrl;write(root,'updates/v2/sideload/stable.json',next);
     assert.throws(()=>validateUpdateFeeds(root),/website/);
+  });
+  run('四段同号转正式保留过渡入口，并拒绝旧测试推荐和错配 HAP',()=>{
+    const root=fixture('four-part');
+    const channels=['stable','preview'];
+    const bridge=manifest('sideload','stable','1.0.10',1001400);
+    bridge.delivery.protocol=2;
+    const make=(channel,beta)=>{
+      const m=manifest('sideload',channel,'1.0.11.60',beta?1001400:1001460);
+      m.tag+=beta?'-beta':'';m.delivery.protocol=2;
+      Object.assign(m,{releaseKind:beta?'preview':'stable',prerelease:beta,baseSerial:1001400,serial:1001460});
+      const a=m.delivery.assets[0],name='amcl-'+m.tag+'-sideload-unsigned.hap';
+      Object.assign(a,{tag:m.tag,name,releaseKind:m.releaseKind,
+        audit:{releaseKind:m.releaseKind,product:'sideload',versionName:m.versionName,versionCode:m.versionCode},
+        url:'https://github.com/LZZLHY/amcl/releases/download/'+m.tag+'/'+name,
+        websiteUrl:'https://amcl.lovedhy.cn/api/packages/files/'+a.sha256+'/'+name});
+      return m;
+    };
+    const beta=make('preview',true),stable=make('stable',false),returned=make('preview',false);
+    const logs={latest:stable,releases:[manifest(),bridge,beta,stable]};
+    write(root,'changelog.json',logs);
+    for(const channel of channels)write(root,'updates/v2/sideload/'+channel+'.json',{...bridge,updateChannel:channel});
+    const stablePath='updates/v4/sideload/stable.json',p='updates/v4/sideload/preview.json';
+    write(root,stablePath,bridge);write(root,p,beta);
+    const testing=validateUpdateFeeds(root);
+    validatePublishedSourceVersion(beta,{latest:beta,releases:[beta]},logs,testing);
+    write(root,stablePath,stable);assert.throws(()=>validateUpdateFeeds(root),/stale preview/);
+    write(root,p,returned);
+    const report=stageUpdatePages(root,path.join(owned,'four-stage'));
+    validatePublishedSourceVersion(stable,logs,logs,report);
+    assert.throws(()=>validatePublishedSourceVersion(beta,logs,logs,report));
+    const unknown=structuredClone(returned);
+    unknown.upgradeFrom=['*'];write(root,p,unknown);
+    assert.throws(()=>validateUpdateFeeds(root),/cross-release/);
+    write(root,p,returned);
+    write(root,'changelog.json',{...logs,releases:[...logs.releases,stable]});
+    assert.throws(()=>validateUpdateFeeds(root),/duplicate/);
+    write(root,'changelog.json',logs);
+    const wrong=structuredClone(returned);wrong.delivery.assets[0].audit.releaseKind='preview';
+    write(root,p,wrong);assert.throws(()=>validateUpdateFeeds(root),/HAP/);
+    write(root,p,returned);write(root,'updates/v2/sideload/stable.json',stable);
+    assert.throws(()=>validateUpdateFeeds(root),/invalid version/);
   });
   const receipt = path.join(parent, path.basename(owned) + '.json');
   fs.writeFileSync(receipt, JSON.stringify({ schemaVersion: 1, ok: true, observedAt: new Date().toISOString(), checks,

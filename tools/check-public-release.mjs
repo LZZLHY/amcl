@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parseJson5 } from '../MyApplication/scripts/product-contract.mjs';
-import { validateUpdateFeeds, validatePublishedSourceVersion } from './validate-update-feeds.mjs';
+import { releaseTag, validateUpdateFeeds, validatePublishedSourceVersion } from './validate-update-feeds.mjs';
 
 /** 两阶段共用实际源码、gitlink和许可检查；候选模式不授予HAP编译、装机或更新推送资格。 */
 export function checkPublicRelease(root,{sourceOnly=false}={}) {
@@ -21,8 +21,14 @@ export function checkPublicRelease(root,{sourceOnly=false}={}) {
   assert.match(snapshot.sourceCommit,/^[a-f0-9]{40}$/);
   const displayed=read('MyApplication/commons/src/main/ets/common/Constants.ets').match(/APP_VERSION\s*=\s*'([^']+)'/);
   assert.equal(displayed?.[1],app.versionName);
+  // 四段包版本相同，源码声明、打包快照与公开发行仍必须核对到唯一标签。
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(app.versionName)) {
+    app.releaseKind=read('MyApplication/commons/src/main/ets/common/Constants.ets').match(/APP_RELEASE_KIND\s*=\s*'([^']+)'/)?.[1];
+    assert.equal(snapshot.release.releaseKind,app.releaseKind);
+    assert.equal(snapshot.release.tag,releaseTag(app));
+  }
   const bundled=json('MyApplication/entry/src/main/resources/rawfile/changelog.json');
-  const matches=value=>value?.versionName===app.versionName&&value?.versionCode===app.versionCode&&value?.tag==='v'+app.versionName;
+  const matches=value=>value?.versionName===app.versionName&&value?.versionCode===app.versionCode&&value?.tag===releaseTag(app);
   assert(matches(bundled.latest)&&bundled.releases?.some(matches),'bundled changelog is not bound to the source release');
   if(!sourceOnly) {
     const update=json('update.json');

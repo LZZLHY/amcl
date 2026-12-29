@@ -270,6 +270,15 @@ record('source candidate checks do not require an unpublished feed, while final 
   assert.throws(()=>checkPublicRelease(candidate),/source version/);
   write(candidate,'MyApplication/entry/src/main/resources/rawfile/changelog.json',JSON.stringify({latest:old,releases:[old]}));
   assert.throws(()=>checkPublicRelease(candidate,{sourceOnly:true}),/bundled changelog/);
+  // 版本相同也要分别核公开源、编译阶段和随包日志，不能只依赖展示名称。
+  const numeric={versionName:'1.0.11.60',versionCode:1001400,releaseKind:'preview',tag:'v1.0.11.60-beta'};
+  write(candidate,'MyApplication/AppScope/app.json5',JSON.stringify({app:{versionName:numeric.versionName,versionCode:numeric.versionCode}}));
+  write(candidate,'MyApplication/commons/src/main/ets/common/Constants.ets',"export const APP_VERSION = '1.0.11.60'\nexport const APP_RELEASE_KIND = 'preview'\n");
+  write(candidate,'MyApplication/SOURCE_SNAPSHOT.json',JSON.stringify({release:numeric,sourceDirty:false,sourceCommit:'b'.repeat(40),dependencyWorktrees:[]}));
+  write(candidate,'MyApplication/entry/src/main/resources/rawfile/changelog.json',JSON.stringify({latest:numeric,releases:[numeric]}));
+  assert.equal(checkPublicRelease(candidate,{sourceOnly:true}).versionName,numeric.versionName);
+  write(candidate,'MyApplication/commons/src/main/ets/common/Constants.ets',"export const APP_VERSION = '1.0.11.60'\nexport const APP_RELEASE_KIND = 'stable'\n");
+  assert.throws(()=>checkPublicRelease(candidate,{sourceOnly:true}));
 });
 
 const receipt = { test: 'manual-source-export', result: 'passed', completedAt: new Date().toISOString(), tests,

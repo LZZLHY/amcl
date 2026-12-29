@@ -134,6 +134,10 @@ $PublicSourceCommit = git rev-parse HEAD
 
 ## 6. 与 Release、更新 feed 的顺序衔接
 
+1.0.10 为最后三段过渡版。之后四段包的快照包含 releaseKind 和 tag，允许测试与正式使用相同版本号。测试标签示例 `v1.0.11.60-beta`，正式标签 `v1.0.11.60`，分别绑定实际公开提交。独立核对编译常量、包内流水和标签，禁止用同号另一阶段的快照替代。
+
+`updates/v4/<product>/<channel>.json` 是四段推荐；`updates/v2` 在过渡后保留 1.0.10。两者均使用交付协议 2。旧镜像入口和 update.json 可以滞后，只投影真实三段原件。正式放行必须同步导出两种订阅，未开测时两种订阅应为同一正式原件，已开测时必须绑定最新正式基线。Pages 暂存先运行 `node tools/validate-update-feeds.mjs --root .`，不能从日志第一条或文件时间猜测推荐。
+
 经维护者批准后，源码同步commit先推到 `release/source-v<version>` 公开候选分支。该精确提交必须完成干净公开克隆的目标产品真实HAP构建，并通过 `source-candidate`、`workflow-tools` CI，之后才能公开安装包。候选CI使用 `check-public-release.mjs --source-only`，不要求旧feed提前前进；它也不替代真实SDK编译。新源码版本与当前已发布 feed 可能暂时不同，不要为了让一致性检查变绿，提前改写或发布更新 feed。
 
 新 Release 的 tag 应显式指向经审阅的**公开源码 candidate commit**，不能误指私有 source commit 或未核对的公开 `main`。这一步仍须按本次实际授权和既有发布流程执行，导出工具不代办。
