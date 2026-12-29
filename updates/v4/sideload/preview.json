@@ -1,0 +1,214 @@
+{
+  "versionCode": 1001272,
+  "versionName": "1.0.9",
+  "tag": "v1.0.9",
+  "url": "https://github.com/LZZLHY/amcl/releases/tag/v1.0.9",
+  "notes": "1.0.9\n- 新增互动式 3D 首页，支持四种光照与全屏观景\n- 提升下载速度和稳定性，改进断点续传\n- 支持继续安装整合包，修复模组列表下载异常\n- 修复按键无响应、视角受限和手柄重连异常\n- 新增消息订阅，优化横屏布局",
+  "mandatory": false,
+  "schema": 1,
+  "date": "2026-12-21",
+  "prerelease": false,
+  "changelogUrl": "https://amcl.lovedhy.cn/changelog/v1.0.9",
+  "notesEntries": [
+    {
+      "type": "highlight",
+      "text": "互动式 3D 首页 新增「花岸垂钓」和「湖上小舟」，支持角色皮肤同步和全屏观景。"
+    },
+    {
+      "type": "highlight",
+      "text": "提升下载速度和稳定性 游戏与整合包可并行下载，支持自动换源和断点续传。"
+    },
+    {
+      "type": "highlight",
+      "text": "键鼠操控 修复部分设备 WASD 和 Esc 无响应、鼠标无法转向的问题。感谢 Suixin04 的贡献（PR #44）。 #47 · #49"
+    },
+    {
+      "type": "added",
+      "text": "「背景画廊」新增朝雾、晴日、夕照和月夜，支持跟随应用明暗模式。"
+    },
+    {
+      "type": "added",
+      "text": "新增「首页概览」及皮肤、披风预览入口。"
+    },
+    {
+      "type": "added",
+      "text": "手机横屏支持收放启动面板。HarmonyOS 6.1 起支持底栏定时隐藏和上滑收起。"
+    },
+    {
+      "type": "added",
+      "text": "官方消息支持分类订阅和仅在消息中心接收。"
+    },
+    {
+      "type": "improved",
+      "text": "「下载管理」与资源分类并列，可继续、重试或放弃整合包安装。"
+    },
+    {
+      "type": "improved",
+      "text": "复用已校验的资源和 Fabric 依赖，支持按文件重试。"
+    },
+    {
+      "type": "improved",
+      "text": "优化版本刷新、NeoForge 匹配、资源分类及译名和图片缓存。"
+    },
+    {
+      "type": "improved",
+      "text": "改进长实例名显示、设置分组、搜索定位和横屏布局。"
+    },
+    {
+      "type": "improved",
+      "text": "改善皮肤预览，修复切换账号后角色显示错误。 #41"
+    },
+    {
+      "type": "improved",
+      "text": "更新 MobileGL 和 MobileGlues，改善窗口切换与光影兼容性。"
+    },
+    {
+      "type": "improved",
+      "text": "窗口和手柄改用 SDL 官方鸿蒙适配，保留跨应用文本复制。 #39"
+    },
+    {
+      "type": "fixed",
+      "text": "修复安装 Minecraft 26.4 时卡顿或崩溃的问题。"
+    },
+    {
+      "type": "fixed",
+      "text": "修复模组列表翻页后下载失败、图标缺失与文字重叠。 #31"
+    },
+    {
+      "type": "fixed",
+      "text": "修复 Fabric API 漏装、前置冲突检查不全及 Quilt 遗漏兼容更新的问题。"
+    },
+    {
+      "type": "fixed",
+      "text": "修正整合包安装目录、取消状态及缺件清单复制提示，减少安装末段停顿。"
+    },
+    {
+      "type": "fixed",
+      "text": "改善切回游戏后视角受限或跳转的问题。 #5 · #19 · #35"
+    },
+    {
+      "type": "fixed",
+      "text": "修复松键后持续移动、Esc 连退多层菜单的问题。 #10 · #11"
+    },
+    {
+      "type": "fixed",
+      "text": "修复候选词残留和粘贴截断，校正滚轮箭头位置。 #37 · #36"
+    },
+    {
+      "type": "fixed",
+      "text": "修复 Controllable 手柄重连失败及设备识别时偶发的崩溃。"
+    },
+    {
+      "type": "fixed",
+      "text": "修复大型布局导入失败，补全旧版游戏功能键。 #26"
+    },
+    {
+      "type": "fixed",
+      "text": "修复横屏、全屏及垂直同步切换后的画面比例异常，恢复首页自动旋转。"
+    },
+    {
+      "type": "fixed",
+      "text": "修复鸿蒙电脑启动 1.20.1 时的窗口图标错误（GLFW 65548）。 #45"
+    },
+    {
+      "type": "fixed",
+      "text": "精简 MobileGlues 启动检测。二合一电脑的启动崩溃仍待原设备验证。 #46"
+    },
+    {
+      "type": "fixed",
+      "text": "改进 26.4 Snapshot 1 原生 Vulkan 画面恢复，需 Fabric Loader 0.19 或以上版本。"
+    },
+    {
+      "type": "fixed",
+      "text": "修复实例改名后 Forge 识别异常、启动设置丢失及下载目录错误的问题。"
+    },
+    {
+      "type": "fixed",
+      "text": "修正旧版玩家信息、快照模组匹配和 Forge 设置，支持重载 Java 列表。"
+    },
+    {
+      "type": "fixed",
+      "text": "修复微软授权成功后无法保存账号的问题。"
+    },
+    {
+      "type": "fixed",
+      "text": "修复历史记录阻塞启动、退出误判和日志预览不全。撤回分享支持重试。"
+    },
+    {
+      "type": "fixed",
+      "text": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 #9"
+    }
+  ],
+  "updateChannel": "preview",
+  "publicationId": "11448fc8ae133bfaf5120d8b77159aba67a6d843af9c0a29d20587535915f400",
+  "sizeBytes": 133442397,
+  "delivery": {
+    "schema": 1,
+    "protocol": 2,
+    "ready": true,
+    "publicationReady": false,
+    "assets": [
+      {
+        "tag": "v1.0.9",
+        "versionCode": 1001272,
+        "versionName": "1.0.9",
+        "product": "sideload",
+        "name": "amcl-v1.0.9-sideload-unsigned.hap",
+        "sha256": "641369dc719a4202ea4feb8b94518c6e2ff734284af4ac8795b166b0be46aed1",
+        "sizeBytes": 133442397,
+        "url": "https://github.com/LZZLHY/amcl/releases/download/v1.0.9/amcl-v1.0.9-sideload-unsigned.hap",
+        "legacyUniversal": false,
+        "githubAssetId": 915547865,
+        "audit": {
+          "bundleName": "com.amcl.launcher",
+          "versionCode": 1001272,
+          "versionName": "1.0.9",
+          "product": "sideload",
+          "packagedProduct": "sideload",
+          "sourceRevision": "1b6e48049e09b1eb33513f4e97b27939ec2fede5",
+          "auditLevel": "package-profile",
+          "minApi": 20,
+          "targetApi": 23,
+          "abi": "arm64-v8a",
+          "deviceTypes": [
+            "phone",
+            "tablet",
+            "2in1"
+          ],
+          "runtimeHostProtocols": [
+            1,
+            2
+          ],
+          "runtimePlanProtocol": 2,
+          "runtimeCatalogProtocol": 2,
+          "runtimeRequiredCapabilities": [
+            "zipfs-transaction-v1"
+          ],
+          "runtimeRequiredMajors": [
+            8,
+            17,
+            21,
+            25
+          ]
+        },
+        "runtimeHostProtocols": [
+          1,
+          2
+        ],
+        "runtimePlanProtocol": 2,
+        "sourceRevision": "1b6e48049e09b1eb33513f4e97b27939ec2fede5",
+        "runtimeRequiredCapabilities": [
+          "zipfs-transaction-v1"
+        ],
+        "runtimeRequiredMajors": [
+          8,
+          17,
+          21,
+          25
+        ],
+        "mirrors": [],
+        "websiteUrl": "https://amcl.lovedhy.cn/api/packages/files/641369dc719a4202ea4feb8b94518c6e2ff734284af4ac8795b166b0be46aed1/amcl-v1.0.9-sideload-unsigned.hap"
+      }
+    ]
+  }
+}
