@@ -38,6 +38,8 @@ function git(...args) {
 function run(base, extra = []) {
   const args = base === null ? [] : ['--base', base];
   const result = spawnSync(process.execPath, [script, ...args, '--json', ...extra], { encoding: 'utf8' });
+  // 模块解析等启动失败发生在 JSON 报告之前，保留原始错误，不能误诊成输出内容损坏。
+  assert.ok(result.stdout?.trim(),result.stderr || result.error?.message || '贡献检查没有生成报告');
   const report = JSON.parse(result.stdout);
   return { ...result, report };
 }
@@ -62,6 +64,8 @@ try {
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'core.autocrlf', 'false');
   write('tools/check-public-contribution.mjs', fs.readFileSync(path.join(tools, 'check-public-contribution.mjs')));
+  // source-export 与 Pages 共用完整标签判据，隔离仓也须带上生产实现。
+  write('tools/validate-update-feeds.mjs', fs.readFileSync(path.join(tools, 'validate-update-feeds.mjs')));
   write('tools/lib/source-export.mjs', fs.readFileSync(path.join(tools, 'lib/source-export.mjs')));
   write('tools/lib/public-accounts.mjs', fs.readFileSync(path.join(tools, 'lib/public-accounts.mjs')));
   write('tools/dependency-inputs.mjs', fs.readFileSync(path.join(tools, 'dependency-inputs.mjs')));
