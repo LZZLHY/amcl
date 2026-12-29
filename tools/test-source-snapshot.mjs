@@ -61,6 +61,10 @@ for (const dependency of dependencies) {
 write(source, '.gitmodules', dependencies.map((dependency, index) => `[submodule "fixture-${index}"]\n path = ${dependency}\n url = https://example.invalid/dependency-${index}.git\n${index === 2 ? " branch = amcl/fixture\n" : ""}`).join(''));
 write(source, 'scripts/check-mobilegl-build-contract.mjs', "import fs from 'node:fs'; export function verifyDist(){if(fs.readFileSync('prebuilt/mobilegl/dist/libmobilegl.so','utf8')!=='LOCKED\\n')throw new Error('bad fixture locked artifact');}\n");
 write(source, 'AppScope/app.json5', '{"app":{"versionName":"9.9.9","versionCode":999}}\n');
+// 电脑构建脚本可以公开，证书、签名配置和成品必须继续留在维护者环境。
+write(source, 'build-desktop-installer.ps1', 'param([string]$DeveloperIdDir)\n');
+write(source, '.secrets/build-profile.release.json5', 'PRIVATE-NOT-EXPORTED\n');
+write(source, 'entry/Desktop.app', 'PACKAGE-NOT-EXPORTED\n');
 write(source, 'config/products.json', '{"products":{}}\n'); write(source, 'deps.lock', `[mobilegl]\nrepo = https://example.invalid/dependency-2.git\nbranch = amcl/fixture\ncommit = ${mobileHead}\nbase_commit = ${mobileBase}\nspirv_tools_commit = ${'a'.repeat(40)}\nspirv_headers_commit = ${'b'.repeat(40)}\ntl_expected_tag = v1.3.1\n`); write(source, 'toolchain.lock', '{}\n');
 write(source, 'gate0-evidence.lock', '{"capabilities":{}}\n');
 write(source, 'docs/adaptation/MOBILEGL_ADAPTATION_PLAN.md', 'Reviewed public build/test input\n');
@@ -121,6 +125,11 @@ record('non-public account sources are rejected before planning or writing', () 
     fs.unlinkSync(file);commit(source,'remove fixture only');
   }
 });
+record('new top-level scripts still require explicit review', () => {
+  write(source,'build-unknown.ps1','throw "unreviewed"\n');commit(source,'unclassified entry');
+  rejected(run(),/Unclassified source path.*build-unknown/);assert.equal(publicStatus(),'');
+  fs.unlinkSync(path.join(source,'build-unknown.ps1'));commit(source,'remove unknown entry');
+});
 const initial = preview();
 record('preview leaves public checkout unchanged', () => {
   assert.equal(publicStatus(), ''); assert(initial.value.actions.some(action => action.type === 'gitlink'));
@@ -128,8 +137,9 @@ record('preview leaves public checkout unchanged', () => {
 });
 record('initial export includes complete first-party roots and protects private inputs', () => {
   apply(initial.plan);
+  assert.equal(fs.readFileSync(path.join(target,'MyApplication/build-desktop-installer.ps1'),'utf8').trim(),'param([string]$DeveloperIdDir)');
   for (const relative of ['JavaCpuAgent/src/CpuAgent.java', 'JavaAudioServiceAgent/src/AudioAgent.java', 'docs/adaptation/MOBILEGL_ADAPTATION_PLAN.md', 'DEPENDENCY_INPUTS.json']) assert(fs.existsSync(path.join(target, 'MyApplication', relative)));
-  for (const relative of ['entry/src/main/private.p12', 'entry/.secrets/token.txt', 'docs/private-diagnostic.md']) assert.equal(fs.existsSync(path.join(target, 'MyApplication', relative)), false);
+  for (const relative of ['.secrets/build-profile.release.json5','entry/Desktop.app','entry/src/main/private.p12', 'entry/.secrets/token.txt', 'docs/private-diagnostic.md']) assert.equal(fs.existsSync(path.join(target, 'MyApplication', relative)), false);
   for (const row of initial.value.inventory.filter(row => row.path.startsWith('qa/'))) {
     const share = ['qa/contracts/actions.json', 'qa/device/session-fixture.mjs', 'qa/device/test-named-skill-session.mjs'].includes(row.path);
     assert.equal(row.owner, share ? 'source' : 'private', row.path);

@@ -4,7 +4,7 @@
   "sourceRoots": ["account", "AppScope", "commons", "config", "docker", "entry", "feature_core", "feature_system", "gamecontrol", "hvigor", "JavaApp", "JavaCpuAgent", "JavaAudioServiceAgent", "launch", "mods", "prebuilt", "scripts", "tests", "tools", "update"],
   "sourceFiles": [
     ".gitattributes", "amcl-build-menu.bat", "build-dependencies.local.json.example",
-    "build-app.ps1", "build-hap.ps1", "build-delivery.ps1", "code-linter.json5", "deps.lock", "deps.versions",
+    "build-app.ps1", "build-desktop-installer.ps1", "build-hap.ps1", "build-delivery.ps1", "code-linter.json5", "deps.lock", "deps.versions",
     "hvigorfile.ts", "oh-package.json5", "oh-package-lock.json5", "setup_deps.sh", "toolchain.lock",
     "docs/testing/evidence/nativegl-admission-audit-20260921/openharmony/egl_core.cpp",
     "docs/testing/evidence/nativegl-admission-audit-20260921/openharmony/egl_wrapper_custom.cpp",
