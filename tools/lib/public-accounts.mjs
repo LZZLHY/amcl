@@ -14,7 +14,9 @@ const reviewedChecks = new Map([
   ['scripts/check-launcher-skill-coverage.mjs', new Set(['bb196e514b7fad717d956a248907100dd92da6bdf04dfd96cbf538f4cc423628'])],
   ['scripts/test-player-skill-accounts-layout.mjs', new Set(['766fc6b6f95001279fe505889e1d12627df47bd77bfa142b138029624bf1bac0'])],
   ['scripts/test-offline-appearance-runtime.mjs', new Set(['25eb9260b8cac7c2a49d237a22d35cd7ad3c3e819aa37c85e9f478e397cb337c', '2cca5c072b00733ac3cf75058c4efaf6d59573820e5bc57c94653aa630e3bed3'])],
-  ['config/build-gate-baseline.json', new Set(['1dbc968f9b859333f1215cba1c53b02fb0092e8c5bb4ae99c362916ee71f9f43', 'e226673f62fca457b9ffefbcd1a740858263a82011256cb12d8989cc9665f6ab'])],
+  // 三份清单只有历史 CI 路径指向旧账户文件。末份仅撤销注释行数检查，登录入口仍逐项拒绝。
+  ['config/build-gate-baseline.json', new Set(['1dbc968f9b859333f1215cba1c53b02fb0092e8c5bb4ae99c362916ee71f9f43', 'e226673f62fca457b9ffefbcd1a740858263a82011256cb12d8989cc9665f6ab',
+    '5d70a3325dee87f05867f7474b31c8b7eaed6aff9627a40ba0e86a2665c9ffed'])],
 ]);
 
 /** 只检查应用源、生成物和输入。历史版本说明、拒绝规则及仓库维护文档没有登录能力。 */

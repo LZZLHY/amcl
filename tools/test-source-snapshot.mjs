@@ -115,6 +115,8 @@ record('non-public account sources are rejected before planning or writing', () 
     ['entry/src/main/resources/rawfile/authlib-injector.jar','invalid test payload'],
     ['account/src/main/ets/OfflineAccount.ets',''],
     ['entry/src/main/ets/Shared.ets','const type = AccountType.AUTHLIB_INJECTOR;'],
+    // 同名清单被改动后仍走内容检查，目录或历史文件名不能转成通用豁免。
+    ['config/build-gate-baseline.json','{"unreviewed":"AccountType.OFFLINE"}'],
     ['config/launcher-skill/account-layout.json','[{"name":"beginPlayerLogin","args":[{"name":"provider","enum":["microsoft","authlib"]}]}]'],
     ['entry/skills/test/references/test.md','addOfflinePlayer'],
     ['entry/src/main/ets/fixtures/actions.json','{"accounts.addOffline":{}}']
