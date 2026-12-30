@@ -24,7 +24,11 @@ Back up worlds before changing game accounts. A different player UUID can affect
 
 ## Installation and first launch
 
-1. **Install the launcher.** Select the stable universal package on the download page, or download `amcl-v1.0.9-sideload-unsigned.hap` from the [1.0.9 release](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9). Sign the HAP for your device before installing it. GitHub also provides source archives for developers. [Illustrated sideloading guide](https://amcl.lovedhy.cn/docs/install-hokit-en) · [All releases and previews](https://github.com/LZZLHY/amcl/releases)
+**You can install AMCL using only a HarmonyOS phone or tablet.** Follow the [illustrated DSHM and haplink guide](https://amcl.lovedhy.cn/docs/install-haplink-en) to connect wireless debugging on the device. You can sign manually or use DeepSeek. The guide includes a prompt for first-time setup.
+
+With [haplink](https://github.com/LZZLHY/haplink) 0.13.0 or later enabled, go to DSHM Settings → haplink → DeepSeek. Keep the default AMCL repository and tap 打开聊天 (Open chat). Review the draft and tap Send. If the device asks you to trust HapLink, confirm that you initiated the request, tap 信任 once and wait for the response.
+
+1. **Install the launcher.** Get the unsigned universal sideload `.hap` from the [download page](https://amcl.lovedhy.cn/download) or [latest GitHub release](https://github.com/LZZLHY/amcl/releases/latest). You can also fetch the latest AMCL release directly in haplink. Verify the repository `LZZLHY/amcl` and package ID `com.amcl.launcher`. For Windows and a USB cable, see the [HoKit guide](https://amcl.lovedhy.cn/docs/install-hokit-en). [All releases and previews](https://github.com/LZZLHY/amcl/releases)
 2. **Choose a game account.** Sign in with a Microsoft account that owns Minecraft: Java Edition.
 3. **Download Minecraft.** Open Downloads → Versions (下载 → 版本), choose a Minecraft release and leave the loader set to Vanilla (原版) for your first run. Tap Start download (开始下载). When adding mods later, choose the game version and loader that the mods require.
 4. **Start the game.** Select the installed version on the home screen and tap Launch game (启动游戏). If the pre-launch check asks for Java, use the download button it offers, such as 一同下载 JDK 21. You can also install a runtime in advance under Downloads → JDK (下载 → JDK). AMCL offers HarmonyOS builds of OpenJDK 8, 17, 21 and 25. Download the one your instance needs. Runtimes update independently of the launcher. [Java runtime catalog](https://amcl.lovedhy.cn/runtimes)
