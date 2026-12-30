@@ -24,7 +24,11 @@ AMCL 是面向 HarmonyOS NEXT 手机、平板和电脑的独立第三方 Minecra
 
 ## 安装与首次使用
 
-1. **安装通用侧载包。** 在官网下载页选择稳定版，或在 [GitHub 1.0.9 发布页](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9)下载 `amcl-v1.0.9-sideload-unsigned.hap`。首次安装需为设备签名。发布页中的 Source code 压缩包供开发者使用。[侧载安装图文](https://amcl.lovedhy.cn/docs/install-hokit) · [全部正式版和预览版](https://github.com/LZZLHY/amcl/releases)
+**只用鸿蒙手机或平板**也可以安装 AMCL。按 [DSHM 与 haplink 图文教程](https://amcl.lovedhy.cn/docs/install-haplink) 连接本机无线调试，可以手动签装，也可以让 DeepSeek 处理。首次使用的完整提示词见教程。
+
+已启用 [haplink](https://github.com/LZZLHY/haplink) 0.13.0 或以上版本时，打开 DSHM「设置 → haplink → DeepSeek」，保留默认的 AMCL 仓库地址，点「打开聊天」。核对自动填好的草稿后点「发送」。需要信任时，确认是自己发起的 HapLink 请求，点本次「信任」后等待回执即可。
+
+1. **安装通用侧载包。** 从 [官网下载页](https://amcl.lovedhy.cn/download) 或 [GitHub 正式版](https://github.com/LZZLHY/amcl/releases/latest) 获取未签名的通用侧载 `.hap`。使用 haplink 时也可直接获取 AMCL 最新版。确认来源为 `LZZLHY/amcl`、包名为 `com.amcl.launcher`。Windows 电脑配合 USB 安装可看 [HoKit 图文教程](https://amcl.lovedhy.cn/docs/install-hokit)。[全部正式版和预览版](https://github.com/LZZLHY/amcl/releases)
 2. **选择游戏账号。** 在首页点击头像，使用拥有 Minecraft Java 版资格的微软账户登录。
 3. **下载一个游戏版本。** 在「下载 → 版本」选一个 Minecraft 正式版。第一次可以保留「原版」，点「开始下载」。想玩模组时，再按模组要求为实例选择游戏版本和加载器。
 4. **启动并准备 Java。** 回首页选中刚装好的版本，点「启动游戏」。如果启动前检查提示缺少 Java，就点它推荐的下载按钮，例如「一同下载 JDK 21」。也可以提前在「下载 → JDK」安装。AMCL 提供适配鸿蒙的 OpenJDK 8、17、21、25，按实例需要下载，独立于启动器更新。[Java 运行时目录](https://amcl.lovedhy.cn/runtimes)
