@@ -12,9 +12,12 @@ AMCL is an independent third-party Minecraft: Java Edition launcher for HarmonyO
 
 ## Sign-in options in the public source and installer
 
-**[AMCL 1.0.9](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9)** is available as a universal sideload package. The official HAP retains the Microsoft sign-in flow from 1.0.8, offline profiles, third-party skin server accounts and local appearances. [Full changelog](https://amcl.lovedhy.cn/changelog/v1.0.9)
+**[AMCL 1.0.10](https://github.com/LZZLHY/amcl/releases/tag/v1.0.10)** fixes frames jumping back, incomplete redraws and some touch issues after resuming 26.4.1 with system OpenGL. It also adds an installer for HarmonyOS computers. [Full changelog](https://amcl.lovedhy.cn/changelog/v1.0.10)
 
-**The [public source for 1.0.9](https://github.com/LZZLHY/amcl/tree/v1.0.9) supports Microsoft sign-in only.** It uses a separate Microsoft app registration and device authorization. Before each game starts, it checks Java Edition ownership and the associated player profile online.
+- **Phones, tablets and existing sideload installations** use the universal HAP. The in-app updater in 1.0.9 may fail. Sideload the HAP manually with the same signing identity and keep the existing installation.
+- **First-time installations on a HarmonyOS computer** can use the signed desktop APP. Open it and follow the system prompts. If you already have a self-signed HAP, continue to update it using your original method.
+
+Official packages retain offline profiles, third-party skin server accounts and local appearances. Microsoft accounts use device authorization under **Axe Launcher** and existing Microsoft players need to sign in again. The [public source snapshot](MyApplication/SOURCE_SNAPSHOT.json) supports Microsoft sign-in only. It uses a separate **AMCL Launcher** registration and checks Java Edition entitlement and the player profile online before a new game starts.
 
 The [Microsoft sign-in review](docs/account-review.md) and [Chinese review guide](docs/account-review.zh-CN.md) cover the public source only.
 

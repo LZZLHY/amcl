@@ -117,6 +117,8 @@ record('non-public account sources are rejected before planning or writing', () 
     ['entry/src/main/ets/Shared.ets','const type = AccountType.AUTHLIB_INJECTOR;'],
     // 同名清单被改动后仍走内容检查，目录或历史文件名不能转成通用豁免。
     ['config/build-gate-baseline.json','{"unreviewed":"AccountType.OFFLINE"}'],
+    // 负向用例按完整内容核准。把同名文件换成业务注册实现仍必须在写入前拒绝。
+    ['scripts/test-player-skill-accounts-layout.mjs',"const methods = ['addOfflinePlayer'];"],
     ['config/launcher-skill/account-layout.json','[{"name":"beginPlayerLogin","args":[{"name":"provider","enum":["microsoft","authlib"]}]}]'],
     ['entry/skills/test/references/test.md','addOfflinePlayer'],
     ['entry/src/main/ets/fixtures/actions.json','{"accounts.addOffline":{}}']

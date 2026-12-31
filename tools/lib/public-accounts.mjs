@@ -12,7 +12,11 @@ const sourceText = /\.(?:ets|ts|js|mjs|cjs|cpp|h|java|json5?|lock|yaml|yml|xml)$
 const reviewedChecks = new Map([
   ['scripts/test-offline-appearance-real-authlib.mjs', new Set(['83788cf58269ea1d3d8f8ce3f78be4e384f44a44aca8bb69588bad7ba2995bf9'])],
   ['scripts/check-launcher-skill-coverage.mjs', new Set(['bb196e514b7fad717d956a248907100dd92da6bdf04dfd96cbf538f4cc423628'])],
-  ['scripts/test-player-skill-accounts-layout.mjs', new Set(['766fc6b6f95001279fe505889e1d12627df47bd77bfa142b138029624bf1bac0'])],
+  // 第二份只增加账号未就绪、打开外观和轮询授权的断言。两份均要求撤销的登录入口失败且未写账号。
+  ['scripts/test-player-skill-accounts-layout.mjs', new Set([
+    '766fc6b6f95001279fe505889e1d12627df47bd77bfa142b138029624bf1bac0',
+    '73815901442c0a677620776c3d9b319f6526fe62b592e3f19da1b0acd9fdc64d',
+  ])],
   ['scripts/test-offline-appearance-runtime.mjs', new Set(['25eb9260b8cac7c2a49d237a22d35cd7ad3c3e819aa37c85e9f478e397cb337c', '2cca5c072b00733ac3cf75058c4efaf6d59573820e5bc57c94653aa630e3bed3'])],
   // 三份清单只有历史 CI 路径指向旧账户文件。末份仅撤销注释行数检查，登录入口仍逐项拒绝。
   ['config/build-gate-baseline.json', new Set(['1dbc968f9b859333f1215cba1c53b02fb0092e8c5bb4ae99c362916ee71f9f43', 'e226673f62fca457b9ffefbcd1a740858263a82011256cb12d8989cc9665f6ab',

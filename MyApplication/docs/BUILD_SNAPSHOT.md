@@ -4,7 +4,7 @@
 
 从公开仓库完整克隆后，在 `MyApplication/` 目录准备依赖并使用 DevEco/Hvigor 编译 HAP。要核对手上这份源码，请打开同一提交下的快照清单。`release.versionName` 和 `release.versionCode` 是应用版本和安装码，`sourceCommit` 是对应的主工程提交。[源码快照清单](../SOURCE_SNAPSHOT.json)
 
-本指南验证仅支持微软登录的公开版本。官方 1.0.9 安装包另行构建，账号功能和微软应用注册均有差异。清单中的 sourceCommit 标识本次公开导出使用的来源。
+本指南验证仅支持微软登录的公开版本。官方安装包另行构建，账号功能和微软应用注册均有差异。公开源码使用 AMCL Launcher 注册。包内更新日志提到的 Axe Launcher 适用于 1.0.10 官方包。[登录与启动前核验](../../docs/account-review.zh-CN.md)
 
 要查某一版是否实际构建过，请按版本和公开提交查阅复建记录。报告分别记录了 1.0.7 和 1.0.4 的侧载构建、工具环境、产物摘要和验证范围。[公开复建记录](public-reproduction-audit.md)
 

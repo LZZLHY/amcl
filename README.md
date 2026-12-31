@@ -12,9 +12,12 @@ AMCL 是面向 HarmonyOS NEXT 手机、平板和电脑的独立第三方 Minecra
 
 ## 公开源码与安装包的账号范围
 
-**[AMCL 1.0.9](https://github.com/LZZLHY/amcl/releases/tag/v1.0.9)** 已提供通用侧载包。官方安装包沿用 1.0.8 的微软登录流程，支持离线玩家、第三方皮肤站账号和本地外观。[查看完整更新日志](https://amcl.lovedhy.cn/changelog/v1.0.9)
+**[AMCL 1.0.10](https://github.com/LZZLHY/amcl/releases/tag/v1.0.10)** 修复了 26.4.1 使用系统 OpenGL 时画面回跳、局部不刷新和恢复后的部分触控问题，新增鸿蒙电脑直装包。[完整更新日志](https://amcl.lovedhy.cn/changelog/v1.0.10)
 
-**[1.0.9 公开源码](https://github.com/LZZLHY/amcl/tree/v1.0.9)仅支持微软登录。** 公开版本使用独立的微软应用注册，通过设备授权登录。每次启动游戏前，应用都会在线核实 Java 版游戏资格和对应的玩家档案。
+- **手机、平板和原有侧载用户**请选通用 HAP。1.0.9 的应用内更新仍可能失败，请沿用原签名手动侧载，切勿先卸载。
+- **鸿蒙电脑首次安装**可选择已签名的直装 APP，打开文件后按系统提示确认。已有自签 HAP 的用户请继续沿用原方式更新。
+
+官方包保留离线玩家、第三方皮肤站账号和本地外观。微软账户改用设备授权，授权页显示 **Axe Launcher**，原微软玩家需重新登录。[本仓公开源码](MyApplication/SOURCE_SNAPSHOT.json)只支持微软登录，使用独立的 **AMCL Launcher** 注册，启动新游戏前会联网核实 Java 版游戏资格和玩家档案。
 
 技术流程与核验范围见[微软登录审查说明](docs/account-review.zh-CN.md)和 [English review guide](docs/account-review.md)。审查说明仅适用于公开源码。
 
