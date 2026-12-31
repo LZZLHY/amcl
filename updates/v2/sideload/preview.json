@@ -1,147 +1,115 @@
 {
-  "versionCode": 1001272,
-  "versionName": "1.0.9",
-  "tag": "v1.0.9",
-  "url": "https://github.com/LZZLHY/amcl/releases/tag/v1.0.9",
-  "notes": "1.0.9\n- 新增互动式 3D 首页，支持四种光照与全屏观景\n- 提升下载速度和稳定性，改进断点续传\n- 支持继续安装整合包，修复模组列表下载异常\n- 修复按键无响应、视角受限和手柄重连异常\n- 新增消息订阅，优化横屏布局",
+  "versionCode": 1001349,
+  "versionName": "1.0.10",
+  "tag": "v1.0.10",
+  "url": "https://github.com/LZZLHY/amcl/releases/tag/v1.0.10",
+  "notes": "1.0.10\n- 修复 26.4.1 使用系统 OpenGL 时画面反复回跳、局部不刷新的问题\n- 改善切回游戏和调整窗口后的画面恢复，修复部分菜单点击偏移或无响应的问题\n- 新增「画面帮助」，可重新检查画面或结束当前游戏\n- 鸿蒙电脑新增直装 APP，通用 HAP 更新无需先安装游戏 JDK\n- 1.0.9 自更新仍有问题，请沿用原签名手动侧载本版，切勿先卸载",
   "mandatory": false,
   "schema": 1,
-  "date": "2026-12-21",
+  "date": "2026-12-31",
   "prerelease": false,
-  "changelogUrl": "https://amcl.lovedhy.cn/changelog/v1.0.9",
+  "changelogUrl": "https://amcl.lovedhy.cn/changelog/v1.0.10",
   "notesEntries": [
     {
       "type": "highlight",
-      "text": "互动式 3D 首页 新增「花岸垂钓」和「湖上小舟」，支持角色皮肤同步和全屏观景。"
+      "text": "游戏渲染与画面恢复 修复了 Minecraft 26.4.1 使用系统 OpenGL 时画面反复回跳、局部不刷新的问题。切回游戏或调整窗口后，画面和触控也能更可靠地恢复。"
     },
     {
       "type": "highlight",
-      "text": "提升下载速度和稳定性 游戏与整合包可并行下载，支持自动换源和断点续传。"
-    },
-    {
-      "type": "highlight",
-      "text": "键鼠操控 修复部分设备 WASD 和 Esc 无响应、鼠标无法转向的问题。感谢 Suixin04 的贡献（PR #44）。 #47 · #49"
+      "text": "鸿蒙电脑直装 支持本地安装的鸿蒙电脑可直接安装已签名的 .app 包。后续更新会打开官网对应版本，下载后在系统安装界面确认即可。 #51"
     },
     {
       "type": "added",
-      "text": "「背景画廊」新增朝雾、晴日、夕照和月夜，支持跟随应用明暗模式。"
+      "text": "画面帮助 画面停住或点击错位时，可从恢复提示或游戏设置打开「画面帮助」，重新检查画面、长按复制状态，或确认后结束本局。"
     },
     {
       "type": "added",
-      "text": "新增「首页概览」及皮肤、披风预览入口。"
-    },
-    {
-      "type": "added",
-      "text": "手机横屏支持收放启动面板。HarmonyOS 6.1 起支持底栏定时隐藏和上滑收起。"
-    },
-    {
-      "type": "added",
-      "text": "官方消息支持分类订阅和仅在消息中心接收。"
+      "text": "应用内更新 通用 HAP 可直接在设备上签名和校验更新包，无需先安装游戏 JDK。运行 Minecraft 仍需对应的 JDK。"
     },
     {
       "type": "improved",
-      "text": "「下载管理」与资源分类并列，可继续、重试或放弃整合包安装。"
+      "text": "切回游戏或调整窗口后，AMCL 会等新画面就绪再恢复点击，避免切换前的触摸误操作当前菜单。"
     },
     {
       "type": "improved",
-      "text": "复用已校验的资源和 Fabric 依赖，支持按文件重试。"
+      "text": "调整渲染比例后，「游戏分辨率」会直接显示实际画布尺寸。若调整失败，面板会提示恢复结果或建议重启。"
     },
     {
       "type": "improved",
-      "text": "优化版本刷新、NeoForge 匹配、资源分类及译名和图片缓存。"
+      "text": "在电脑上退出全屏、调整窗口或跨屏移动时，会重新核对窗口大小和所在屏幕。"
     },
     {
       "type": "improved",
-      "text": "改进长实例名显示、设置分组、搜索定位和横屏布局。"
+      "text": "启动日志会区分启动失败和游玩中的渲染异常，记录本局的画面恢复结果。"
     },
     {
       "type": "improved",
-      "text": "改善皮肤预览，修复切换账号后角色显示错误。 #41"
+      "text": "JDK 和通用更新包默认优先从官网下载，失败后可转到 GitHub 获取同一文件。保留手动选择的下载来源。"
     },
     {
       "type": "improved",
-      "text": "更新 MobileGL 和 MobileGlues，改善窗口切换与光影兼容性。"
+      "text": "更新时会区分等待系统信任、连接被拒和证书名额不足。超时后可重试，并尽量复用已校验的安装包。"
     },
     {
       "type": "improved",
-      "text": "窗口和手柄改用 SDL 官方鸿蒙适配，保留跨应用文本复制。 #39"
+      "text": "开启「接收测试版」后，测试结束时会收到正式版，下一轮仍会收到测试版。关闭后可等待下一正式版或手动返回可用的正式版。"
+    },
+    {
+      "type": "improved",
+      "text": "微软登录支持「复制并打开微软登录页」。登录同一玩家会更新原记录，选错玩家不会覆盖原账号。"
     },
     {
       "type": "fixed",
-      "text": "修复安装 Minecraft 26.4 时卡顿或崩溃的问题。"
+      "text": "修复了 26.4.1 使用系统 OpenGL 时，纹理清除不完整、局部绘制越界和读取位置偏移的问题。"
     },
     {
       "type": "fixed",
-      "text": "修复模组列表翻页后下载失败、图标缺失与文字重叠。 #31"
+      "text": "修复了切回前台或切换显示模式后，游戏仍显示旧画面或画面已恢复却无法操作的问题。"
     },
     {
       "type": "fixed",
-      "text": "修复 Fabric API 漏装、前置冲突检查不全及 Quilt 遗漏兼容更新的问题。"
+      "text": "修复了 26.4.1 启动时窗口尺寸变化导致的菜单点击偏移，以及部分鼠标能高亮按钮却点不开的问题。 #52"
     },
     {
       "type": "fixed",
-      "text": "修正整合包安装目录、取消状态及缺件清单复制提示，减少安装末段停顿。"
+      "text": "修复了切换页面或替换同名实例后，可能沿用旧启动状态或重复尝试恢复的问题。"
     },
     {
       "type": "fixed",
-      "text": "改善切回游戏后视角受限或跳转的问题。 #5 · #19 · #35"
+      "text": "迁移时遇到文件变动或目标冲突会保留双方数据。确认新位置保存成功后才提示迁移完成。"
     },
     {
       "type": "fixed",
-      "text": "修复松键后持续移动、Esc 连退多层菜单的问题。 #10 · #11"
+      "text": "修复了布局导出不完整却显示成功的问题。旧版 Forge 的启动画面配置暂时不可读时，会保留原配置。"
     },
     {
       "type": "fixed",
-      "text": "修复候选词残留和粘贴截断，校正滚轮箭头位置。 #37 · #36"
+      "text": "修复了多来源搜索时不同项目被合并、结果提前结束或超时后漏掉整页结果的问题。"
     },
     {
       "type": "fixed",
-      "text": "修复 Controllable 手柄重连失败及设备识别时偶发的崩溃。"
+      "text": "修复了安装结果迟到或授权中断后，更新状态显示不准确的问题。电脑直装版不会再接手旧的 HAP 签装任务。"
     },
     {
       "type": "fixed",
-      "text": "修复大型布局导入失败，补全旧版游戏功能键。 #26"
+      "text": "账号管理会重试读取暂时不可用的微软账号。确认原密钥丢失后，可单独移除失效记录，保留已重新登录的账号和游戏存档。"
     },
     {
-      "type": "fixed",
-      "text": "修复横屏、全屏及垂直同步切换后的画面比例异常，恢复首页自动旋转。"
+      "type": "notice",
+      "text": "1.0.9 用户请手动侧载 1.0.9 的应用内更新仍有问题。请下载本版通用 HAP，沿用原签名覆盖安装，切勿先卸载，以免丢失本机数据。"
     },
     {
-      "type": "fixed",
-      "text": "修复鸿蒙电脑启动 1.20.1 时的窗口图标错误（GLFW 65548）。 #45"
+      "type": "notice",
+      "text": "版本过渡 请先升级至 1.0.10，再接收后续四段版本。电脑上已有自签版的用户建议继续使用通用 HAP。"
     },
     {
-      "type": "fixed",
-      "text": "精简 MobileGlues 启动检测。二合一电脑的启动崩溃仍待原设备验证。 #46"
-    },
-    {
-      "type": "fixed",
-      "text": "改进 26.4 Snapshot 1 原生 Vulkan 画面恢复，需 Fabric Loader 0.19 或以上版本。"
-    },
-    {
-      "type": "fixed",
-      "text": "修复实例改名后 Forge 识别异常、启动设置丢失及下载目录错误的问题。"
-    },
-    {
-      "type": "fixed",
-      "text": "修正旧版玩家信息、快照模组匹配和 Forge 设置，支持重载 Java 列表。"
-    },
-    {
-      "type": "fixed",
-      "text": "修复微软授权成功后无法保存账号的问题。"
-    },
-    {
-      "type": "fixed",
-      "text": "修复历史记录阻塞启动、退出误判和日志预览不全。撤回分享支持重试。"
-    },
-    {
-      "type": "fixed",
-      "text": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 #9"
+      "type": "notice",
+      "text": "微软账号 部分旧账号需要重新登录。请在浏览器中用原账号完成授权。本版授权页显示的应用名称为 Axe Launcher。"
     }
   ],
   "updateChannel": "preview",
-  "publicationId": "11448fc8ae133bfaf5120d8b77159aba67a6d843af9c0a29d20587535915f400",
-  "sizeBytes": 133442397,
+  "publicationId": "919f2f33ca7c2d4cfa17c834f32ed45051102e58efada85fad4638328566fc55",
+  "sizeBytes": 124226834,
   "delivery": {
     "schema": 1,
     "protocol": 2,
@@ -149,23 +117,23 @@
     "publicationReady": false,
     "assets": [
       {
-        "tag": "v1.0.9",
-        "versionCode": 1001272,
-        "versionName": "1.0.9",
+        "tag": "v1.0.10",
+        "versionCode": 1001349,
+        "versionName": "1.0.10",
         "product": "sideload",
-        "name": "amcl-v1.0.9-sideload-unsigned.hap",
-        "sha256": "641369dc719a4202ea4feb8b94518c6e2ff734284af4ac8795b166b0be46aed1",
-        "sizeBytes": 133442397,
-        "url": "https://github.com/LZZLHY/amcl/releases/download/v1.0.9/amcl-v1.0.9-sideload-unsigned.hap",
+        "name": "amcl-v1.0.10-sideload-unsigned.hap",
+        "sha256": "7f9e6dd3443f47186e2ceffffdd67165b08b1ab5aa5201d539489ee646defbf8",
+        "sizeBytes": 124226834,
+        "url": "https://github.com/LZZLHY/amcl/releases/download/v1.0.10/amcl-v1.0.10-sideload-unsigned.hap",
         "legacyUniversal": false,
-        "githubAssetId": 915547865,
+        "githubAssetId": 977418810,
         "audit": {
           "bundleName": "com.amcl.launcher",
-          "versionCode": 1001272,
-          "versionName": "1.0.9",
+          "versionCode": 1001349,
+          "versionName": "1.0.10",
           "product": "sideload",
           "packagedProduct": "sideload",
-          "sourceRevision": "1b6e48049e09b1eb33513f4e97b27939ec2fede5",
+          "sourceRevision": "1057f96a05aea05a737afaaa6ac800bda7fd6868",
           "auditLevel": "package-profile",
           "minApi": 20,
           "targetApi": 23,
@@ -196,7 +164,7 @@
           2
         ],
         "runtimePlanProtocol": 2,
-        "sourceRevision": "1b6e48049e09b1eb33513f4e97b27939ec2fede5",
+        "sourceRevision": "1057f96a05aea05a737afaaa6ac800bda7fd6868",
         "runtimeRequiredCapabilities": [
           "zipfs-transaction-v1"
         ],
@@ -206,8 +174,19 @@
           21,
           25
         ],
-        "mirrors": [],
-        "websiteUrl": "https://amcl.lovedhy.cn/api/packages/files/641369dc719a4202ea4feb8b94518c6e2ff734284af4ac8795b166b0be46aed1/amcl-v1.0.9-sideload-unsigned.hap"
+        "mirrors": [
+          {
+            "provider": "fyhub",
+            "projectId": "amcl",
+            "assetId": "amcl:505218904:977418810",
+            "ready": true,
+            "firstVerifiedAt": 1798714815847,
+            "lastVerifiedAt": 1798714815847,
+            "lastCheckedAt": 1798714815847,
+            "health": "available"
+          }
+        ],
+        "websiteUrl": "https://amcl.lovedhy.cn/api/packages/files/7f9e6dd3443f47186e2ceffffdd67165b08b1ab5aa5201d539489ee646defbf8/amcl-v1.0.10-sideload-unsigned.hap"
       }
     ]
   }
