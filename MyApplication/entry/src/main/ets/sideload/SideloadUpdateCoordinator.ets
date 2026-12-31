@@ -21,7 +21,9 @@ import { SideloadUpdatePageParams } from './SideloadUpdatePromptPolicy';
 import { SideloadUpdateSnapshot } from './SideloadUpdateSnapshot';
 import { GitHubUpdateAssetResolver, UpdateManifest, UpdateChecker, AppArtifactReceiptResolver } from 'update';
 import { PreferenceManager } from 'feature_system';
-import { JdkManager, RuntimeAppDependency } from 'launch';
+import { RuntimeAppDependency } from 'launch';
+import { NativeSigning } from './NativeSigning';
+import { PrivateUpdateTrial } from './PrivateUpdateTrial';
 import { AppJdkUpdatePlanRuntime, AppJdkUpdateTarget } from '../runtime/AppJdkUpdatePlanRuntime';
 import { formatBytes } from 'commons';
 import { parseAppRuntimeRequirements } from 'commons';
@@ -34,17 +36,25 @@ import { SideloadDownloadSources, SideloadDownloadSource } from './SideloadDownl
 import { SideloadUpdateActivity } from './SideloadUpdateActivity';
 import { SideloadDownloadTask } from './SideloadDownloadTask';
 
-const SIGNER_SHA256 = '9cee965bb292080a0d29fb48450091f5dcc9d010bb18da39175f581ffed7c4f4';
-
-/** 手机签名器的稳定JSON输入；可选设备身份只在真实HDC回传完成后加入。 */
+/** 每次原生签名绑定已经核实的原件、实际平台和当前安装身份。 */
 interface SigningJob {
   sha256: string; bundleName: string; versionCode: number; versionName: string; product: string; apiVersion: number;
-  fingerprint: string; appId: string; appIdentifier: string; deviceUdid?: string; deviceType: string;
+  sourceRevision: string; trial: boolean; appId: string; appIdentifier: string; deviceUdid?: string; deviceType: string;
+}
+
+// 只保留上次失败涉及的安装目标和本地批次。证书复查与密钥交接可以在同一次恢复中先后遇到。
+interface SigningRetryScope {
+  asset: SideloadUpdateAsset;
+  handoff: string;
+  certificate: string;
 }
 
 /** UI 只能提交内部导入令牌；来源路径仍由唯一协调器拥有。 */
 export interface PreparedSideloadImport { token: string; manifest: UpdateManifest; }
-interface SideloadImportSource { token: string; path: string; manifest: UpdateManifest; sha256: string; asset: SideloadUpdateAsset; }
+/** 选择器与定向验证共用一次性页面交接。只有后者持有内存下载权限，它永远不属于事务资产。 */
+interface SideloadImportSource {
+  token: string; path: string; manifest: UpdateManifest; sha256: string; asset: SideloadUpdateAsset; trial?: PrivateUpdateTrial;
+}
 
 // 导入只在主进程存活期间拥有选择令牌。标记先于大文件，恢复只核小收据，不在启动时重读整包。
 interface ImportOwner {
@@ -78,6 +88,9 @@ export class SideloadUpdateCoordinator {
   private needsLogin: boolean = false;
   /** 续期只刷新证书/Profile，保险库中的现装私钥必须保留。 */
   private refreshSigningMaterial: boolean = false;
+  /** 仅在同一失败提示后手动重试时，允许重新核实特定草稿或本次中断的交接。冷启动和自动连接均不继承。 */
+  private offeredSigningRetry?: SigningRetryScope;
+  private activeSigningRetry?: SigningRetryScope;
   /** 同一更新尝试只因本地验签失效自动换证一次，重新登录不会重置预算。 */
   private materialRenewalAttempted: boolean = false;
   private signingIssue: SigningPreparationIssue = SigningPreparationIssue.None;
@@ -164,6 +177,10 @@ export class SideloadUpdateCoordinator {
     // UIContext.getHostContext可能是同一Ability的包装对象，不能用该引用误抬Runtime代次。
     // Entry在onCreate最早发布的Context才是本进程权威；调用方files域先核对，禁止跨域借用单例。
     const canonical = AppStorage.get<common.UIAbilityContext>('uiAbilityContext') ?? context;
+    // 直装版必须在任何事务恢复、密钥库访问或 HDC 建连前拒绝旧路由。
+    if (canonical.applicationInfo?.appDistributionType === 'developer_id') {
+      throw new Error('电脑直装版请从官网下载已签名的安装包');
+    }
     if (context.filesDir !== canonical.filesDir) throw new Error('更新调用方存储身份不一致');
     if (SideloadUpdateCoordinator.instance_ === undefined) SideloadUpdateCoordinator.instance_ = new SideloadUpdateCoordinator(canonical);
     else SideloadUpdateCoordinator.instance_.bindRuntime(canonical);
@@ -174,7 +191,8 @@ export class SideloadUpdateCoordinator {
     this.root = context.filesDir + '/sideload-update';
     this.activity = new SideloadUpdateActivity(context.filesDir, this.root + '/activity.json');
     this.connection = new SideloadConnection(this.root);
-    this.executor = new SideloadInstallExecutor(context.filesDir, this.connection);
+    this.executor = new SideloadInstallExecutor(context.filesDir, this.connection,
+      (stage: string, result: string, value?: number): void => this.activity.recordCheck(stage, result, value));
     DownloadTaskRegistry.instance().setFileLeaseProvider(
       (): number => testNapi.acquireSideloadFileLease(this.context.filesDir),
       (token: number): void => { testNapi.releaseSideloadFileLease(token); });
@@ -226,8 +244,17 @@ export class SideloadUpdateCoordinator {
     // 公开入口也不能直接凭retryOf造关系；先以原Owner/活动和当前完整候选核实，再分配新Owner。
     // reusePrepared只控制已下载事务复用，不充当重试意图或目标身份的证明。
     const retryParent = this.retryActivityForTarget(retryOf, version);
+    const prior = this.state();
+    this.activeSigningRetry = retryOf > 0 && retryOf === this.activityId() && prior !== undefined &&
+      prior.activityId === retryOf && prior.ownerAttemptId === this.attemptId && prior.phase === SideloadUpdatePhase.Failed &&
+      this.phase === SideloadUpdatePhase.Failed && prior.asset.versionName === version &&
+      this.sameInstalledBaseline(prior) ? this.offeredSigningRetry : undefined;
+    this.offeredSigningRetry = undefined;
     this.attemptId = util.generateRandomUUID().replace(new RegExp('-', 'g'), '');
     this.activity.begin('AMCL 应用更新 · ' + version, 0, 0, retryParent);
+    this.activity.recordCheck('client', ProductBuildProfile.product, UpdateChecker.currentVersionCode());
+    this.activity.recordCheck('api', ['phone','tablet','2in1'].includes(deviceInfo.deviceType) ? deviceInfo.deviceType : 'other', deviceInfo.sdkApiVersion);
+    this.activity.recordCheck('target', this.importSource?.trial !== undefined ? 'trial' : this.importSource !== undefined ? 'local' : 'public');
     this.version = version; this.phase = SideloadUpdatePhase.Resolving;
     this.failure = ''; this.failedPhase = ''; this.recoveryAction = '';
     this.downloadAdapter = undefined; this.progress = 0; this.transfer = '';
@@ -298,6 +325,8 @@ export class SideloadUpdateCoordinator {
     this.attemptTarget = JSON.parse(JSON.stringify(asset)) as SideloadUpdateAsset;
     this.attemptChannel = this.manifest?.updateChannel ?? 'stable';
     asset = JSON.parse(JSON.stringify(this.attemptTarget)) as SideloadUpdateAsset;
+    if (asset.source === 'private-trial' && (!this.isPrivateTrial(asset) || !this.importSource?.trial ||
+      !this.sameAssetIdentity(this.importSource.asset, asset))) throw new Error('请重新输入测试授权码');
     // 人工开发原件只接受当前选择器令牌已经冻结的同一资产；诊断/路由不能直接构造该资格。
     if (asset.releaseKind === 'developer' && (this.importSource === undefined ||
       !this.sameAssetIdentity(this.importSource.asset, asset) || !SideloadTransactionPolicy.manualDeveloper(asset))) {
@@ -329,7 +358,8 @@ export class SideloadUpdateCoordinator {
     // 订阅身份冻结到本轮事务；同编号预览不借用诊断开关，低编号安装仍被拒绝。
     const channel = this.attemptChannel;
     const versionMatches = AppUpdatePolicy.canInstall(info.versionCode,info.versionName,asset.versionCode,asset.versionName,channel,
-        this.importSource !== undefined && this.sameAssetIdentity(this.importSource.asset,asset) && SideloadTransactionPolicy.manualDeveloper(asset));
+        this.importSource !== undefined && this.sameAssetIdentity(this.importSource.asset,asset) && SideloadTransactionPolicy.manualDeveloper(asset),
+        UpdateChecker.installedKind(info.versionName),asset.releaseKind);
     if (!versionMatches || !new RegExp('^[0-9a-f]{64}$').test(asset.sha256)) throw new Error('更新目标版本或摘要无效');
     const previous = this.state();
     // 分段缓存也绑定完整发行/产品/来源身份和当前安装基线，不能只靠摘要复用旧目录。
@@ -343,7 +373,7 @@ export class SideloadUpdateCoordinator {
     const directory = this.root + '/tasks/' + id;
     SideloadFiles.ensureDirectory(directory);
     const draft: SideloadUpdateTransaction = { schema: 2, revision: this.transaction?.revision ?? 0, ownerAttemptId: this.attemptId, id: id, activityId: this.activity.activityId(), phase: SideloadUpdatePhase.Downloading, asset: asset,
-      beforeVersionCode: info.versionCode, beforeVersionName: info.versionName, updateChannel: channel,
+      beforeVersionCode: info.versionCode, beforeVersionName: info.versionName, beforeReleaseKind:UpdateChecker.installedKind(info.versionName), updateChannel: channel,
       requiredHostProtocol:this.requiredHostProtocol || undefined,
       requiredHostProtocols:this.requiredHostProtocols.length>0 ? this.requiredHostProtocols.slice() : undefined,
       runtimeIntentId:this.runtimeIntentId,
@@ -364,18 +394,20 @@ export class SideloadUpdateCoordinator {
       if (committed === undefined) throw new Error('更新事务尚未提交');
       const unsignedPath = committed.unsignedPath;
       // 手动包只替代字节获取；排队、原始摘要、签名与安装仍走同一事务和准入。
-      if(this.importSource!==undefined && this.importSource.sha256===asset.sha256 && !fs.accessSync(unsignedPath)) {
+      if(this.importSource!==undefined && this.importSource.trial === undefined && this.importSource.sha256===asset.sha256 && !fs.accessSync(unsignedPath)) {
         this.operation='正在准备本地安装包';
         await SideloadFiles.copyBounded(this.importSource.path,unsignedPath,asset.sizeBytes);
         this.assertActive();
       }
       const cached = fs.accessSync(unsignedPath) && fs.statSync(unsignedPath).size === asset.sizeBytes &&
         await SideloadFiles.sha256(unsignedPath) === asset.sha256;
-      if(this.importSource!==undefined && !cached) throw new Error('本地安装包已变化，请重新选择');
+      if(this.importSource!==undefined && this.importSource.trial === undefined && !cached) throw new Error('本地安装包已变化，请重新选择');
       if (!cached) {
         if (fs.accessSync(unsignedPath)) fs.unlinkSync(unsignedPath);
         const run = async (source: SideloadDownloadSource): Promise<void> => {
           this.assertActive(); this.operation = '正在从' + source.label + '下载更新包'; this.updateDownloadView();
+          this.activity.recordCheck('source', source.provider ?? (this.isPrivateTrial(asset) ? 'trial' :
+            source.url === asset.websiteUrl ? 'website' : 'github'));
           const file: DownloadFileSpec = { localPath: unsignedPath,
             allowedRoot: directory, urls: [source.url], check: { size: asset.sizeBytes }, maxConnections: 1 };
           if (source.token !== undefined) { file.bearerToken = source.token; file.authorizedPolicy = source.authorizedPolicy; }
@@ -401,8 +433,20 @@ export class SideloadUpdateCoordinator {
             throw new Error('更新包摘要不一致，正在切换来源');
           }
         };
-        await SideloadDownloadSources.download(asset, (): boolean => !this.cancelled, run);
-      } else { this.bytesDone = asset.sizeBytes; this.bytesTotal = asset.sizeBytes; }
+        if (asset.source === 'private-trial') {
+          const trial = this.importSource?.trial;
+          if (!this.isPrivateTrial(asset) || !trial || !this.sameAssetIdentity(trial.asset, asset)) throw new Error('请重新输入测试授权码');
+          const source = trial.source(asset);
+          try { await run(source); }
+          catch (_) {
+            this.assertActive();
+            throw new Error('官网测试包下载或校验失败，请核实网络与授权后重试');
+          } finally { source.token = undefined; }
+        } else await SideloadDownloadSources.download(asset, (): boolean => !this.cancelled, run);
+      } else {
+        this.activity.recordCheck('source', this.importSource !== undefined && !this.importSource.trial ? 'local' : 'cache', asset.sizeBytes);
+        this.bytesDone = asset.sizeBytes; this.bytesTotal = asset.sizeBytes;
+      }
       this.assertActive();
       this.operation = '正在校验更新包';
       this.transition(SideloadUpdatePhase.Verifying);
@@ -414,6 +458,7 @@ export class SideloadUpdateCoordinator {
       }
       this.assertActive();
       this.operation = '更新包已下载，正在准备安装条件';
+      this.activity.recordCheck('integrity', 'verified', asset.sizeBytes);
       this.transition(SideloadUpdatePhase.Downloaded);
     } catch (error) { this.fail(error as Error); throw error as Error; }
     finally { testNapi.cancelSideloadPow(); this.busy = false; this.downloadTaskId = 0; this.speedBps = 0; this.publish(); }
@@ -437,6 +482,7 @@ export class SideloadUpdateCoordinator {
         // 只有明确的材料问题可走这里，包损坏、运行时异常和已派发安装不允许自动重试。
         if (!this.automatic || this.materialRenewalAttempted || !(error instanceof SigningPreparationError) || error.issue !== SigningPreparationIssue.Material ||
           !this.active(epoch) || this.storageBlocked || this.installationPending()) throw error as Error;
+        this.activity.recordCheck('profile', 'renewal');
         this.materialRenewalAttempted = true; this.operation = '正在自动刷新更新授权'; this.refreshSigningMaterial = true;
         this.transition(SideloadUpdatePhase.Downloaded); this.busy = false;
         await this.prepareMaterial(this.auth, this.udid); this.assertEffect(epoch, owner);
@@ -498,25 +544,59 @@ export class SideloadUpdateCoordinator {
     this.publish();
   }
 
+  /** 只有解析并校验完整目标后才传递重试意图。相同版本名的另一份包不能沿用本次提示。 */
+  private signingRetry(): SigningRetryScope | undefined {
+    const target = this.state();
+    if (target === undefined || target.ownerAttemptId !== this.attemptId || !this.activeSigningRetry ||
+      !this.sameAssetIdentity(target.asset, this.activeSigningRetry.asset) || !this.sameInstalledBaseline(target)) return undefined;
+    return this.activeSigningRetry;
+  }
+
+  /** 仅在确实呈现了下一步提示时保留对应选择。通常的网络、鉴权和取消事件不产生重试许可。 */
+  private offerSigningRetry(error: Error): void {
+    this.offeredSigningRetry = undefined;
+    if (!(error instanceof SigningPreparationError) || !error.retryKey) return;
+    const task = this.state();
+    if (task === undefined || task.phase !== SideloadUpdatePhase.Failed || task.ownerAttemptId !== this.attemptId) return;
+    const certificate = error.retryKey.startsWith('certificate-');
+    this.offeredSigningRetry = { asset: task.asset,
+      handoff: certificate ? (this.signingRetry()?.handoff ?? '') : error.retryKey,
+      certificate: certificate ? error.retryKey : '' };
+  }
+
   /** 下载已经结束后准备云端材料；密钥、令牌及云端响应不穿过View层。 */
-  async prepareMaterial(auth: DeveloperAuthSession, udid: string): Promise<void> {
+  private async prepareMaterial(auth: DeveloperAuthSession, udid: string, recovery?: SigningVault): Promise<void> {
     if (ProductBuildProfile.storeChannel) throw new Error('当前产品不支持侧载自更新');
     if (this.busy) throw new Error('请等待当前更新步骤完成');
     this.busy = true; this.cancelled = false;
     const epoch = this.epoch; const owner = this.attemptId;
     let prepared = false;
+    let certificateRequested = false;
     try {
-      const signer = await this.ensureSigner(); this.assertEffect(epoch, owner);
-      const runner = this.root + '/amcl-signing-runner.jar';
-      SideloadFiles.write(runner, this.context.resourceManager.getRawFileContentSync('sideload/amcl-signing-runner.jar'));
+      this.assertEffect(epoch, owner);
       this.operation = '正在获取华为签名证书'; this.publish();
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          await DeveloperSigningService.prepare(this.context, auth, this.signingVault(), udid, signer, runner, this.jdk(),
-            (): void => { this.assertEffect(epoch, owner); }, attempt === 0 && this.refreshSigningMaterial);
+          await DeveloperSigningService.prepare(this.context, auth, recovery ?? this.signingVault(), udid,
+            (): void => {
+              if (recovery !== undefined) this.assertSigningRecovery(epoch, owner);
+              else this.assertEffect(epoch, owner);
+            }, recovery === undefined && attempt === 0 && this.refreshSigningMaterial, recovery !== undefined,
+            (): void => {
+              if (certificateRequested) throw new SigningPreparationError(SigningPreparationIssue.Response,
+                '本次调试证书申请结果尚未确认，已保留申请记录，请稍后重试。');
+              certificateRequested = true;
+              this.activity.recordCheck('certificate', 'requested');
+            }, this.signingRetry()?.certificate ?? '', (stage: string, result: string, value?: number): void => {
+              if (this.epoch === epoch && owner === this.attemptId) this.activity.recordCheck(stage, result, value);
+            });
           break;
         } catch (error) {
           this.assertEffect(epoch, owner);
+          if (error instanceof SigningPreparationError) {
+            const known = /\b(205389872|205389938|205389904)\b/.exec(error.message);
+            this.activity.recordCheck('failure', error.issue, known ? Number(known[1]) : -1);
+          }
           // 仅服务暂不可用自动重试一次；权限/身份/认证失效仍保留各自真实处理路径。
           if (attempt !== 0 || !(error instanceof SigningPreparationError) || error.issue !== SigningPreparationIssue.Service) throw error as Error;
           this.operation = '正在重新连接更新服务'; this.publish();
@@ -532,7 +612,6 @@ export class SideloadUpdateCoordinator {
     }
   }
 
-  /** 固定开源签名器随包携带，每次提取核对摘要；主镜像可用时不再被 GitHub 工具下载拖住。 */
   /**
    * 手动预检不授予安装许可。保存有界副本、读取真实信息，再匹配官方历史收据；
    * busy/fence 与自动更新共用，游戏运行时不启动手机 Java 处理器。
@@ -561,26 +640,22 @@ export class SideloadUpdateCoordinator {
         // 不新下载、不切换新槽，也不为这个picker请求授予签名/安装许可。
         AppJdkUpdatePlanRuntime.recoverPendingSlots(this.context,previous.id,hash);
       }
-      const signer=await this.ensureSigner();
-      const runner=directory+'/runner.jar', result=directory+'/metadata.json';
-      SideloadFiles.write(runner,this.context.resourceManager.getRawFileContentSync('sideload/amcl-signing-runner.jar'));
-      const code=await testNapi.runJavaProcessor(this.context.filesDir,this.jdk(),512,runner+':'+signer,
-        'AmclSigningRunner',['--inspect-hap',path,result],directory,directory+'/inspect.log');
-      if(code===-7 || code===-8) throw new Error('请重新打开 AMCL 后再选择安装包');
-      if(code!==0 || !fs.accessSync(result)) throw new Error('无法读取安装包信息');
-      const metadata=JSON.parse(fs.readTextSync(result)) as Record<string,Object>;
+      // 手选包只解析有界元数据，用户的 Java 运行时与签名材料均不参与预检。
+      const metadata = await NativeSigning.inspect(path);
+      if (this.runtimeGeneration !== generation) throw new Error('运行环境已变化，请重新选择安装包');
       const product=GitHubUpdateAssetResolver.assetProduct(ProductBuildProfile.product);
       if(metadata['inspected']!==true || metadata['bundleName']!=='com.amcl.launcher' || metadata['product']!==product) throw new Error('请选择当前产品的官方未签名 HAP');
       const devices=metadata['deviceTypes']; const minimum=Number(metadata['minApi']);
       if(!Array.isArray(devices) || (devices as string[]).indexOf(deviceInfo.deviceType)<0 || !Number.isInteger(minimum) || minimum<1 || minimum>deviceInfo.sdkApiVersion) throw new Error('此安装包不支持当前设备或系统版本');
       const body=await DownloadManager.instance().fetchText(AppArtifactReceiptResolver.url(ProductBuildProfile.product,hash),[],15,16383);
       const asset=AppArtifactReceiptResolver.parse(body,ProductBuildProfile.product,hash);
-      const kind=AppUpdatePolicy.releaseKind(asset.versionName);
+      const kind=AppUpdatePolicy.releaseKind(asset.versionName,asset.releaseKind);
       const requirements=requiredHostProtocols.length>0 ? requiredHostProtocols : requiredHostProtocol>0 ? [requiredHostProtocol] : [];
       if(requirements.length>8 || requirements.some((value: number): boolean => !Number.isInteger(value) || value<1 || value>999 ||
         (asset.runtimeHostProtocols ?? [1]).indexOf(value)<0)) throw new Error('此安装包不支持用户所选JDK所需的宿主能力');
       if(kind==='preview' && channel!=='preview') throw new Error('这是预览版本，请先切换到预览通道再选择');
-      if(asset.versionName!==metadata['versionName'] || asset.versionCode!==Number(metadata['versionCode']) ||
+      if((AppUpdatePolicy.revision(asset.versionName)>0 && metadata['releaseKind']!==asset.releaseKind) ||
+        asset.versionName!==metadata['versionName'] || asset.versionCode!==Number(metadata['versionCode']) ||
         asset.sourceRevision!==metadata['sourceRevision'] || JSON.stringify(asset.runtimeHostProtocols)!==JSON.stringify(metadata['runtimeHostProtocols'] === undefined ? [1] : metadata['runtimeHostProtocols']) ||
         (asset.runtimePlanProtocol === undefined ? 0 : asset.runtimePlanProtocol)!==(metadata['runtimePlanProtocol'] === undefined ? 0 : metadata['runtimePlanProtocol']) ||
         JSON.stringify(parseAppRuntimeRequirements(asset.runtimeRequiredCapabilities,asset.runtimeRequiredMajors)) !==
@@ -588,7 +663,7 @@ export class SideloadUpdateCoordinator {
         throw new Error('安装包真实身份与官方原件收据不一致');
       }
       if(!AppUpdatePolicy.canInstall(UpdateChecker.currentVersionCode(),UpdateChecker.currentVersionName(),asset.versionCode,asset.versionName,channel,
-        kind==='developer' && SideloadTransactionPolicy.manualDeveloper(asset))) throw new Error('此原件不是可安装的更新；低编号、同名替换或倒序开发包不支持覆盖');
+        kind==='developer' && SideloadTransactionPolicy.manualDeveloper(asset),UpdateChecker.installedKind(),asset.releaseKind)) throw new Error('此原件不是可安装的更新；低编号、同名替换或倒序开发包不支持覆盖');
       const manifest=AppArtifactReceiptResolver.manifest(asset,channel);
       if(size!==asset.sizeBytes || hash!==asset.sha256) throw new Error('请选择 GitHub 或官网发布的原始未签名包；此文件与官方摘要不一致');
       if(generation!==this.runtimeGeneration) throw new Error('更新页面已重新打开，请重新选择安装包');
@@ -600,9 +675,36 @@ export class SideloadUpdateCoordinator {
     finally {this.busy=false;this.publish();}
   }
   /** 只回收预检创建的固定文件；活动更新持有的副本不由页面退出清理。 */
+  /** 兑换只生成本机不透明选择标记，用户明确确认后才会走普通更新的排队、授权与安装。 */
+  async preparePrivateTrial(code: string): Promise<PreparedSideloadImport> {
+    if (!PrivateUpdateTrial.available() || this.busy || this.working || this.installationPending() || this.fenceBlocked() ||
+      this.storageBlocked || this.completionPending()) throw new Error('请先完成当前更新任务');
+    this.gate.assertNoGame(this.context.filesDir);
+    this.discardPreparedPackage();
+    const generation = this.runtimeGeneration;
+    this.busy = true;
+    try {
+      const trial = await PrivateUpdateTrial.redeem(code);
+      if (generation !== this.runtimeGeneration || this.installationPending() || this.fenceBlocked() || this.working) {
+        trial.close();
+        throw new Error('更新环境已变化，请重新验证');
+      }
+      const token = util.generateRandomUUID().replace(new RegExp('-', 'g'), '');
+      this.preparedImport = { token: token, path: '', asset: trial.asset, manifest: trial.manifest,
+        sha256: trial.asset.sha256, trial: trial };
+      return { token: token, manifest: JSON.parse(JSON.stringify(trial.manifest)) as UpdateManifest };
+    } finally { this.busy = false; }
+  }
+
+  /** 仅手选包拥有导入文件。定向验证不创建伪文件路径，释放时清掉本轮票据。 */
+  private releaseSelection(value: SideloadImportSource): void {
+    if (value.trial !== undefined) { value.trial.close(); return; }
+    this.removeImportDirectory(value.path.substring(0, value.path.lastIndexOf('/')));
+  }
+
   discardPreparedPackage(token: string = ''): void {
     const value=this.preparedImport;if(value===undefined || (token.length>0 && value.token!==token)) return;
-    this.preparedImport=undefined;this.removeImportDirectory(value.path.substring(0,value.path.lastIndexOf('/')));
+    this.preparedImport=undefined;this.releaseSelection(value);
   }
   /** 只允许本应用私有根下两层既定目录；未知文件、子目录和链接使整项保留。 */
   private ordinaryImportParents_(): boolean {
@@ -654,52 +756,33 @@ export class SideloadUpdateCoordinator {
       for (const name of names) if (name !== 'import-owner.json') fs.unlinkSync(directory + '/' + name);
       if (names.includes('import-owner.json')) fs.unlinkSync(marker);
       fs.rmdirSync(directory);
-    } catch (_) { /* pid、收据或磁盘状态未知均保留，绝不递归删除。 */ }
-  }
-
-  /** 固定工具每次提取仍核对原有 pin；预检和签名共用同一可信工具。 */
-  private async ensureSigner(): Promise<string> {
-    const signer = this.root + '/hap-sign-tool.jar';
-    this.assertActive();
-    if (!fs.accessSync(signer) || await SideloadFiles.sha256(signer) !== SIGNER_SHA256) {
-      this.operation = '正在准备签名组件'; this.publish();
-      SideloadFiles.write(signer, this.context.resourceManager.getRawFileContentSync('sideload/hap-sign-tool.jar'));
-      if (await SideloadFiles.sha256(signer) !== SIGNER_SHA256) throw new Error('签名工具完整性校验失败');
+    } catch (_) {
+      // 接管进程、收据或磁盘状态未知时保留原件。只记录清理结果，不携带目录和导入标识。
+      try { AppLogger.warn('SideloadUpdate', '导入暂存清理未确认，保留待核材料', undefined, LOG_DOMAIN_DOWNLOAD); }
+      catch (_) { return; }
     }
-    this.assertActive(); return signer;
   }
 
-  /** 复用应用已经安装的JDK；不存在时给出可恢复原因，不能借用宿主签名伪装手机完成。 */
-  private jdk(): string {
-    // 手机签名处理器同样必须经过真实JDK结构、收据和当前宿主协议准入；文件存在不能
-    // 绕过“此JDK需要新版AMCL”。盘点接口isStructurallyPresent不授予执行资格，不能用于此处。
-    const manager=new JdkManager(this.context);
-    for (const version of ['17', '21', '25']) if (manager.isInstalled(version)) return version;
-    const draft = this.state(); if (draft !== undefined) { draft.recoveryAction = 'runtime'; this.save(draft); }
-    throw new Error('请先到设置中的运行时管理安装 JDK 17 或更新版本，再继续更新');
+  /** 试用包还须经过 default 的专属通道核准。普通推荐、导入和正式产品一律走公开规则。 */
+  private isPrivateTrial(asset: SideloadUpdateAsset): boolean {
+    return ProductBuildProfile.product === 'default' && asset.source === 'private-trial';
   }
 
-  /** 提取固定开源签名器并核对摘要；JVM只接收路径，口令不进入NAPI argv。 */
+  /** 包内元数据检查和自签名由原生异步入口完成，游戏 JDK 只参与目标运行时兼容性核验。 */
   private async sign(epoch: number, owner: string): Promise<void> {
     const transaction = this.state();
     if (transaction === undefined) throw new Error('更新事务不存在');
     this.assertTargetBinding(transaction);
-    // 若唯一签名JDK暂处发布rename间隙，普通manager无高层owner不能恢复它；先按原
-    // transaction与原件SHA恢复已经发生的单槽journal，再做真实Java inspection。
+    // 原 App/JDK 计划可能在单槽替换中断。先用同一事务与原件恢复原槽，不依赖已有 Java。
     AppJdkUpdatePlanRuntime.recoverPendingSlots(this.context,transaction.id,transaction.asset.sha256);
     const directory = this.root + '/tasks/' + transaction.id;
-    const signer = await this.ensureSigner(); this.assertEffect(epoch, owner); this.assertTargetBinding(transaction);
-    const runner = directory + '/amcl-signing-runner.jar';
-    SideloadFiles.write(runner, this.context.resourceManager.getRawFileContentSync('sideload/amcl-signing-runner.jar'));
-    // 宿主能力必须来自同一 unsigned HAP，不能仅凭线上清单授予返回正式版的 JDK 切换资格。
-    // 先准备完整兼容计划和合格替代，再使用当前仍可工作的 JDK 重签目标 App。
-    const inspection = directory + '/plan-metadata.json';
-    const inspected = await testNapi.runJavaProcessor(this.context.filesDir,this.jdk(),512,runner+':'+signer,
-      'AmclSigningRunner',['--inspect-hap',transaction.unsignedPath,inspection],directory,directory+'/plan-inspect.log');
-    this.assertEffect(epoch,owner); this.assertTargetBinding(transaction);
-    const metadata = inspected === 0 && fs.accessSync(inspection) ? JSON.parse(fs.readTextSync(inspection)) as Record<string,Object> : undefined;
+    this.activity.recordCheck('inspect', 'native');
+    const metadata = await NativeSigning.inspect(transaction.unsignedPath, this.isPrivateTrial(transaction.asset));
+    this.assertEffect(epoch, owner); this.assertTargetBinding(transaction);
     if (metadata === undefined || metadata['inspected'] !== true || metadata['versionName'] !== transaction.asset.versionName ||
-      Number(metadata['versionCode']) !== transaction.asset.versionCode || metadata['product'] !== transaction.asset.product ||
+      (AppUpdatePolicy.revision(transaction.asset.versionName)>0 && metadata['releaseKind']!==transaction.asset.releaseKind) ||
+      Number(metadata['versionCode']) !== transaction.asset.versionCode || (metadata['product'] !== transaction.asset.product && !(this.isPrivateTrial(transaction.asset) && metadata['product'] === 'default')) ||
+      (transaction.asset.sourceRevision !== undefined && transaction.asset.sourceRevision !== metadata['sourceRevision']) ||
       !new RegExp('^[0-9a-f]{40}$').test(String(metadata['sourceRevision'] ?? ''))) throw new Error('无法核实目标应用的运行时兼容身份');
     const protocols = (metadata['runtimeHostProtocols'] === undefined ? [1] : metadata['runtimeHostProtocols']) as number[];
     if (!Array.isArray(protocols) || protocols.length === 0 || protocols.length > 8 ||
@@ -713,42 +796,41 @@ export class SideloadUpdateCoordinator {
       metadata['runtimeRequiredMajors'] as number[] | undefined);
     transaction.asset.runtimeRequiredCapabilities=runtimeRequirements.runtimeRequiredCapabilities;
     transaction.asset.runtimeRequiredMajors=runtimeRequirements.runtimeRequiredMajors;
+    this.activity.recordCheck('runtime', 'started', planProtocol);
     RuntimeAppDependency.assertTargetCompatibility(this.context,planProtocol);
     this.save(transaction);
     try { await AppJdkUpdatePlanRuntime.prepare(this.context,transaction.id,this.jdkTarget(transaction)); }
     catch(error) { const next=this.state()!; next.recoveryAction='runtime'; this.save(next); throw error as Error; }
     this.assertEffect(epoch,owner); this.assertTargetBinding(transaction);
     const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_SIGNATURE_INFO);
-    const job = directory + '/job.json';
     const jobData: SigningJob = { sha256: transaction.asset.sha256, bundleName: info.name,
       versionCode: transaction.asset.versionCode, versionName: transaction.asset.versionName,
       product: transaction.asset.product, apiVersion: deviceInfo.sdkApiVersion,
       deviceType: deviceInfo.deviceType,
-      fingerprint: info.signatureInfo.fingerprint, appId: info.signatureInfo.appId,
+      sourceRevision: transaction.asset.sourceRevision, trial: this.isPrivateTrial(transaction.asset), appId: info.signatureInfo.appId,
       appIdentifier: info.signatureInfo.appIdentifier };
     const udid = this.connection.deviceUdid();
     if (udid) jobData.deviceUdid = udid;
-    SideloadFiles.write(job, JSON.stringify(jobData));
     const privateRoot = directory + '/private';
     try {
       // 先标记阶段再解密；可恢复的旧证书/Profile由同一更新尝试自动刷新。
       this.operation = '正在为本机准备安装包';
       this.transition(SideloadUpdatePhase.Signing);
-      // materialize中途失败也必须进入finally，清除可能已写出的部分明文材料。
-      await this.signingVault().materialize(privateRoot); this.assertEffect(epoch, owner); this.assertTargetBinding(transaction);
-      const code = await testNapi.runJavaProcessor(this.context.filesDir, this.jdk(), 1024, runner + ':' + signer,
-        'AmclSigningRunner', [privateRoot + '/config.json', transaction.unsignedPath, transaction.signedPath,
-          directory + '/signer-result.json', job], directory, directory + '/signer-runtime.log');
+      // 密钥和口令只进入这次本机异步调用。重新核实 owner 后才能使用结果，不从上次目录读回凭据。
+      const vault = this.signingVault();
+      const stored = await vault.forSigning();
+      const materialProof = stored.proof;
       this.assertEffect(epoch, owner); this.assertTargetBinding(transaction);
-      if (code === -7 || code === -8) {
-        this.transition(SideloadUpdatePhase.AwaitingRestart);
-        throw new Error('请重新打开 AMCL 后继续签名');
-      }
-      if (code !== 0 || !fs.accessSync(directory + '/signer-result.json')) throw new Error('手机签名执行失败');
+      this.activity.recordCheck('sign', 'native');
+      const result = await NativeSigning.sign(transaction.unsignedPath, jobData, stored);
+      this.assertEffect(epoch, owner); this.assertTargetBinding(transaction);
       this.assertActive();
-      const result = JSON.parse(fs.readTextSync(directory + '/signer-result.json')) as Record<string, Object>;
       if (result['signed'] !== true || result['verified'] !== true || typeof result['payloadIdentity'] !== 'string') {
         const reasons: Record<string, string> = {
+          'Profile debug required': '需要当前设备的调试授权，已停止安装',
+          'Signing certificate chain invalid': '调试证书链无法核实，请重试更新',
+          'Profile verification failed': '更新授权文件无法验签，请重试更新',
+          'Signing alias unavailable': '本机签名密钥无法读取，请重试更新',
           'Profile identifier mismatch': '更新授权与当前安装身份不一致，请稍后重试更新',
           'Profile certificate mismatch': '更新证书与授权文件暂不匹配，请稍后重试更新',
           'Profile expired': '更新授权已过期，自动续期暂未完成，请稍后重试',
@@ -760,7 +842,16 @@ export class SideloadUpdateCoordinator {
           , 'Signature material proof mismatch': '本机更新授权校验未完成，请稍后重试'
           , 'HAP device incompatible': '更新包不支持当前设备类型，请重新检查本产品更新'
         };
-        const message = reasons[String(result['failureReason'] ?? '')];
+        const reason = String(result['failureReason'] ?? '');
+        const detail: Record<string, string> = {
+          'Profile certificate mismatch':'profile-certificate', 'Profile device missing':'profile-device',
+          'Profile JIT permission missing':'profile-acl', 'Profile verification failed':'profile-invalid',
+          'Signing certificate expired':'expired', 'Profile expired':'expired', 'HAP verification failed':'signature-invalid',
+          'Input digest mismatch':'source-mismatch', 'Signing alias unavailable':'missing',
+          'Profile identifier trust unavailable':'identity', 'Profile identifier mismatch':'identity'
+        };
+        this.activity.recordCheck('verify', detail[reason] ?? 'failed');
+        const message = reasons[reason];
         if (result['failureReason'] === 'HAP device incompatible') {
           const next = this.state()!; next.recoveryAction = 'package'; this.save(next);
         }
@@ -770,7 +861,11 @@ export class SideloadUpdateCoordinator {
         }
         throw new Error('更新包签名或身份核验未通过');
       }
+      if (result['materialRevision'] !== materialProof.revision ||
+        result['payloadIdentity'] !== transaction.asset.sourceRevision) throw new Error('本次签名与已核实的应用或材料不一致');
       transaction.signedSha256 = await SideloadFiles.sha256(transaction.signedPath); this.assertEffect(epoch, owner); this.assertTargetBinding(transaction);
+      if (result['sha256'] !== transaction.signedSha256 || result['inputSha256'] !== transaction.asset.sha256 ||
+        result['bytes'] !== fs.statSync(transaction.signedPath).size) throw new Error('签名后安装包已变化，请重试更新');
       transaction.expectedPayloadIdentity = result['payloadIdentity'] as string;
       const validFrom = Number(result['signatureValidFrom']);
       const validUntil = Number(result['signatureValidUntil']);
@@ -783,9 +878,24 @@ export class SideloadUpdateCoordinator {
       transaction.signatureVerifiedAt = verifiedAt; transaction.signingFreshUntil = validUntil;
       transaction.materialRevision = result['materialRevision'] as string;
       transaction.identityMode = String(result['identityMode'] ?? ''); transaction.profileTrust = String(result['profileTrust'] ?? '');
+      this.activity.recordCheck('verify', transaction.identityMode, Number(result['bytes']));
       this.operation = '更新包已准备完成';
       this.transition(SideloadUpdatePhase.Ready, transaction);
       AppJdkUpdatePlanRuntime.markAppSigned(this.context,transaction.id,this.jdkTarget(transaction),transaction.signedPath);
+      // 原版接手端不认识新的交接记录。只在新签名验签、当前计划落盘及正式库重读都成功后清退。
+      try {
+        const cleaned = await vault.finishKeyLoss(materialProof, (): void => {
+          this.assertEffect(epoch, owner); this.assertTargetBinding(transaction);
+          const state = this.state();
+          if (!this.foreground || !this.hasPresentation() || state?.phase !== SideloadUpdatePhase.Ready ||
+            state.id !== transaction.id || state.materialRevision !== materialProof.revision ||
+            state.signedSha256 !== transaction.signedSha256 || !this.signatureTimeValid(state)) {
+            throw new Error('签名清理等待本次应用核实');
+          }
+        });
+        if (cleaned) this.record('签名恢复', '新签名已核实，已移除本次缺钥的旧加密资料');
+      } catch (_) { this.record('签名恢复', '签名已完成，旧加密资料清理待核实'); }
+      this.assertEffect(epoch, owner);
     } finally { this.signingVault().clearTemporary(privateRoot); }
   }
 
@@ -846,6 +956,7 @@ export class SideloadUpdateCoordinator {
         if (!this.signatureTimeValid(next)) throw new InstallExecutionError('preparation', '签名证明已过期或系统时间改变，请重新准备');
         this.operation = '安装请求已可靠保存，正在派发';
         this.transition(SideloadUpdatePhase.DispatchIntent, next);
+        this.activity.recordCheck('dispatch', 'started', next.asset.versionCode);
       }, guards);
       this.operation = '安装已请求，等待应用重新打开并核实系统结果';
       this.transition(SideloadUpdatePhase.Installing);
@@ -861,6 +972,7 @@ export class SideloadUpdateCoordinator {
         throw error as Error;
       }
       proof = await this.executor.revoke(identity);
+      this.activity.recordCheck('dispatch', proof.bmSubmitted ? proof.kind : 'no-invocation', proof.code);
       if (proof.safeToRelease && !this.storageBlocked) {
         const next = this.state()!;
         if ((error instanceof InstallExecutionError && error.kind === 'foreground') || (epoch !== this.epoch && this.automatic && owner === this.attemptId && !this.cancelled)) {
@@ -908,7 +1020,10 @@ export class SideloadUpdateCoordinator {
     if (transaction === undefined || !this.installationPending()) return;
     const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
     const profile = JSON.parse(new util.TextDecoder().decodeWithStream(this.context.resourceManager.getRawFileContentSync('product-profile.json'))) as Record<string, Object>;
-    const installedIdentityConfirmed = SideloadTransactionPolicy.confirms(transaction, info.versionCode, info.appInfo.uid,
+    // 同号的正式和测试包必须由接收进程自己的 profile 确认，不能只认数字名。
+    const installedIdentityConfirmed = (AppUpdatePolicy.revision(transaction.asset.versionName)===0 ||
+      (profile['releaseKind']===transaction.asset.releaseKind && info.versionName===transaction.asset.versionName)) &&
+      SideloadTransactionPolicy.confirms(transaction, info.versionCode, info.appInfo.uid,
       String(profile['sourceRevision'] ?? ''), launchId, launchNonce, this.allowLegacySameVersionReceipt(), info.versionName);
     if (installedIdentityConfirmed) {
       if (transaction.installedIdentityVerified !== true) {
@@ -1032,7 +1147,7 @@ export class SideloadUpdateCoordinator {
     try {
       // 成功后释放活动导入副本；预检未开始安装的副本由其页面生命周期单独管理。
       if(this.importSource!==undefined) {
-        this.removeImportDirectory(this.importSource.path.substring(0,this.importSource.path.lastIndexOf('/')));
+        this.releaseSelection(this.importSource);
         this.importSource=undefined;
       }
       const tasks = this.root + '/tasks';
@@ -1068,7 +1183,7 @@ export class SideloadUpdateCoordinator {
       if(task.phase===SideloadUpdatePhase.Verified || task.phase===SideloadUpdatePhase.Superseded) {
         const current=this.supersedingIdentity(task);
         if(!this.installedTargetMatches(task) && current===undefined)throw new Error('当前安装身份与待收尾App事务不符，保留原计划');
-        const terminal=await this.executor.observe(identity);
+        const terminal=await this.executor.observe(identity, true);
         if(!terminal.safeToRelease || terminal.installId!==identity.installId || terminal.nonce!==identity.nonce ||
           task.completion!==undefined && !this.sameTerminal(task.completion,terminal))throw new Error('原安装终态尚未核实，保留完成交接');
         const next=this.state()!;
@@ -1078,15 +1193,19 @@ export class SideloadUpdateCoordinator {
         await this.finishCompletion(terminal);
         return;
       }
-      let proof = allowRevoke ? await this.executor.revoke(identity) : await this.executor.observe(identity);
-      if (allowRevoke && !proof.safeToRelease) proof = await this.executor.observe(identity);
-      if (!proof.safeToRelease || (proof.kind === 'bms-success' && task.installedIdentityVerified !== true)) {
+      let proof = allowRevoke ? await this.executor.revoke(identity) : await this.executor.observe(identity, true);
+      if (allowRevoke && !proof.safeToRelease) proof = await this.executor.observe(identity, true);
+      this.activity.recordCheck('bms', proof.kind, proof.code);
+      this.activity.recordCheck('restart', task.installedIdentityVerified === true ? 'confirmed' : 'pending');
+      if (!proof.safeToRelease || proof.installId !== identity.installId || proof.nonce !== identity.nonce ||
+        (proof.kind === 'bms-success' && (!this.installSucceeded(proof) || task.installedIdentityVerified !== true))) {
         const next = this.state()!;
         next.error = task.installedIdentityVerified === true ? '目标版本已运行，旧安装执行权仍待核实' : proof.message;
         this.transition(SideloadUpdatePhase.ConfirmationPending, next); return;
       }
       const next = this.state()!;
-      const installed = next.installedIdentityVerified === true;
+      // 外部覆盖也可能装上同一个目标；目标身份不能把已撤销或失败的这一次安装改写成成功。
+      const installed = next.installedIdentityVerified === true && this.installSucceeded(proof);
       if (installed) {
         const current=this.installedTargetMatches(next)?undefined:this.supersedingIdentity(next);
         if(!this.installedTargetMatches(next)&&current===undefined){next.error='旧目标曾被确认，但当前实际包不匹配，保留原执行权核实';this.transition(SideloadUpdatePhase.ConfirmationPending,next);return;}
@@ -1094,7 +1213,8 @@ export class SideloadUpdateCoordinator {
         this.transition(current===undefined?SideloadUpdatePhase.Verified:SideloadUpdatePhase.Superseded, next);
       }
       else {
-        next.error = proof.kind === 'revoked' || proof.kind === 'pre-install-failed' ? '安装执行权已安全撤销，可重试更新' : '系统已确认本次安装失败，原应用已保留';
+        next.error = next.installedIdentityVerified === true ? '目标版本已存在，但本次系统安装未成功，请核对当前版本' :
+          (proof.kind === 'revoked' || proof.kind === 'pre-install-failed' ? '安装执行权已安全撤销，可重试更新' : '系统已确认本次安装失败，原应用已保留');
         next.failedPhase = task.phase; next.recoveryAction = 'retry'; this.transition(SideloadUpdatePhase.Failed, next);
       }
       // Verified/Failed已由权威平台proof保存；日志IO失败只阻断安全收尾并留可重试原件，
@@ -1147,9 +1267,13 @@ export class SideloadUpdateCoordinator {
   private appBinding(task: SideloadUpdateTransaction): AppUpdateBinding {
     return {transactionId:task.id,assetSha256:task.asset.sha256,product:task.asset.product,versionName:task.asset.versionName,versionCode:task.asset.versionCode};
   }
+  /** CLI 返回、重启和包版本都不能单独证明本轮系统安装成功。 */
+  private installSucceeded(proof: InstallExecutionObservation): boolean {
+    return proof.safeToRelease && proof.bmSubmitted && proof.kind === 'bms-success' && proof.code === 0;
+  }
   /** 只保存重核所需终态字段；原始账号/证书/远端日志不进入完成记录。 */
   private makeCompletion(task: SideloadUpdateTransaction,proof: InstallExecutionObservation,superseder?: AppUpdateSuperseder): SideloadUpdateCompletion {
-    if(!proof.safeToRelease || proof.installId!==(task.installId ?? '') || proof.nonce!==task.restartNonce || task.installedIdentityVerified!==true)throw new Error('App完成证明不属于本事务');
+    if(!this.installSucceeded(proof) || proof.installId!==(task.installId ?? '') || proof.nonce!==task.restartNonce || task.installedIdentityVerified!==true)throw new Error('App完成证明不属于本事务');
     const event: AppUpdateCompletionEvent={transactionId:task.id,assetSha256:task.asset.sha256,product:task.asset.product,
       versionName:task.asset.versionName,versionCode:task.asset.versionCode,installId:proof.installId,sourceRevision:task.expectedPayloadIdentity,
       uid:task.beforeUid,verifiedAt:task.confirmedAt,runtimeIntentId:task.runtimeIntentId};
@@ -1204,7 +1328,7 @@ export class SideloadUpdateCoordinator {
    */
   private async finishCompletion(proof: InstallExecutionObservation): Promise<void> {
     let task=this.state()!;
-    if((task.phase!==SideloadUpdatePhase.Verified&&task.phase!==SideloadUpdatePhase.Superseded) || task.completion===undefined ||
+    if(!this.installSucceeded(proof) || (task.phase!==SideloadUpdatePhase.Verified&&task.phase!==SideloadUpdatePhase.Superseded) || task.completion===undefined ||
       (task.completion.mode==='target'?!this.installedTargetMatches(task):!this.sameSuperseder(task.completion.superseder,this.supersedingIdentity(task))) ||
       !this.sameTerminal(task.completion,proof))throw new Error('App完成交接身份不成立');
     const identity=this.executionIdentity(task);
@@ -1221,7 +1345,7 @@ export class SideloadUpdateCoordinator {
       task.completion!.runtimeClosed=true;this.save(task);task=this.state()!;
     }
     if(!task.completion!.subscriptionCommitted) {
-      if(task.completion!.mode==='target' && AppUpdatePolicy.releaseKind(task.beforeVersionName ?? '')==='developer' && AppUpdatePolicy.releaseKind(task.asset.versionName)!=='developer') {
+      if(task.completion!.mode==='target' && AppUpdatePolicy.releaseKind(task.beforeVersionName ?? '',task.beforeReleaseKind)==='developer' && AppUpdatePolicy.releaseKind(task.asset.versionName,task.asset.releaseKind)!=='developer') {
         const applied=await new PreferenceManager(this.context).commitAppUpdateChannel(AppUpdatePolicy.channel(task.updateChannel ?? 'stable'),task.subscriptionRevision);
         task.completion!.subscriptionResult=applied?'applied':'newer-selection-or-legacy';
       }else task.completion!.subscriptionResult='not-required';
@@ -1288,6 +1412,10 @@ export class SideloadUpdateCoordinator {
    */
   private assertTargetBinding(task: SideloadUpdateTransaction): void {
     const current = this.state(); const target = this.attemptTarget;
+    if (task.asset.source === 'private-trial' && (!this.isPrivateTrial(task.asset) || !this.importSource?.trial ||
+      !this.sameAssetIdentity(task.asset, this.importSource.trial.asset))) {
+      throw new InstallExecutionError('preparation', '请重新验证测试包授权');
+    }
     if (target === undefined || !this.sameAssetIdentity(task.asset, target) ||
       current === undefined || current.id !== task.id || !this.sameAssetIdentity(current.asset, target) ||
       current.ownerAttemptId !== this.attemptId || task.ownerAttemptId !== this.attemptId ||
@@ -1375,6 +1503,7 @@ export class SideloadUpdateCoordinator {
         if (this.active(epoch)) { this.accountMessage = '暂时无法核实华为登录状态，请重试'; this.accountRetry = true; }
       } finally { if (epoch === this.epoch) this.checkingAccount = false; }
       if (!this.active(epoch)) return;
+      this.activity.recordCheck('account', this.accountReady ? 'verified' : this.needsLogin ? 'missing' : 'unavailable');
       this.record('账号检查', this.accountMessage);
       if (this.needsLogin) await this.login();
       else if (this.accountReady) await this.advance();
@@ -1402,6 +1531,7 @@ export class SideloadUpdateCoordinator {
           fs.statSync(state.unsignedPath).size === asset.sizeBytes && await SideloadFiles.sha256(state.unsignedPath) === asset.sha256;
         if (!this.active(epoch)) return;
         if (cached && state !== undefined) {
+          this.activity.recordCheck('source', 'cache', state.asset.sizeBytes);
           this.gate.assertNoGame(this.context.filesDir);
           if (this.installationPending() || this.fenceBlocked()) throw new Error('请先核实上一次安装结果');
           state.activityId = this.activity.activityId(); state.ownerAttemptId = this.attemptId;
@@ -1448,20 +1578,33 @@ export class SideloadUpdateCoordinator {
         this.udid = udid; this.connectionReady = true;
         this.port = String(this.connection.currentPort());
         this.connectionMessage = '开发者选项、无线调试和设备信任已通过连接验证';
+        this.activity.recordCheck('device', 'verified');
         this.record('调试连接', '自动检查及设备信任验证通过');
         this.synchronize();
         await this.advance();
       } catch (error) {
         if (this.active(epoch)) {
           this.port = String(this.connection.currentPort());
-          this.connectionMessage = (this.connection.discoveryMethod === 'local-discovery' ? '已自动获取端口 ' + this.port + '。' : '') + (error as Error).message;
-          this.record('调试连接', this.connectionMessage);
+          this.connectionMessage = (this.connection.discoveryMethod === 'local-discovery' ? '已自动获取本机端口。' : '') + (error as Error).message;
           // 信任提示被拒绝或等待结束后不反复唤起系统授权；端口尚未发现最多自动检查三次。
-          this.connectionRetry = this.connectionMessage.includes('调试提示') || this.connectionAttempts >= 3;
+          const status = this.connection.trustResult;
+          this.connectionRetry = status === 'refused' || status === 'timeout' ||
+            this.connectionMessage.includes('调试提示') || this.connectionAttempts >= 3;
+          if (status === 'refused' || status === 'timeout') {
+            // 终态会话不能复用于下一次检查。停止的只是本应用启动的私有 host。
+            this.activity.recordCheck('device', status, status === 'refused' ? 3 : 2);
+            await this.connection.close().catch((): void => {});
+            if (!this.active(epoch)) return;
+          } else {
+            this.activity.recordCheck('device', this.connectionRetry ? 'blocked' : 'retry', this.connectionAttempts);
+          }
+          this.activity.event('调试连接', this.connectionMessage);
         }
       } finally {
         if (epoch === this.epoch) {
           this.checking = false;
+          // 下载和登录可能都已经结束。不能寄望下一次进度事件刷新转圈和手动复检按钮。
+          if (this.active(epoch)) this.publish();
           // 用户在系统弹窗允许或开启无线调试后，自动重试实际连接，无需再手动推进流程。
           if (this.active(epoch) && this.foreground && !this.connectionReady && !this.connectionRetry) {
             this.connectionTimer = setTimeout((): void => { this.connectionTimer = -1; this.checkConnection(); }, 5000);
@@ -1571,6 +1714,19 @@ export class SideloadUpdateCoordinator {
     return this.active(epoch) && effect === this.loginEffectGeneration && this.authSession === auth;
   }
 
+  /** 签名恢复只属于已明确授权的本轮更新。退到后台、重绑、切换目标或撤销登录都不能换钥。 */
+  private assertSigningRecovery(epoch: number, owner: string): void {
+    this.assertEffect(epoch, owner);
+    if (!this.foreground || !this.hasPresentation()) throw new InstallExecutionError('foreground', '请返回更新页面后继续');
+    if (!this.active(epoch) || !this.accountReady || !this.auth.signedIn() || !this.connectionReady ||
+      this.loginCancelled || this.loginVisible || !this.udid) {
+      throw new SigningPreparationError(SigningPreparationIssue.Permission, '请重新核实开发者授权和设备连接');
+    }
+    const task = this.state();
+    if (task === undefined) throw new InstallExecutionError('preparation', '原更新任务已改变，请重新检查');
+    this.assertTargetBinding(task);
+  }
+
   /** 唯一签名/安装pump；锁归finishingEpoch，await后再次核许可、前台和目标。 */
   private async advance(): Promise<void> {
       const service = this;
@@ -1587,7 +1743,16 @@ export class SideloadUpdateCoordinator {
       let waitForLogin: boolean = false;
       let waitForForeground: boolean = false;
       try {
-        if (!service.materialAvailable()) {
+        const owner = this.attemptId;
+        const recovered = await this.signingVault().recoverMissingKey(this.context,
+          (): void => { this.assertSigningRecovery(epoch, owner); },
+          async (stage: SigningVault): Promise<void> => {
+            this.record('签名准备', '签名密钥缺失，保留原加密记录并重新核实当前安装身份');
+            this.accountMessage = '原签名密钥不可用，正在核实安装身份并重新准备证书';
+            await service.prepareMaterial(this.auth, this.udid, stage);
+          }, this.signingRetry()?.handoff ?? '');
+        if (!this.active(epoch)) return;
+        if (!recovered && !service.materialAvailable()) {
           this.accountMessage = '正在获取当前应用的签名证书';
           await service.prepareMaterial(this.auth, this.udid);
           if (!this.active(epoch)) return;
@@ -1610,9 +1775,21 @@ export class SideloadUpdateCoordinator {
             this.loginReason = '华为登录已过期，请重新登录后继续更新'; this.accountMessage = this.loginReason;
           } else {
             this.failure = (error as Error).message; this.message = this.failure;
-            service.finishAttempt(this.failure);
+            // 签名材料准备发生在下载完成之后。只记活动失败会让冷启动误以为仍在等待下一步。
+            // 保留已校验的原件和加密草稿，并且只对本轮、派发前的事务提交失败状态。
+            const current = service.state();
+            if (current !== undefined && current.ownerAttemptId === this.attemptId &&
+              current.phase === SideloadUpdatePhase.Downloaded && !this.storageBlocked &&
+              !this.installEffectActive && !this.fenceBlocked() && error instanceof SigningPreparationError) {
+              current.error = this.failure;
+              current.failedPhase = SideloadUpdatePhase.PreparingMaterial;
+              current.recoveryAction = 'retry';
+              try { this.transition(SideloadUpdatePhase.Failed, current); }
+              catch (_) { return; } // 持久化异常由 save 进入存储阻断，不再写第二次。
+            } else service.finishAttempt(this.failure);
             // 没有材料只是准备前的正常状态，不能作为“必须导入”的错误依据。
             // 登录仍有效时保留账号成功事实；签名准备统一自动处理，失败只提供重新检查/重试。
+            this.offerSigningRetry(error as Error);
             const materialRecovery = service.state()?.recoveryAction === 'material';
             this.signingIssue = error instanceof SigningPreparationError ? error.issue :
               materialRecovery ? SigningPreparationIssue.Material : SigningPreparationIssue.Preparation;
@@ -1739,19 +1916,21 @@ export class SideloadUpdateCoordinator {
       const imported=this.preparedImport?.token===params.importToken ? this.preparedImport : this.importSource;
       if(imported===undefined || imported.token!==params.importToken || params.manifest===undefined ||
         UpdateChecker.targetKey(imported.manifest,ProductBuildProfile.product)!==UpdateChecker.targetKey(params.manifest,ProductBuildProfile.product)) return 'rejected';
+      if (imported.trial !== undefined && (!this.isPrivateTrial(imported.asset) || !PrivateUpdateTrial.available() ||
+        !this.sameAssetIdentity(imported.trial.asset, imported.asset))) return 'rejected';
       if (this.importSource !== undefined && this.importSource.token !== imported.token) {
-        this.removeImportDirectory(this.root + '/imports/' + this.importSource.token);
+        this.releaseSelection(this.importSource);
       }
       this.importSource=imported;this.preparedImport=undefined;
       params={manifest:JSON.parse(JSON.stringify(imported.manifest)) as UpdateManifest,autoStart:true,requiredHostProtocol:required,requiredHostProtocols:requirements.slice(),runtimeIntentId:this.runtimeIntentId};
     } else {
-      if(this.importSource!==undefined) this.removeImportDirectory(this.importSource.path.substring(0,this.importSource.path.lastIndexOf('/')));
+      if(this.importSource!==undefined) this.releaseSelection(this.importSource);
       this.importSource=undefined;
     }
     // 路由只提供值快照，后续修改调用方的 manifest 不能改变本轮通道或资产来源。
     this.manifest = params.manifest === undefined ? undefined : JSON.parse(JSON.stringify(params.manifest)) as UpdateManifest;
     // 即使页面传入了看似官方的开发 manifest，也必须先有本轮选择器取得的内部令牌。
-    if (AppUpdatePolicy.releaseKind(this.manifest?.versionName ?? '') === 'developer' && this.importSource === undefined) return 'rejected';
+    if (AppUpdatePolicy.releaseKind(this.manifest?.versionName ?? '',this.manifest?.releaseKind) === 'developer' && this.importSource === undefined) return 'rejected';
     this.version = params.manifest?.versionName ?? this.transaction?.asset.versionName ?? '';
     this.startWorkflow(retryOf); this.publish(); return this.working ? 'started' : 'rejected';
   }
@@ -1769,6 +1948,7 @@ export class SideloadUpdateCoordinator {
     value.speedBps = this.downloadView()?.speedBps ?? this.speedBps;
     value.message = this.message;
     value.version = this.version;
+    value.releaseKind = this.manifest?.versionName===this.version ? this.manifest?.releaseKind : this.transaction?.asset.releaseKind;
     value.phase = this.phase;
     value.materialReady = this.materialReady;
     value.working = this.working;
@@ -1841,6 +2021,7 @@ export class SideloadUpdateCoordinator {
     return { installId: task.installId ?? task.id, ownerAttemptId: task.ownerAttemptId ?? task.id,
       nonce: task.restartNonce, bundleName: 'com.amcl.launcher', product: task.asset.product,
       beforeVersionCode: task.beforeVersionCode, beforeUid: task.beforeUid, versionCode: task.asset.versionCode,
+      targetVersionName: task.asset.versionName,
       expectedPayloadIdentity: task.expectedPayloadIdentity, signedPath: task.signedPath, signedSha256: task.signedSha256,
       protocol: task.installProtocol ?? 1, legacyTransactionId: task.id };
   }

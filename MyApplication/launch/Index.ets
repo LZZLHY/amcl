@@ -33,6 +33,7 @@ export * from './src/main/ets/GraphicsBackendPlan';
 export * from './src/main/ets/GraphicsCapabilityContract';
 export * from './src/main/ets/DeviceGraphicsFacts';
 export * from './src/main/ets/GraphicsGameFacts';
+export * from './src/main/ets/GraphicsInstallation';
 // 输入与图形复用同次运行库解析，各自冻结和校验独立启动子契约。
 export * from './src/main/ets/ResolvedInputPlan';
 // Minecraft 偏好和 API 参数只消费真实版本与 canonical 图形元数据。
@@ -67,6 +68,7 @@ export * from './src/main/ets/McErrorClassifier';
 export * from './src/main/ets/SessionMarker';
 export * from './src/main/ets/SessionOutcomeResolver';
 export * from './src/main/ets/JvmExitEvidence';
+export * from './src/main/ets/GraphicsRuntimeFailure';
 // 恢复协调状态与进程owner；输入、历史和展示消费分别持久确认，页面只读取提交结果。
 export * from './src/main/ets/SessionRecoveryState';
 export * from './src/main/ets/SessionRecoveryCoordinator';

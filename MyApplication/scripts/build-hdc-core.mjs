@@ -13,9 +13,16 @@ const native = join(sdk, 'default/openharmony/native');
 const targetDir = process.env.AMCL_HDC_TARGET_DIR ? assertExternalOutputPath(process.env.AMCL_HDC_TARGET_DIR) : resolveSharedWorkspacePath('build','hdc-core');
 mkdirSync(targetDir, { recursive: true });
 const suffix = process.platform === 'win32' ? '.exe' : '';
+// 签名依赖中的 JKS 同时声明 rlib/cdylib，即使最终仅静态链接，Cargo 也会调用目标链接器。
+// 统一用选定 NDK 的 clang，逐项传递参数，SDK 路径含空格时也不会被二次拆分。
+const targetArgs = ['-C', 'link-arg=--target=aarch64-linux-ohos', '-C', 'link-arg=--sysroot=' + join(native, 'sysroot')];
+const inherited = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ??
+  (process.env.RUSTFLAGS ?? process.env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS ?? '').split(/\s+/).filter(Boolean);
 const result = spawnSync(process.env.CARGO ?? 'cargo', ['build', '--manifest-path', join(core, 'Cargo.toml'),
   '--target', 'aarch64-unknown-linux-ohos', '--release', '--lib', '--locked'], {
   stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, CARGO_TARGET_DIR: targetDir,
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER: join(native, 'llvm/bin/clang' + suffix),
+    CARGO_ENCODED_RUSTFLAGS: [...inherited, ...targetArgs].join('\x1f'),
     // cc-rs按shell转义解析环境中的CFLAGS，路径统一用正斜杠，避免Windows把引号传给clang。
     CC_SHELL_ESCAPED_FLAGS: '1',
     CC_aarch64_unknown_linux_ohos: join(native, 'llvm/bin/clang' + suffix),

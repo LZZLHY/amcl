@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from lib.host_cpp import compile_cpp
+from lib.glfw_physical import run_physical_handoff
 
 
 root = Path(__file__).resolve().parent.parent
@@ -19,6 +20,7 @@ host = root / 'entry/src/main/cpp/tests/host'
 suffix = '.exe' if os.name == 'nt' else ''
 with workspace_temporary_directory(prefix='amcl-egl-lifecycle-') as directory:
     output = Path(directory)
+    run_physical_handoff(root, output)
     binary = output / ('core' + suffix)
     compile_cpp(host / 'gles_egl_core_test.cpp', binary, includes=[root / 'prebuilt/khronos-egl-headers'])
     subprocess.run([str(binary)], check=True, timeout=30)
@@ -32,7 +34,9 @@ with workspace_temporary_directory(prefix='amcl-egl-lifecycle-') as directory:
     create = extractor['function'](source, 'glfwCreateWindow')
     prefix = create[create.index('{') + 1:create.index('    if ((g_hintVisible')]
     assert 'glfwGraphicsRestartRequired()' in prefix and 'new GLFWwindow' not in prefix
-    prefix_test = ('static int createTailCalls=0;\nint TestCreatePrefix(){\n' +
+    # 取当前生产声明，和重启标记分别驱动。首次主窗口已封闭后不允许再次走创建前置门。
+    closed = next(line for line in source.splitlines() if line.startswith('static bool g_initialWindowClosed = '))
+    prefix_test = (closed + '\nstatic int createTailCalls=0;\nint TestCreatePrefix(){\n' +
                    prefix.replace('return nullptr;', 'return 0;') +
                    '++createTailCalls;return 1;\n}\n')
     # typed runtime 包装层也使用当前生产函数，验证 precise lost 先于通用创建失败交付。
@@ -79,14 +83,16 @@ with workspace_temporary_directory(prefix='amcl-egl-lifecycle-') as directory:
     rejected = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
     assert rejected.returncode != 0 and 'glfwOHOS_MakeContextCurrentChecked(&checked)==0' in rejected.stderr, rejected
     # 移除 create 前置门后，即使旧窗口均已释放也会越过阳性尾桩；必须由正式场景击穿。
-    condition = 'if (glfwGraphicsRestartRequired()) {'
+    condition = 'if (g_initialWindowClosed || glfwGraphicsRestartRequired()) {'
     assert text.count(condition) == 1, 'creation restart guard changed; update its negative control explicitly'
-    negative = output / 'glfw-old-create-after-loss.cpp'
-    negative.write_text(text.replace(condition, 'if (false) {'), encoding='utf-8')
-    binary = output / ('glfw-old-create-after-loss' + suffix)
-    compile_cpp(negative, binary, defines=[*test_defines, 'AMCL_NATIVE_DESKTOP_ONLY=0'])
-    rejected = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
-    assert rejected.returncode != 0 and 'TestCreatePrefix()==0' in rejected.stderr, rejected
+    # 单独删除首次主窗口封闭和进程重启两项，避免其中一项独自命中掩盖另一项失效。
+    for label, remaining in [('initial-window', 'glfwGraphicsRestartRequired()'), ('restart', 'g_initialWindowClosed')]:
+        negative = output / ('glfw-old-' + label + '.cpp')
+        negative.write_text(text.replace(condition, 'if (' + remaining + ') {'), encoding='utf-8')
+        binary = output / ('glfw-old-' + label + suffix)
+        compile_cpp(negative, binary, defines=[*test_defines, 'AMCL_NATIVE_DESKTOP_ONLY=0'])
+        rejected = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        assert rejected.returncode != 0 and 'TestCreatePrefix()==0' in rejected.stderr, rejected
     # typed 包装层若漏报原始 lost，或者提前调用可销毁 session 的用户回调，分别由独立
     # 反向对照拒绝，不能借直接 EGL 边界的测试阳性替代内部事务边界证据。
     for name, changed, expected in [

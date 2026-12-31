@@ -19,6 +19,9 @@ try {
     signingConfigs: [{ name: 'default', type: 'HarmonyOS', material }] }, marker: 'keep build settings' };
   const profile = join(root, 'build-profile.json5');
   const original = Buffer.from('// preserve comments and bytes\r\n' + JSON.stringify(base)); writeFileSync(profile, original);
+  // 商店证书和通用目标不能自动获得电脑直装资格。
+  assert.throws(() => selectSigning(root, 'developerId', 'default'), /仅可签署 desktop/);
+  assert.throws(() => selectSigning(root, 'developerId', 'desktop'), /已保存/);
   const release = selectSigning(root, 'release', 'desktop');
   assert.equal(release.mode, 'certificates'); assert.equal(release.material.storeFile, join(certDir, 'AMCL.p12'));
   assert.equal(publicSelection(release).needsPasswords, true);

@@ -27,6 +27,8 @@ export interface SideloadUpdateAsset {
   websiteUrl?: string;
   /** 官网精确原件的发行类型/来源。developer 仅供已持 importToken 的手动意图，不是订阅。 */
   releaseKind?: string;
+  /** 四段发行须在官网实际 HAP 审计中复核类型。该字段不含任何签名材料。 */
+  audit?: AppArtifactAudit;
   source?: string;
   artifactId?: string;
   baseStable?: AppStableBaseline;
@@ -52,6 +54,7 @@ export interface AppArtifactReceipt {
 
 /** 发布端从同一 HAP 字节读得的身份；客户端仍以手机检查结果独立核对，不能只信表单。 */
 export interface AppArtifactAudit {
+  releaseKind?: string;
   runtimeRequiredCapabilities?: string[];
   runtimeRequiredMajors?: number[];
   bundleName: string; versionName: string; versionCode: number; product: string;
@@ -115,6 +118,8 @@ export interface SideloadUpdateTransaction {
   beforeVersionCode: number;
   /** 同编号发行切换必须保存原版本名和订阅通道；旧事务缺失时不能获得同 code 安装资格。 */
   beforeVersionName?: string;
+  /** 同号测试转正式及恢复验证保留发起端类型，历史三段事务按旧规则读取。 */
+  beforeReleaseKind?: string;
   updateChannel?: string;
   /** 用户先选JDK时冻结的目标宿主要求；不是自动安装许可，真实HAP还须再次证明支持。 */
   requiredHostProtocol?: number;

@@ -1,6 +1,6 @@
 /**
  * U02 回归：执行真实 Coordinator/Repository/Vault/候选解析及原件散列，验证本轮选择、
- * 已下载事务、签名 job 与安装执行身份持续绑定。JVM、账号及 HDC/Executor 为既有平台替身，
+ * 已下载事务、签名请求与安装执行身份持续绑定。原生签名、账号及 HDC/Executor 为既有平台替身，
  * 本文件不会实际重签 HAP、覆盖安装或证明 2in1 真机产品切换。输出由 AMCL_TEST_OUTPUT_DIR 外置。
  */
 import assert from 'node:assert/strict';
@@ -32,13 +32,15 @@ function seed(f, task, content = bytes) {
   fs.writeFileSync(f.mapped(task.unsignedPath), content);
 }
 async function drain() { for (let index = 0; index < 12; index++) await settle(); }
-/** 从实际固定路径读取签名器输入；断言签名 job 和安装执行身份都来自当前合法候选。 */
+/** 读取真实传给原生签名器的候选字段，核验签名与安装身份，并确认不再生成旧明文 job。 */
 function assertSelected(f, requested = target) {
   const task = f.coordinator.state();
   assert.equal(task.asset.product, requested.product);
   for (const key of ['tag', 'versionCode', 'versionName', 'product', 'name', 'sha256', 'sizeBytes', 'url', 'websiteUrl', 'legacyUniversal'])
     assert.deepEqual(task.asset[key], requested[key], '事务目标字段 ' + key);
-  const job = JSON.parse(f.kitfs.readTextSync(path.posix.dirname(task.unsignedPath) + '/job.json'));
+  const job = f.signingInputs.at(-1);
+  assert.ok(job);assert.equal(job.input,task.unsignedPath);assert.equal(job.sourceRevision,task.expectedPayloadIdentity);
+  assert.equal(f.kitfs.accessSync(path.posix.dirname(task.unsignedPath) + '/job.json'), false);
   for (const key of ['product', 'versionCode', 'versionName', 'sha256']) assert.deepEqual(job[key], requested[key], '签名输入 ' + key);
   const fence = JSON.parse(f.kitfs.readTextSync('/sandbox/sideload-update/install-fence.json'));
   // Fence 只持有执行权标识；产品/编号取实际传入 prepare→arm 的执行身份独立核实。
@@ -268,7 +270,7 @@ for (const phase of ['installing', 'confirmation-pending', 'dispatch-intent']) {
   assert.equal(f.counters.complete, 0); observe('pending execution unchanged ' + phase, f); view.dispose();
 }
 
-const result = { executedAt: new Date().toISOString(), scope: '真实 ArkTS 宿主业务回归；JVM/HDC/BMS 为平台替身，无真机安装',
+const result = { executedAt: new Date().toISOString(), scope: '真实 ArkTS 宿主业务回归，原生签名、HDC 和 BMS 为平台替身，无真机安装',
   sourceSha256: crypto.createHash('sha256').update(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)),
     '../entry/src/main/ets/sideload/SideloadUpdateCoordinator.ets'))).digest('hex'), cases: rows };
 if (process.env.AMCL_TEST_OUTPUT_DIR) fs.writeFileSync(path.join(process.env.AMCL_TEST_OUTPUT_DIR, 'cache-identity-results.json'), JSON.stringify(result, null, 2) + '\n');

@@ -113,6 +113,10 @@ MenuTouchInteraction s_menuTouch;uint32_t s_touchMenuToken=0,s_touchMenuNextToke
 float s_schemaWidthPx=1000,s_schemaHeightPx=1000;
 std::atomic<bool> s_touchMenuCursorVisible{false};
 std::atomic<bool> s_touchPaused{false};bool grabbed=false,ready=true;int scrolls=0;
+std::atomic<bool> s_menuGeometryBlocked{false};
+namespace amcl::input {struct AuthoritativeGrabInputTransaction {
+ explicit operator bool()const{return true;}bool grabbed()const{return ::grabbed;}
+};}
 // 使用真实准入状态而不是恒真替身；grab公告代次来自平台边界，供抽取的生产退休函数写入。
 TouchPublicationState s_touchAdmission;uint64_t s_touchPublicationGrabEpoch=0;
 uint64_t testTouchDomain=3,s_touchContextPolicy=1,s_schemaGeneration=1;
@@ -154,6 +158,7 @@ production=definition('struct MenuToolHeldSnapshot')+';\n'+definition('struct Sc
     'static void emitMenuToolPosition(', 'static void emitMenuInteraction(',
     'extern "C" bool ohos_release_source_control(', 'static void releaseMenuToolControls(',
     'static void retireTouchMenuSurfaceScope(',
+    'extern "C" bool ohos_menu_geometry_blocked(', 'extern "C" void ohos_set_menu_geometry_blocked(',
     'extern "C" bool ohos_cancel_touch_menu_mouse(',
     'extern "C" bool ohos_touch_menu_button(', 'extern "C" bool ohos_touch_menu_scroll(',
     'extern "C" bool ohos_move_touch_menu_pointer(',
@@ -300,6 +305,13 @@ int main(){
  CHECK(button(4,"new",-1,true)&&button(3,"held",-1,false)&&menuToolHeldSnapshot().live==1);CHECK(button(4,"new",-1,false));
  CHECK(button(4,"ring",-1,true));legacyRingResetSchema(nullptr);CHECK(s_menuToolOwners.empty()&&s_menuToolPanelPrefix.empty());
  CHECK(registerPanel(5));s_touchPaused=true;CHECK(!button(5,"paused",-2,true)&&!ohos_touch_menu_scroll(1,panel(5).c_str(),currentPublication));s_touchPaused=false;
+ // 尺寸冲突期间收回在途工具，重复进入不再作废后续输入；同一面板恢复后无需重新注册。
+ CHECK(button(5,"held-before-sync",-1,true));ohos_set_menu_geometry_blocked(true);
+ CHECK(menuToolHeldSnapshot().live==0&&button(5,"held-before-sync",-1,false));
+ CHECK(!button(5,"during-sync",-1,true)&&!ohos_touch_menu_scroll(1,panel(5).c_str(),currentPublication));
+ CHECK(!ohos_move_touch_menu_pointer(2,2,panel(5).c_str(),currentPublication));
+ ohos_set_menu_geometry_blocked(true);ohos_set_menu_geometry_blocked(false);
+ CHECK(button(5,"after-sync",-1,true)&&button(5,"after-sync",-1,false));
  ready=false;CHECK(!button(5,"unready",-2,true));ready=true;
  CHECK(!button(5,"bad",87,true)&&!ohos_touch_menu_scroll(33,panel(5).c_str(),currentPublication)&&!ohos_touch_menu_scroll(0,panel(5).c_str(),currentPublication));
  const auto modal=s_touchAdmission.AcquireModal("chat");CHECK(modal&&!button(5,"modal",-1,true)&&!ohos_touch_menu_scroll(1,panel(5).c_str(),currentPublication));

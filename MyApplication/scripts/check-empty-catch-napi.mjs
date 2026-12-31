@@ -228,7 +228,7 @@ export function findEmptyNapiCatches(text) {
   return hits;
 }
 
-/** 棘轮比对。语义与 check-comment-layering 一致：只禁变多，变少算偿还。 */
+/** 按文件核对被空 catch 吞掉的 NAPI 异常，只禁止增加。 */
 export function compareToBaseline(perFile, baseline) {
   const grew = [];
   const shrank = [];
@@ -237,8 +237,7 @@ export function compareToBaseline(perFile, baseline) {
   for (const [rel, now] of Object.entries(perFile)) {
     const before = recorded[rel];
     if (before === undefined) {
-      // 新文件：一处都不许有。空 catch 包 NAPI 调用没有"新文件本来就需要"的情形，
-      // 与注释块长度那道棘轮不同（那边新文件允许写文件头）。
+      // 未登记的文件从零开始，任何新增的静默失败都需要处理。
       added.push({ file: rel, now });
       continue;
     }

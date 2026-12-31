@@ -1,6 +1,7 @@
 /** 原生 JVM 退出事实的宿主回归：只用隔离临时目录，不操作设备或真实实例。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 import fs from 'node:fs';
 import compiler from './lib/ets-compiler.mjs';
 import { evidenceRuntime } from './lib/evidence-test-runtime.mjs';
@@ -293,13 +294,17 @@ test('真实Entry前台恢复覆盖触控平板，锁活跃/异常时不消费�
     + '\n}\nmodule.exports=Probe;', { compilerOptions: { target: compiler.ScriptTarget.ES2020 } }).outputText;
   // 正式商店包与侧载包都执行退出恢复；仅侧载包通知真实更新服务的前台状态。
   // 同时覆盖两种产品值，防止缺失产品依赖后用固定true跳过生产分支造成假通过。
-  for (const storeChannel of [false, true]) for (const state of [0, 1, -1, -2, -3, 'throw']) {
+  for (const distribution of ['none', 'app_gallery', 'developer_id']) for (const state of [0, 1, -1, -2, -3, 'throw']) {
+    // 同一前后台/返回事件应继续恢复游戏，只有原自签渠道能继续调试更新。
+    const storeChannel=distribution==='app_gallery';
+    const {DistributionPolicy,DistributionChannel}=makePureEtsLoader()('commons/src/main/ets/common/DistributionPolicy.ets');
+    DistributionPolicy.configure(storeChannel?DistributionChannel.Store:DistributionChannel.Sideload,distribution);
     const storage = new Map();
     let wakes = 0, foregrounds = 0, updateForegrounds = 0, taskForegrounds = 0, audioForegrounds = 0;
     const module = { exports: {} };
     const values = {
       ProductInputProfile: { selection: () => ({ isolatedGameProcess: true, desktopWindow: false }) },
-      ProductBuildProfile: { storeChannel },
+      ProductBuildProfile: { storeChannel }, DistributionPolicy,
       // 只替代真实Ability context边界；正文仍执行原产品守卫，并验证上下文及前台实参。
       SideloadUpdateService: { get(context) {
         assert.equal(context.filesDir, '/sandbox');
@@ -323,7 +328,7 @@ test('真实Entry前台恢复覆盖触控平板，锁活跃/异常时不消费�
     subject.onForeground();
     assert.equal(foregrounds, 1, '实际Ability前台必须发布输入恢复事实');
     assert.equal(taskForegrounds, 1); assert.equal(audioForegrounds, 1);
-    assert.equal(updateForegrounds, storeChannel ? 0 : 1, '仅侧载产品通知更新服务前台事实');
+    assert.equal(updateForegrounds, distribution==='none' ? 1 : 0, '仅侧载产品通知更新服务前台事实');
     assert.equal(wakes, state === 0 ? 1 : 0, String(state));
     assert.equal(storage.has('pendingJvmExitSessions'), false, 'Entry不再向页面发布全部历史候选');
     assert.equal(storage.has('desktopSessionRevision'), false, '无真实提交不能只因前台通知递增结果revision');

@@ -138,6 +138,7 @@ typedef unsigned short jchar;
 #define LOGW(...) OH_LOG_WARN(LOG_APP, __VA_ARGS__)
 #define LOGE(...) OH_LOG_ERROR(LOG_APP, __VA_ARGS__)
 #include "../input/input_latency_observation.h"
+#include "../platform/drawable_review_abi.h"
 
 #ifndef AMCL_INPUT_BRIDGE_HOST_TESTING
 #include <unistd.h>
@@ -4799,22 +4800,36 @@ JNIEXPORT void inputBridge_sdlNotifyFramePresentedForTargetV1(uint64_t window, u
 }
 
 /** 呈现线程在同一锁内推进时钟与承接拖动的帧计数，只有输入消费线程可以放行队首的松键。 */
-static void advanceGlfwPresentation(uint64_t window, uint64_t generation) {
-    pthread_mutex_lock(&g_glfwPresentationMutex); const uint64_t identity = window;
+static int acceptGlfwPresentation(uint64_t window, uint64_t generation,
+                                  const AmclDrawableReviewV1* review, uint64_t stamp) {
+    const uint64_t identity = window;
+    pthread_mutex_lock(&g_glfwPresentationMutex);
+    if (review && (review->read() != stamp || !g_glfwPresentationClock.targetRequired ||
+                   !g_glfwPresentationClock.targetWindow)) {
+        pthread_mutex_unlock(&g_glfwPresentationMutex);
+        return 0;
+    }
     if (g_glfwPresentationClock.targetRequired) {
         if (!window || (window != g_glfwPresentationClock.targetWindow && window != g_glfwPresentationClock.wsiIdentity)) {
-            pthread_mutex_unlock(&g_glfwPresentationMutex); return; }
+            pthread_mutex_unlock(&g_glfwPresentationMutex); return 0; }
         window = g_glfwPresentationClock.targetWindow;
-    } else if (!window && g_glfwPresentationClock.identity) { pthread_mutex_unlock(&g_glfwPresentationMutex); return; }
+    } else if (!window && g_glfwPresentationClock.identity) { pthread_mutex_unlock(&g_glfwPresentationMutex); return 0; }
     if (window) { g_glfwPresentationClock.window = window; g_glfwPresentationClock.generation = generation; g_glfwPresentationClock.identity = identity; }
     countCarriedPresent(&g_glfwCarriedMotion, window, generation, identity);
     ++g_glfwPresentationClock.serial; pthread_mutex_unlock(&g_glfwPresentationMutex);
+    return 1;
 }
-static void advanceSdlPresentation(uint64_t window, uint64_t generation) {
-    if (!atomic_load_explicit(&g_sdlActive, memory_order_acquire)) return;
-    pthread_mutex_lock(&g_sdlMenuMutex); const uint64_t identity = window;
+static int acceptSdlPresentation(uint64_t window, uint64_t generation,
+                                  const AmclDrawableReviewV1* review, uint64_t stamp) {
+    const uint64_t identity = window;
+    pthread_mutex_lock(&g_sdlMenuMutex);
+    if (!atomic_load_explicit(&g_sdlActive, memory_order_acquire) ||
+        (review && (review->read() != stamp || !g_sdlTargetIdentityRequired || !g_sdlInputTargetWindow))) {
+        pthread_mutex_unlock(&g_sdlMenuMutex);
+        return 0;
+    }
     if (g_sdlTargetIdentityRequired && (!window || (window != g_sdlInputTargetWindow && window != g_sdlWsiPresentationIdentity))) {
-        pthread_mutex_unlock(&g_sdlMenuMutex); return; }
+        pthread_mutex_unlock(&g_sdlMenuMutex); return 0; }
     if (g_sdlTargetIdentityRequired) window = g_sdlInputTargetWindow;
     if (window) {
         g_sdlMenuState.presentedWindow = window; g_sdlMenuState.presentedGeneration = generation; g_sdlMenuState.presentedIdentity = identity;
@@ -4824,13 +4839,24 @@ static void advanceSdlPresentation(uint64_t window, uint64_t generation) {
     }
     countCarriedPresent(&g_sdlMenuState.carriedMotion, window, generation, identity);
     ++g_sdlMenuState.presentSerial; pthread_mutex_unlock(&g_sdlMenuMutex);
+    return 1;
+}
+// 原始订阅前缀继续支持不携带目标证明的旧宿主。该路径不会写受管主窗口资格。
+static void advanceGlfwPresentation(uint64_t window, uint64_t generation) {
+    (void)acceptGlfwPresentation(window, generation, NULL, 0);
+}
+static void advanceSdlPresentation(uint64_t window, uint64_t generation) {
+    (void)acceptSdlPresentation(window, generation, NULL, 0);
 }
 static void registerGraphicsPresentationSinks(void) {
 #ifndef AMCL_INPUT_BRIDGE_HOST_TESTING
     static atomic_uint_fast64_t registeredPid = 0; const uint64_t currentPid = (uint64_t)getpid();
     if (atomic_load_explicit(&registeredPid, memory_order_acquire) == currentPid) return;
-    if (amclGraphicsRegisterPresentSinkV1("GLFW", advanceGlfwPresentation) && amclGraphicsRegisterPresentSinkV1("SDL3", advanceSdlPresentation))
-        atomic_store_explicit(&registeredPid, currentPid, memory_order_release);
+    const bool glfw = amclGraphicsRegisterCheckedPresentSinkV2("GLFW", acceptGlfwPresentation) ||
+                      amclGraphicsRegisterPresentSinkV1("GLFW", advanceGlfwPresentation);
+    const bool sdl = amclGraphicsRegisterCheckedPresentSinkV2("SDL3", acceptSdlPresentation) ||
+                     amclGraphicsRegisterPresentSinkV1("SDL3", advanceSdlPresentation);
+    if (glfw && sdl) atomic_store_explicit(&registeredPid, currentPid, memory_order_release);
 #endif
 }
 static void publishGraphicsPresentation(const char* provider) {

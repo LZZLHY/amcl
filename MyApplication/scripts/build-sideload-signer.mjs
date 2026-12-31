@@ -1,6 +1,6 @@
-/** 手机签名入口的可复现编译。仅编译AMCL源码，API可来自SDK或显式固定公开工具；产物有界外置。 */
+/** 构建机准备公开模板和 Java 互操作对照。仅编译AMCL源码，API可来自SDK或显式固定公开工具；产物有界外置。 */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -13,10 +13,10 @@ const sdk = process.env.DEVECO_SDK_HOME;
 const explicitDependency=process.env.AMCL_SIGNER_COMPILER_JAR;
 if (!sdk&&!explicitDependency) throw new Error('DEVECO_SDK_HOME or AMCL_SIGNER_COMPILER_JAR is required');
 const dependency = explicitDependency ? resolve(explicitDependency) : join(sdk, 'default/openharmony/toolchains/lib/hap-sign-tool.jar');
-// 签名runner的编译缓存属于固定checkout，任务切换不复制或迁移该输入。
+// 宿主对照工具的编译缓存属于固定checkout，任务切换不复制或迁移该输入。
 const build = process.env.AMCL_SIGNER_BUILD_DIR ? assertExternalOutputPath(process.env.AMCL_SIGNER_BUILD_DIR) : resolveSharedWorkspacePath('build','sideload-signer');
 const classes = join(build, 'classes');
-const output = join(root, 'entry/src/main/resources/rawfile/sideload/amcl-signing-runner.jar');
+const output = join(build, 'amcl-signing-runner.jar');
 // DevEco 会把 JAVA_HOME 指向自带 JBR；它可能有 javac/java，却没有封包所需的 jar。
 // 按 JAVA_HOME、PATH 的顺序选择同目录工具齐全的 JDK，避免编译和测试完成后才因缺 jar 失败。
 const locateCompiler = () => {
@@ -51,28 +51,20 @@ const tool = name => {
   return candidate;
 };
 mkdirSync(classes, { recursive: true }); mkdirSync(dirname(output), { recursive: true });
-// 运行时签名器与已真机验收的固定实现相同；构建时核实摘要后打入 HAP，手机无需再向 GitHub 取工具。
+// 设备签名已经改用原生入口。仅回收旧构建钩子按 pin 写过的文件，用户提供的未知字节绝不删除。
 const pin = JSON.parse(readFileSync(join(root,'prebuilt/hap-sign-tool/pin.json'),'utf8'));
-if(explicitDependency&&hash(dependency)!==pin.sha256)throw new Error('Explicit compiler tool differs from the public signer pin');
-// Facade不持有业务常量；从唯一执行所有者核对runtime实际消费的固定签名器pin。
-const serviceSource = readFileSync(join(root,'entry/src/main/ets/sideload/SideloadUpdateCoordinator.ets'),'utf8');
-if (!serviceSource.includes("const SIGNER_SHA256 = '" + pin.sha256 + "'")) throw new Error('Runtime signer pin is not synchronized');
-const pinned = join(build,'hap-sign-tool-' + pin.sha256 + '.jar');
 function hash(file) { return createHash('sha256').update(readFileSync(file)).digest('hex'); }
-if (!existsSync(pinned) || hash(pinned) !== pin.sha256) {
-  if(explicitDependency)copyFileSync(dependency,pinned);
-  else {
-  const response = await fetch(pin.url, {signal:AbortSignal.timeout(90_000)});
-  if (!response.ok || Number(response.headers.get('content-length')) > 48*1024*1024) throw new Error('Pinned signer download failed');
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > 48*1024*1024 || createHash('sha256').update(bytes).digest('hex') !== pin.sha256) throw new Error('Pinned signer digest mismatch');
-  writeFileSync(pinned,bytes);
-  }
+if(explicitDependency&&hash(dependency)!==pin.sha256)throw new Error('Explicit compiler tool differs from the public signer pin');
+const raw=join(root,'entry/src/main/resources/rawfile/sideload');
+for(const [name,expected] of [['hap-sign-tool.jar',pin.sha256],
+  ['amcl-signing-runner.jar',hash(join(root,'entry/src/main/sideload/amcl-signing-runner.jar'))]]){
+  const file=join(raw,name);
+  if(!existsSync(file))continue;
+  if(realpathSync(file)!==file||hash(file)!==expected)throw Error('Unexpected signing JAR in application resources: '+name);
+  unlinkSync(file);
 }
-copyFileSync(pinned,join(dirname(output),'hap-sign-tool.jar'));
-copyFileSync(join(root,'prebuilt/hap-sign-tool/LICENSE'),join(dirname(output),'hap-sign-tool-LICENSE.txt'));
 execFileSync(tool('javac'), ['--release', '17', '-encoding', 'UTF-8', '-cp', dependency, '-d', classes, source], { stdio: 'inherit' });
-// 身份规则必须在真实Java实现中验证；测试class留在外部构建树，打包只包含正式入口class。
+// 身份规则必须在真实Java实现中验证；仅构建期使用，不进入应用资源。
 execFileSync(tool('javac'), ['--release', '17', '-encoding', 'UTF-8', '-cp', classes + (process.platform === 'win32' ? ';' : ':') + dependency,
   '-d', classes, join(root, 'entry/src/main/sideload/tests/SigningIdentityTest.java')], { stdio: 'inherit' });
 execFileSync(tool('java'), ['-cp', classes + (process.platform === 'win32' ? ';' : ':') + dependency, 'SigningIdentityTest'], { stdio: 'inherit' });
@@ -88,5 +80,5 @@ execFileSync(tool('java'), ['-cp',classes + (process.platform === 'win32' ? ';' 
 await prepareSigningTemplates({root,build,java:tool('java'),classpath:classes+(process.platform==='win32'?';':':')+dependency});
 execFileSync(tool('jar'), ['--create', '--date=2026-01-01T00:00:00Z', '--file', output, '-C', classes, 'AmclSigningRunner.class'], { stdio: 'inherit' });
 writeFileSync(join(build, 'provenance.json'), JSON.stringify({ schema: 1, sourceSha256: hash(source),
-  compilerDependencySha256: hash(dependency), runtimeSignerSha256:hash(pinned), jarSha256: hash(output), targetJava: 17 }, null, 2));
+  compilerDependencySha256: hash(dependency), deviceSigner: "native", jarSha256: hash(output), targetJava: 17 }, null, 2));
 console.log('[sideload-signer] source compiled, target Java17, sha256=' + hash(output));

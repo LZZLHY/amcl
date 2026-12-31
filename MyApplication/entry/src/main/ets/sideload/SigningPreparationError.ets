@@ -4,6 +4,7 @@ export enum SigningPreparationIssue {
   Identity = 'identity',
   Material = 'material',
   Service = 'service',
+  Quota = 'quota',
   Permission = 'permission',
   Response = 'response',
   Preparation = 'preparation'
@@ -13,9 +14,13 @@ export enum SigningPreparationIssue {
 export class SigningPreparationError extends Error {
   readonly issue: SigningPreparationIssue;
 
-  constructor(issue: SigningPreparationIssue, message: string) {
+  /** 仅当前失败界面可带回的重试标记。只关联本地批次，不进入提示、日志或持久事务。 */
+  readonly retryKey: string;
+
+  constructor(issue: SigningPreparationIssue, message: string, retryKey: string = '') {
     super(message);
     this.name = 'SigningPreparationError';
     this.issue = issue;
+    this.retryKey = retryKey;
   }
 }

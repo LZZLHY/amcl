@@ -12,6 +12,20 @@ mod output;
 mod send_completion;
 mod local_probe;
 
+/// NAPI 异步任务在整个调用期独占当前缓冲区。边界只接受有界内存，不接收脚本和任意命令。
+/// # Safety
+/// 调用者保证两个区域有效、互不重叠，并在返回后擦除请求与响应。
+#[no_mangle]
+pub unsafe extern "C" fn amcl_sideload_signing_request(
+    input: *const u8, size: usize, output: *mut u8, capacity: usize, allow_trial: bool
+) -> usize {
+    if input.is_null() || output.is_null() || size == 0 || size > 4 * 1024 * 1024 ||
+        capacity == 0 || capacity > 512 * 1024 { return 0; }
+    let request = unsafe { std::slice::from_raw_parts(input, size) };
+    let reply = unsafe { std::slice::from_raw_parts_mut(output, capacity) };
+    amcl_sideload_signer::process_for_product(request, reply, allow_trial)
+}
+
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, Ordering};
@@ -159,8 +173,11 @@ unsafe fn execute_command(arguments: *const c_char, output_path: Option<String>)
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime, Err(_) => return -5,
     };
-    // 连接与短shell检查应及时返回，让用户补授权后重试；大HAP传输保留原有三分钟窗口。
-    let timeout = if parsed.parameters.first().map(|s| s.as_str()) == Some("file") { 180 } else { 20 };
+    // 本机 tconn 会同步等待系统信任，不能沿用短 shell 的 20 秒而先行放弃仍显示的系统请求。
+    // 客户端给 190 秒握手上限留出返回帧时间；设备验证及普通 shell 的要求均不变。
+    let timeout = if matches!(parsed.command, Some(hdc_protocol::config::HdcCommand::KernelTargetConnect)) {
+        195
+    } else if parsed.parameters.first().map(|s| s.as_str()) == Some("file") { 180 } else { 20 };
     runtime.block_on(async {
         if let Some(path) = output_path {
             return match tokio::time::timeout(Duration::from_secs(timeout), client::run_client_mode_capture(parsed)).await {
@@ -174,11 +191,11 @@ unsafe fn execute_command(arguments: *const c_char, output_path: Option<String>)
                     }
                     match options.open(path).and_then(|mut file| { file.write_all(&bytes)?; file.sync_all() }) { Ok(()) => 0, Err(_) => -9 }
                 },
-                Ok(Err(_)) => -6, Err(_) => -7,
+                Ok(Err(error)) => output::error_code(&error), Err(_) => -7,
             };
         }
         match tokio::time::timeout(Duration::from_secs(timeout), client::run_client_mode(parsed)).await {
-            Ok(Ok(())) => 0, Ok(Err(_)) => -6, Err(_) => -7,
+            Ok(Ok(())) => 0, Ok(Err(error)) => output::error_code(&error), Err(_) => -7,
         }
     })
 }

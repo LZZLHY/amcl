@@ -28,6 +28,11 @@ page.onAccountsChanged=()=>{};page.onClose=()=>page.aboutToDisappear();page.abou
 const call=(method,args={})=>bus.call('accounts',method,args);
 let inventory=await call('listPlayerAccounts');assert.equal(inventory.state,'ready');assert.equal(inventory.accounts.length,1);
 assert(!/private|first|token/.test(JSON.stringify(inventory)));
+manager.isReady=()=>false;
+const unavailable=await call('listPlayerAccounts');
+assert.equal(unavailable.state,'unavailable');
+verifySkillCases('listPlayerAccounts',inventory,unavailable,'L030');
+manager.isReady=()=>true;
 const old=inventory.accounts[0].accountRef;
 assert.equal((await call('checkPlayerAccount',{accountRef:old})).credential,'local');
 async function mountForm() {
@@ -40,6 +45,12 @@ const savedSelection = selected;
 selected = '';
 assert.equal((await call('listPlayerAccounts', {})).accounts.some(item => item.selected), false);
 selected = savedSelection;
+const shown=await call('openPlayerAppearance',{accountRef:old});
+assert.equal(shown.state,'needsUser');assert.equal(page.showSkinDetail,true);
+page.showSkinDetail=false;
+const noPlayer=await call('openPlayerAppearance',{accountRef:'missing'});
+assert.equal(noPlayer.state,'failed');assert.equal(page.showSkinDetail,false);
+verifySkillCases('openPlayerAppearance',shown,noPlayer,'L037');
 // 删去的通道既不得打开表单，也不得写入账号；有效请求仅交给用户。
 const offline=await call('addOfflinePlayer',{playerName:'TestPlayer'});
 assert.equal(offline.state,'failed');assert.equal(page.showAddSheet,false);assert.equal(saves,0);
@@ -51,6 +62,11 @@ verifySkillCases('refreshPlayerCredentials',refreshed,await call('refreshPlayerC
 const login=call('beginPlayerLogin',{provider:'microsoft'});await mountForm();const handoff=await login;
 assert.equal(handoff.state,'needsUser');assert.equal(pendingForm.busy,true);
 verifySkillCases('beginPlayerLogin',handoff,third,'L033');
+const pending=await call('readPlayerLogin',{loginRef:handoff.loginRef});
+assert.equal(pending.state,'needsUser');assert(!/private|first|token|userCode|deviceCode|https:/i.test(JSON.stringify(pending)));
+const unknown=await call('readPlayerLogin',{loginRef:'stale'});
+assert.equal(unknown.state,'unknown');
+verifySkillCases('readPlayerLogin',pending,unknown,'L033');
 pendingForm.requestAccountClose_();assert.equal((await call('readPlayerLogin',{loginRef:handoff.loginRef})).state,'cancelled');
 players[0]=player('first',types.MICROSOFT);
 assert.equal((await call('selectPlayerAccount',{accountRef:old})).reason,'staleAccount');

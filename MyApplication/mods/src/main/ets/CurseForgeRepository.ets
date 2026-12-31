@@ -195,7 +195,9 @@ export class CurseForgeRepository implements IRemoteModRepository {
     }
     return {
       hits,
-      totalHits: raw.pagination !== undefined ? raw.pagination.totalCount : hits.length,
+      // 无法映射的单条记录同样已经消耗了服务端位置。
+      rawCount: raw.data.length,
+      totalHits: raw.pagination !== undefined ? raw.pagination.totalCount : opt.offset + raw.data.length,
       offset: raw.pagination !== undefined ? raw.pagination.index : opt.offset,
       pageSize: raw.pagination !== undefined ? raw.pagination.pageSize : opt.pageSize,
     };

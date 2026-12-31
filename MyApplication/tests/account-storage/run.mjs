@@ -35,6 +35,8 @@ class Preferences {
 let keyAvailable = true;
 let keyExists = true;
 const scopedKeys = new Set();
+// 与正式密钥接口区分确认缺失和暂时不可查询，缺钥才允许进入人工复核。
+class MissingStoredKeyError extends Error {}
 class HostKey {
   constructor(alias) { this.alias = alias; }
   async hasExistingKey() {
@@ -45,18 +47,21 @@ class HostKey {
   async encrypt(value, allowCreate = true) {
     if (!keyAvailable || (!await this.hasExistingKey() && !allowCreate)) throw new Error('系统密钥暂不可用');
     if (this.alias) scopedKeys.add(this.alias); else keyExists = true;
-    return { iv: this.alias || 'fixture-iv', tag: 'fixture-tag', ciphertext: Buffer.from(value).toString('base64') };
+    return { iv: this.alias || Buffer.alloc(12).toString('base64'), tag: Buffer.alloc(16).toString('base64'), ciphertext: Buffer.from(value).toString('base64') };
   }
   async decrypt(blob) {
-    if (!await this.hasExistingKey() || blob.iv !== (this.alias || 'fixture-iv')) throw new Error('系统密钥暂不可用');
+    if (!await this.hasExistingKey()) throw new MissingStoredKeyError();
+    if (blob.iv !== (this.alias || Buffer.alloc(12).toString('base64'))) throw new Error('系统密钥暂不可用');
     return Buffer.from(blob.ciphertext, 'base64').toString('utf8');
   }
   async retireLoginRecordKey() { assert.ok(this.alias); scopedKeys.delete(this.alias); }
 }
 const imports = {
   commons: { AppLogger: logger, LOG_DOMAIN_ACCOUNT: 0, MSA_CLIENT_ID:'active-client',
+    decodeStandardBase64: text=>new Uint8Array(Buffer.from(text,'base64')),
+    encodeStandardBase64: bytes=>Buffer.from(bytes).toString('base64'),
     ProcessPreferences: { open: () => currentStore, isGameProcess: () => gameProcess } },
-  './HuksCryptoProvider': { HuksAesGcm256Provider: HostKey },
+  './HuksCryptoProvider': { HuksAesGcm256Provider: HostKey, MissingStoredKeyError },
   './microsoft/HttpClient': { RealHttpClient: class {} },
   './microsoft/MicrosoftOAuth': { MicrosoftOAuth: class {} },
   './microsoft/XboxLiveAuth': { XboxLiveAuth: class {} },
@@ -244,6 +249,107 @@ await check('微软重新授权可以独立保存并冷启动，旧密文、原�
   await manager.remove(id);
   assert.equal(scopedKeys.size, 0); assert.equal(keyExists, true);
   assert.equal(store.getSync('account_' + old.id, ''), oldBlob);
+});
+
+// 完整微软记录才有资格进一步查密钥。未知字段或不同账号类型不会产生可清理快照。
+await check('需要人工复核的记录仅接受已知微软结构，额外数据原样保留', async () => {
+  currentStore=new Preferences();
+  const storage=new (load('AccountStorage').AccountStorage)({});
+  const id='01234567-89ab-4def-8abc-0123456789ab';
+  const body={version:1,id,type:'msa',username:'Player',uuid:'ab'.repeat(16),createdAt:1,ownedCapes:[],
+    encrypted:{iv:Buffer.alloc(12).toString('base64'),tag:Buffer.alloc(16).toString('base64'),ciphertext:'QUJD'}};
+  currentStore.values.set('accounts_list',JSON.stringify([id]));
+  for(const [extra,accepted] of [[{},true],[{unknownProperty:true},false],[{type:'legacy'},false],[{type:'mojang'},false]]) {
+    const encoded=JSON.stringify({...body,...extra});
+    currentStore.values.set('account_'+id,encoded);
+    assert.equal(!!storage.microsoftSnapshot(id),accepted);
+    assert.equal(currentStore.getSync('account_'+id,''),encoded);
+  }
+  // 读取完整记录再发起复核，覆盖真正调用进程检查的分支。不可查询与游戏进程均不授予清理资格。
+  currentStore.values.set('account_'+id,JSON.stringify(body));
+  const previous=keyExists;
+  try {
+    keyExists=false;
+    await start(currentStore);
+    const rows=await manager.reviewMissingMicrosoftLogins();
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].username,body.username);
+    assert.equal(rows[0].signedInAgain,false);
+    gameProcess=true;
+    assert.equal((await manager.reviewMissingMicrosoftLogins()).length,0);
+    gameProcess=false;keyAvailable=false;
+    assert.equal((await manager.reviewMissingMicrosoftLogins()).length,0);
+    assert.equal(currentStore.getSync('account_'+id,''),JSON.stringify(body));
+  } finally {keyExists=previous;gameProcess=false;keyAvailable=true;}
+});
+
+
+// 升级夹具覆盖两个历史客户端及无标记的 1.0.8 载荷，模拟系统边缘，配对、加密和提交走生产代码。
+const originalId='12345678-1234-4567-8abc-112233445566', newId='12345678-1234-4567-8abc-998877665544';
+const sameUuid='c3f9ee0c-f426-46b8-9a74-19611f152ad0';
+const player=(uuid=sameUuid,name='UpdatedName')=>MicrosoftAccount.fromInteractiveLogin({
+  id:newId,username:name,uuid,createdAt:999,refreshToken:'fixture-current-refresh',mcAccessToken:'fixture-current-mc',mcExpiresAt:Date.now()+3600000});
+async function previousLogin(client,extra={}) {
+  keyExists=true;keyAvailable=true;
+  const prefs=new Preferences();
+  const rec={version:1,id:originalId,username:'PreviousName',uuid:sameUuid.replaceAll('-','').toUpperCase(),createdAt:123,type:'msa',...extra};
+  const payload={clientId:client,refreshToken:'old-credential',mcAccessToken:'legacy-mc',mcExpiresAt:Date.now()+86400000};
+  rec.encrypted={iv:Buffer.alloc(12).toString('base64'),tag:Buffer.alloc(16).toString('base64'),
+    ciphertext:Buffer.from(JSON.stringify(payload)).toString('base64')};
+  prefs.values.set('account_'+originalId,JSON.stringify(rec));
+  prefs.values.set('account_retired',JSON.stringify({id:'retired',type:'legacy',uuid:'other'}));
+  prefs.values.set('accounts_list',JSON.stringify(['retired',originalId]));
+  prefs.values.set('selected_account_id',originalId);
+  await start(prefs);return prefs;
+}
+await check('原微软玩家按档案 UUID 就地续登，复用记录、创建时间和选择，旧凭据不能启动',async()=>{
+  for(const client of [undefined,'2d7924e2-a949-4c00-88e1-bcb612b42745','another-registration-for-reauth-test']){
+    const prefs=await previousLogin(client), before=new Map(prefs.values);
+    assert.equal(manager.loginMigrationKind(),'microsoft');
+    assert.throws(()=>manager.getSelectedForLaunch(),e=>e.code==='LOGIN_REQUIRED');
+    assert.equal(manager.getSelected().getDisplayName(),'PreviousName');
+    const target=manager.loginTarget(originalId);
+    const stored=await manager.acceptMicrosoftLogin(player(),target);
+    assert.equal(stored,originalId);assert.equal(manager.loginMigrationKind(),'');
+    const next=manager.getSelectedForLaunch();assert.equal(next.createdAt,123);assert.equal(next.username,'UpdatedName');
+    assert.equal(next.id,originalId);assert.equal(manager.list().length,1);
+    for(const k of ['account_retired','accounts_list','selected_account_id'])assert.equal(prefs.values.get(k),before.get(k));
+    assert(!prefs.values.has('account_'+newId));assert(!prefs.values.get('account_'+originalId).includes('fixture-current-refresh'));
+    await start(prefs);assert.equal(manager.getSelectedForLaunch().id,originalId);
+    assert.equal(manager.loginMigrationKind(),'');
+  }
+});
+await check('选错玩家、取消、持久化失败或切号后再切回均不能覆盖旧微软记录',async()=>{
+  const prefs=await previousLogin(undefined), before=[...prefs.values],target=manager.loginTarget(originalId);
+  await assert.rejects(manager.acceptMicrosoftLogin(player('aaaaaaaa-1234-4321-8abc-000000000111','PreviousName'),target),e=>e.code==='PLAYER_MISMATCH');
+  assert.deepEqual([...prefs.values],before);
+  await assert.rejects(manager.acceptMicrosoftLogin(player(),target,()=>false),e=>e.code==='LOGIN_CANCELLED');
+  assert.deepEqual([...prefs.values],before);
+  prefs.fail=true;await assert.rejects(manager.acceptMicrosoftLogin(player(),target));
+  assert.deepEqual([...prefs.values],before);assert.equal(manager.loginMigrationKind(),'microsoft');
+  await manager.select('');await manager.select(originalId);
+  await assert.rejects(manager.acceptMicrosoftLogin(player(),target),e=>e.code==='ACCOUNT_CHANGED');
+  assert.deepEqual([...prefs.values],before);
+});
+await check('浏览器往返期间同一记录被外部重写，即使玩家与昵称没变也保留后来版本',async()=>{
+  const prefs=await previousLogin('retired'),target=manager.loginTarget(originalId);
+  assert.deepEqual(Object.keys(target).sort(),['id','revision','username']);
+  const key='account_'+originalId, updated={...JSON.parse(prefs.values.get(key)),createdAt:456};
+  prefs.values.set(key,JSON.stringify(updated));
+  const before=[...prefs.values];
+  await assert.rejects(manager.acceptMicrosoftLogin(player(),target),e=>e.code==='ACCOUNT_CHANGED');
+  assert.deepEqual([...prefs.values],before);
+});
+await check('普通添加遇到同一微软档案不会生成重复行，未知扩展记录不得被覆盖',async()=>{
+  let prefs=await previousLogin('retired');assert.equal(await manager.acceptMicrosoftLogin(player()),originalId);
+  assert.equal(manager.list().length,1);
+  prefs=await previousLogin('retired',{futureField:'keep'});const before=[...prefs.values];
+  await assert.rejects(manager.acceptMicrosoftLogin(player(),manager.loginTarget(originalId)),e=>e.code==='ACCOUNT_CHANGED');
+  assert.deepEqual([...prefs.values],before);
+  await start();assert.equal(manager.loginMigrationKind(),'');
+  const old={id:'legacy',type:'legacy'};currentStore.values.set('account_legacy',JSON.stringify(old));
+  currentStore.values.set('accounts_list','["legacy"]');currentStore.values.set('selected_account_id','legacy');
+  await start(currentStore);assert.equal(manager.loginMigrationKind(),'retired');assert.throws(()=>manager.getSelectedForLaunch());
 });
 
 process.stdout.write(JSON.stringify({ status: 'PASS', checks, source: 'production ETS', boundary: 'host SDK/preferences only' }) + '\n');

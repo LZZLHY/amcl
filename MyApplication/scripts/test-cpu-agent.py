@@ -36,6 +36,34 @@ def verified_dependencies(inputs, version, cache=None):
     return result
 
 
+def verify_frame_guard(client, directory, artifact):
+    """只读官方 26.4.1 输入。用独立加载器执行实际变换后的窗口方法，成功后只保留短收据。"""
+    from lib.workspace_paths import temporary_directory
+    if hashlib.sha1(client.read_bytes()).hexdigest() != 'c51ee711a01fe08367403248f57ab6be85b372ac':
+        raise ValueError('Expected the official 26.4.1 client JAR')
+    asm = ROOT / 'scripts/lwjgl-stack-backfill/lib/asm-9.9.jar'
+    tests = ROOT / 'JavaCpuAgent/test/com/amcl/graphics'
+    with temporary_directory(prefix='frame-agent-') as tmp:
+        work = Path(tmp)
+        fixture = work/'isolated'
+        fixture.mkdir()
+        javac = jdk_tool('javac')
+        command = [javac, '-encoding', 'UTF-8', '-proc:none', '--release', '17']
+        subprocess.run([*command, '-d', str(fixture), *map(str, sorted((tests/'fixtures').glob('*.java')))], check=True)
+        cp = os.pathsep.join(map(str, [work, asm, artifact]))
+        subprocess.run([*command, '-d', str(work), '-cp', cp, str(tests/'NativeGlFrameGuardTest.java')], check=True)
+        run = subprocess.run([jdk_tool('java'), '-Xverify:all', '-cp', cp, 'com.amcl.graphics.NativeGlFrameGuardTest',
+                              str(client), str(fixture)], capture_output=True, text=True, timeout=45)
+        report = run.stdout + run.stderr
+        (directory/'frame-agent.log').write_text(report, encoding='utf8')
+        print(report)
+        if run.returncode or 'NATIVEGL_FRAME_GUARD_PASS' not in report or 'residualScissor=true' not in report or \
+                not all('CONTEXT_GUARD_PASS mode='+str(i) in report for i in (1, 2, 3)) or \
+                'tagged=true center2x2=rgb-match' not in report or 'center2x2=unavailable' not in report or \
+                'center2x2=rgb-different prev=7 srcChanged=true dstChanged=false' not in report:
+            raise RuntimeError('Actual nativegl frame guard did not meet the delivery contract')
+
+
 def main():
     """每个 ABI 启动新 JVM，输出完整收据；不同 ClassLoader 在 Java 测试中独立验收。"""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -43,12 +71,15 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--java', action='append', default=[])
     parser.add_argument('--download', action='store_true', help='Download missing pinned dependencies into this run only')
-    parser.add_argument('--mode', choices=['all', 'module'], default='all', help='Run only a previously blocked module-layer check when resuming')
+    parser.add_argument('--mode', choices=['all', 'module', 'frames'], default='all', help='frames requires --inputs pointing to the official 26.4.1 client.jar')
     args = parser.parse_args()
     directory = external_output_path(args.output); directory.mkdir(parents=True, exist_ok=False)
     spec = importlib.util.spec_from_file_location('cpu_builder', ROOT / 'scripts/build-cpu-agent.py')
     builder = importlib.util.module_from_spec(spec); spec.loader.exec_module(builder)
     artifact = builder.build()
+    if args.mode == 'frames':
+        verify_frame_guard(Path(args.inputs), directory, artifact)
+        return
     classes = directory / 'classes'; classes.mkdir()
     subprocess.run([jdk_tool('javac', minimum=17), '--release', '8', '-encoding', 'UTF-8', '-proc:none',
                     '-cp', str(artifact), '-d', str(classes),

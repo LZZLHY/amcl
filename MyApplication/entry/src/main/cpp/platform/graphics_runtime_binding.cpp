@@ -1,5 +1,6 @@
 // 冻结 provider 的唯一实现位于中立 libamcl_graphics_runtime。环境仅用于首次输入，之后不参与每帧分派。
 #include "graphics_runtime_binding.h"
+#include "window_host.h"
 #include "graphics_runtime_service.h"
 #include "graphics_bootstrap.h"
 #include "system_gl_dispatch.h"
@@ -17,6 +18,40 @@
 namespace amcl::graphics {
 namespace {
 uint64_t presentSequence();
+
+// 与锁定提供者的 OhosWindowApi 仅交换 C 值与进程期函数，不跨库传递类或活动指针。
+// 绑定一次。普通 EGL、探测窗口及离屏目标没有宿主目标，沿原有提供者规则执行。
+struct ProviderWindowApi {
+    uint32_t size, version;
+    uint64_t (*target)(void*, uint32_t*, uint32_t*);
+    uint64_t (*begin)(void*, uint64_t);
+    void (*end)(uint64_t);
+    int (*current)(uint64_t);
+};
+// 仅在建链和换链时使用。相同地址、相同发布代次也可能已经转交呈现权。
+// 另一笔较早的变更结束只会归还计数，不会让本次工作失效。新的撤销必定推进序号。
+int currentProviderChange(uint64_t ticket) {
+    const auto* review = amclWindowReviewFor(amclWindowHostGetBroker());
+    if (!review || !ticket) return 0;
+    constexpr uint64_t mask = AMCL_REVIEW_SERIAL - 1u;
+    const uint64_t state = review->read();
+    return (state & AMCL_REVIEW_PHASE_MASK) == AMCL_REVIEW_CLOSED &&
+        (state & mask) >= AMCL_REVIEW_HOLD && (ticket & ~mask) == (state & ~mask);
+}
+bool bindProviderWindow(void* library, void* image) {
+    const auto* broker = amclWindowHostGetBroker();
+    if (!broker) return true; // 独立探测没有窗口宿主。
+    const auto* host = amclWindowReviewFor(broker);
+    // 有宿主却缺少同一代的窗口接口时不能退化为独立探测，否则提供者会绕开主窗口约束。
+    if (!host || host->structSize < offsetof(AmclDrawableReviewV1, beginWindowChange) + sizeof(host->beginWindowChange) ||
+        !host->windowTarget || !host->beginWindowChange) return false;
+    auto* symbol = dlsym(library, "mobileglBindWindowTargetV2");
+    Dl_info origin{};
+    if (!symbol || !dladdr(symbol, &origin) || origin.dli_fbase != image) return false;
+    static const ProviderWindowApi api{sizeof(ProviderWindowApi), 2, host->windowTarget,
+        host->beginWindowChange, host->endChange, currentProviderChange};
+    return reinterpret_cast<int (*)(const ProviderWindowApi*)>(symbol)(&api) == 1;
+}
 uint64_t reserveContext(void*);
 int commitContext(uint64_t, void*);
 int retireContext(void*);
@@ -261,6 +296,10 @@ bool freezeLocal(const char* id, const char* api, std::string& error) {
             void* sequence = dlsym(value->glLibrary, "mobileglGetPresentedSequenceV1");
             if (!owned(sequence, value->providerImage)) { error = "graphics_present_evidence_entry_missing"; return false; }
             value->providerPresentSequence = reinterpret_cast<uint64_t (*)()>(sequence);
+            if (!bindProviderWindow(value->glLibrary, value->providerImage)) {
+                error = "graphics_window_target_binding_failed";
+                return false;
+            }
         }
         using Resolver = void* (*)(const char*);
         if (value->is("mobileglues")) {

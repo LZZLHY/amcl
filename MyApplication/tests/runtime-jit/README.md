@@ -137,8 +137,10 @@ python tests/runtime-jit/cf_evidence.py --evidence <回收目录> `
 
 broad保留原规避；现代full另追加精确`-XX:CompileCommand=exclude,java/util/concurrent/CompletableFuture.*,false`，不加载directive；现代c2-only在该false之后追加`-XX:CompilerDirectivesFile=<应用已验证可读路径>/directives.json`，正文必须为本目录固定v2文件。所有臂其余诊断相同。该C2-only固定inline列表仅用于已确认没有额外用户inline/dontinline/CompileOnly规则的测试实例，不能悄悄覆盖用户规则。观测参数在
 `jvm/mc_launcher.cpp` 转为 `AMCL_GRAPHICS_OBSERVATION`，由 `platform/graphics_observation.cpp`
-消费；不要向 hdc shell 设置环境变量冒充应用已启用。`McGamePage.collectGraphicsMetrics_`
-每五秒记录 `graphics_frame_stats` 和 `graphics_present`，包含 PID、profile、presentCount、
+消费；不要向 hdc shell 设置环境变量冒充应用已启用。`GameGraphicsSession.collect`
+在启用采样时每五秒记录 `graphics_frame_stats` 和 `graphics_present`，退出时还会尝试收尾采样。
+`GameGraphics` 和 `GraphicsRecovery` 登记在启动域。排查时先看本局活动的启动日志，
+再对照可选的渲染器明细。采样摘要包含 PID、profile、presentCount、
 P50/P95/P99、长帧、丢样和窗口/前后台边界。它明确只测 present interval/swap call，
 GPU 时间、CPU render 时间、upload 时间字段为 null，不能填成已有数据。
 

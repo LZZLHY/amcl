@@ -1,2 +1,5 @@
 0001-presented-window.patch
 0002-vulkan-recovery.patch
+0003-nativegl-frame-recovery.patch
+0004-window-review.patch
+0005-logical-window-notification.patch

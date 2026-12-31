@@ -130,6 +130,8 @@ struct SurfaceRecord {
     PFN_vkDestroySurfaceKHR destroy;
     bool destroying = false;
     const char* provider = "GLFW"; // 创建入口确定身份，不从当前可变环境猜测。
+    // 创建序号在单个 surface 内递增。activeChain 是实际创建成功的新链，不代表已取得或交付。
+    uint64_t creation = 0, activeChain = 0;
     uint64_t resourceEpoch = 0; // 只允许同一资源的几何更新；失去资源连续性要求游戏重建VkSurface。
 };
 // 只保存呈现归属，不持有游戏swapchain；销毁仍完全由Minecraft调用驱动完成。
@@ -138,6 +140,10 @@ struct SwapchainRecord {
     uint64_t windowId, generation;
     const char* provider;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
+    uint64_t registration = 0, token = 0;
+    VkExtent2D extent{};
+    bool observedAcquire = false;
+    std::vector<std::pair<uint32_t, uint64_t>> images;
 };
 struct DeviceRecord {
     VkPhysicalDevice physical;
@@ -261,7 +267,7 @@ PFN_vkGetDeviceProcAddr deviceProcFor(VkDevice device) {
 
 // WSI不再解析GLFW/SDL输入符号。成功呈现交给同PID的中立owner，由其先记录图形事实，
 // 再向实际前端的输入订阅者分发。描述符只缓存进程期不可变表，fork拒绝父PID。
-void notifyFramePresented(const char* provider, uint64_t window, uint64_t generation) {
+void notifyFramePresented(const char* provider, uint64_t window, uint64_t generation, bool current, bool lost = false) {
     static std::atomic<const AmclGraphicsObserverV1*> cached{nullptr};
     const uint64_t currentPid = pid();
     const auto* observer = cached.load(std::memory_order_acquire);
@@ -276,7 +282,14 @@ void notifyFramePresented(const char* provider, uint64_t window, uint64_t genera
             observer->processId != currentPid || !observer->dispatchPresent) return;
         cached.store(observer, std::memory_order_release);
     }
-    observer->dispatchPresent(provider, window, generation);
+    // 设备丢失独立锁存。迟到的真实旧帧只记进展，不推进输入。
+    if (lost) {
+        if (observer->fatal) observer->fatal("vulkan-device-lost", static_cast<uint32_t>(VK_ERROR_DEVICE_LOST), generation);
+    } else if (current) {
+        observer->dispatchPresent(provider, window, generation);
+    } else if (observer->presented) {
+        observer->presented(provider);
+    }
 }
 
 VkInstance instanceForPhysical(VkPhysicalDevice physical) {
@@ -853,28 +866,56 @@ VKAPI_ATTR VkResult VKAPI_CALL createSwapchain(VkDevice device, const VkSwapchai
             static_cast<int>(adaptation), supportedAlpha);
         return adaptation;
     }
-    const VkResult result = raw(device, requested ? &adjusted : requested, allocator, swapchain);
+    // 只为受管窗口保存实际链实例。驱动调用在锁外，失败也不能让已退休的 oldSwapchain 复活。
     auto& r = runtime();
     SurfaceRecord observed{};
-    bool haveObserved = false;
+    const AmclDrawableReviewV1* review = nullptr;
+    uint64_t registration = 0, change = 0;
+    if (requested) {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        auto it = r.surfaces.find(bits(requested->surface));
+        if (it != r.surfaces.end()) {
+            if (it->second.destroying || it->second.creation == UINT64_MAX) return VK_ERROR_SURFACE_LOST_KHR;
+            observed = it->second;
+            review = amclWindowReviewFor(observed.broker);
+            change = review ? review->beginChange() : 0;
+            registration = ++it->second.creation;
+            // 对同一主表面只有最新一次实际创建能成为目标。已取得旧图仍归其旧链。
+            it->second.activeChain = 0;
+        }
+    }
+    const VkResult result = raw(device, requested ? &adjusted : requested, allocator, swapchain);
+    bool installed = false;
     uint64_t createdCount = 0;
     {
-      std::lock_guard<std::mutex> lock(r.mutex);
-      if (result == VK_SUCCESS) {
-        ++r.swapchainsCreated;
-        // 只有真实受管surface的swapchain才能形成宿主呈现事件；其他用户的Vulkan对象透明转发。
-        const auto surface = requested ? r.surfaces.find(bits(requested->surface)) : r.surfaces.end();
-        if (swapchain && *swapchain && surface != r.surfaces.end()) {
-            const auto& owner = surface->second;
-            r.swapchains[bits(*swapchain)] = {device, owner.windowId, owner.generation, owner.provider, requested->surface};
-            observed = owner;
-            haveObserved = !owner.destroying;
+        std::lock_guard<std::mutex> lock(r.mutex);
+        if (result == VK_SUCCESS) ++r.swapchainsCreated;
+        createdCount = r.swapchainsCreated;
+        if (registration && result == VK_SUCCESS && swapchain && *swapchain) {
+            const auto found = r.surfaces.find(bits(requested->surface));
+            if (found != r.surfaces.end() && !found->second.destroying && found->second.token == observed.token &&
+                found->second.nativeWindow == observed.nativeWindow && found->second.generation == observed.generation &&
+                found->second.creation == registration) {
+                auto& owner = found->second;
+                auto& actual = r.swapchains[bits(*swapchain)];
+                actual = SwapchainRecord{};
+                actual.device = device;
+                actual.windowId = owner.windowId;
+                actual.generation = owner.generation;
+                actual.provider = owner.provider;
+                actual.surface = requested->surface;
+                actual.registration = registration;
+                actual.token = owner.token;
+                actual.extent = adjusted.imageExtent;
+                owner.activeChain = bits(*swapchain);
+                installed = true;
+            }
         }
-      }
-      createdCount = r.swapchainsCreated;
     }
-    // 真实vkCreateSwapchain成功后才确认imageExtent；回调在WSI锁外，不能制造创建成功。
-    if (haveObserved && observed.broker->structSize >= AMCL_NATIVE_WINDOW_LEASE_BROKER_V2_GEOMETRY_SIZE &&
+    if (change) review->endChange(change);
+    // 新宿主必须等真实提交。旧前缀仍能获得原有的几何回报。
+    if (installed && !review && observed.broker &&
+        observed.broker->structSize >= AMCL_NATIVE_WINDOW_LEASE_BROKER_V2_GEOMETRY_SIZE &&
         observed.broker->observeDrawable) {
         observed.broker->observeDrawable(observed.nativeWindow, observed.generation, observed.token,
             static_cast<int>(adjusted.imageExtent.width), static_cast<int>(adjusted.imageExtent.height), 2u);
@@ -889,10 +930,92 @@ VKAPI_ATTR void VKAPI_CALL destroySwapchain(VkDevice device, VkSwapchainKHR swap
     const VkAllocationCallbacks* allocator) {
     auto gdpa = deviceProcFor(device);
     auto raw = gdpa ? reinterpret_cast<PFN_vkDestroySwapchainKHR>(gdpa(device, "vkDestroySwapchainKHR")) : nullptr;
-    if (raw) raw(device, swapchain, allocator);
-    auto& r = runtime(); std::lock_guard<std::mutex> lock(r.mutex);
-    r.swapchains.erase(bits(swapchain));
-    ++r.swapchainsDestroyed;
+    if (!raw) return;
+    auto& r = runtime();
+    {
+        // 原始 destroy 允许驱动重新分配相同句柄。先从本次所有者移除，返回后不再按裸地址擦除。
+        std::lock_guard<std::mutex> lock(r.mutex);
+        const auto it = r.swapchains.find(bits(swapchain));
+        if (it != r.swapchains.end() && it->second.device == device) {
+            const auto source = r.surfaces.find(bits(it->second.surface));
+            if (source != r.surfaces.end() && source->second.token == it->second.token &&
+                source->second.activeChain == bits(swapchain) && source->second.creation == it->second.registration) {
+                if (const auto* review = amclWindowReviewFor(source->second.broker)) review->invalidate(0);
+                source->second.activeChain = 0;
+            }
+            r.swapchains.erase(it);
+        }
+        ++r.swapchainsDestroyed;
+    }
+    raw(device, swapchain, allocator);
+}
+
+// 取得与呈现相互独立。只保留受管链原图像槽的当次身份，不为每个历史帧分配记录。
+struct ImageReceipt {
+    uint64_t token = 0, registration = 0, stamp = 0;
+    const AmclDrawableReviewV1* review = nullptr;
+};
+
+ImageReceipt captureImage(VkDevice device, VkSwapchainKHR chain) {
+    auto& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    const auto item = r.swapchains.find(bits(chain));
+    if (item == r.swapchains.end() || item->second.device != device) return {};
+    const auto& frame = item->second;
+    const auto surface = r.surfaces.find(bits(frame.surface));
+    if (surface == r.surfaces.end() || surface->second.destroying || surface->second.token != frame.token ||
+        surface->second.creation != frame.registration || surface->second.activeChain != bits(chain)) return {};
+    const auto* review = amclWindowReviewFor(surface->second.broker);
+    return {frame.token, frame.registration, review ? review->read() : 0, review};
+}
+
+void receivedImage(VkDevice device, VkSwapchainKHR chain, const ImageReceipt& entry,
+                   VkResult result, const uint32_t* index) {
+    if (!entry.review) return;
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+        // 暂缓时输出下标未定义，也不能借此消耗恢复额度。
+        if (result != VK_NOT_READY && result != VK_TIMEOUT && entry.stamp) entry.review->invalidate(entry.stamp);
+        return;
+    }
+    if (!index) return;
+    auto& r = runtime();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    const auto item = r.swapchains.find(bits(chain));
+    if (item == r.swapchains.end() || item->second.device != device || item->second.token != entry.token ||
+        item->second.registration != entry.registration) return;
+    auto& record = item->second;
+    record.observedAcquire = true;
+    // 只按成功返回的实际 imageIndex 存储。相同下标再次取得会替换旧资格，非连续取图也可并存。
+    // 只缓存实际同时在途的图像，不按不可信的最大下标分配数组。相同槽上次提交后可重复利用。
+    std::pair<uint32_t, uint64_t>* vacant = nullptr;
+    for (auto& slot : record.images) {
+        if (slot.first == *index) { slot.second = entry.stamp; return; }
+        if (!slot.second) vacant = &slot;
+    }
+    if (vacant) *vacant = {*index, entry.stamp};
+    else record.images.emplace_back(*index, entry.stamp);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL acquireNext(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,
+        VkSemaphore semaphore, VkFence fence, uint32_t* index) {
+    auto proc = deviceProcFor(device);
+    auto raw = proc ? reinterpret_cast<PFN_vkAcquireNextImageKHR>(proc(device, "vkAcquireNextImageKHR")) : nullptr;
+    if (!raw) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    const auto before = captureImage(device, chain);
+    const VkResult result = raw(device, chain, timeout, semaphore, fence, index);
+    receivedImage(device, chain, before, result, index);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL acquireNext2(VkDevice device, const VkAcquireNextImageInfoKHR* info, uint32_t* index) {
+    auto proc = deviceProcFor(device);
+    auto raw = proc ? reinterpret_cast<PFN_vkAcquireNextImage2KHR>(proc(device, "vkAcquireNextImage2KHR")) : nullptr;
+    if (!raw) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    const VkSwapchainKHR chain = info ? info->swapchain : VK_NULL_HANDLE;
+    const auto before = captureImage(device, chain);
+    const VkResult result = raw(device, info, index);
+    receivedImage(device, chain, before, result, index);
+    return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL queuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
@@ -902,34 +1025,123 @@ VKAPI_ATTR VkResult VKAPI_CALL queuePresent(VkQueue queue, const VkPresentInfoKH
     auto gdpa = device ? deviceProcFor(device) : nullptr;
     auto raw = gdpa ? reinterpret_cast<PFN_vkQueuePresentKHR>(gdpa(device, "vkQueuePresentKHR")) : nullptr;
     if (!raw) return VK_ERROR_DEVICE_LOST;
-    const VkResult result = raw(queue, info);
-    uint64_t presentCount = 0;
-    const bool presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
-    if (presented) {
-        {
-            std::lock_guard<std::mutex> lock(r.mutex);
-            presentCount = ++r.presents;
-        }
-    }
-    // 全局result可能描述多个swapchain中最严重的错误；pResults存在时逐项核实。
-    // 本宿主只允许一个活动呈现窗口，一次调用对该窗口只发布一帧，不把失败项或未知对象计入。
-    SwapchainRecord frame{};
-    bool haveFrame = false;
-    if (info && info->pSwapchains) {
+    // 一局最多一个活动呈现者。按调用前的身份固定每项，不能在驱动返回后才查同名句柄。
+    // 单项是稳定热路径，直接放栈。仅含多个交换链的调用使用临时数组。
+    struct Submitted {
+        uint64_t chain = 0, registration = 0, windowId = 0, generation = 0, token = 0, stamp = 0;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        VkExtent2D extent{};
+        const char* provider = nullptr;
+        void* nativeWindow = nullptr;
+        const AmclDrawableReviewV1* review = nullptr;
+        bool active = false;
+    };
+    const uint32_t count = info && info->pSwapchains ? info->swapchainCount : 0;
+    Submitted first{};
+    std::vector<Submitted> batch;
+    if (count > 1) batch.resize(count);
+    Submitted* const items = count > 1 ? batch.data() : &first;
+    if (count) {
         std::lock_guard<std::mutex> lock(r.mutex);
-        for (uint32_t i = 0; i < info->swapchainCount; ++i) {
-            const VkResult itemResult = info->pResults ? info->pResults[i] : result;
-            if (itemResult != VK_SUCCESS && itemResult != VK_SUBOPTIMAL_KHR) continue;
-            const auto found = r.swapchains.find(bits(info->pSwapchains[i]));
-            if (found != r.swapchains.end() && found->second.device == device) {
-                frame = found->second; haveFrame = true; break;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto key = bits(info->pSwapchains[i]);
+            const auto found = r.swapchains.find(key);
+            if (found == r.swapchains.end() || found->second.device != device) continue;
+            auto& frame = found->second;
+            const auto origin = r.surfaces.find(bits(frame.surface));
+            if (origin == r.surfaces.end() || origin->second.destroying || origin->second.token != frame.token) continue;
+            const auto& source = origin->second;
+            auto& item = items[i];
+            item.chain = key;
+            item.registration = frame.registration;
+            item.surface = frame.surface;
+            item.generation = frame.generation;
+            item.token = frame.token;
+            item.extent = frame.extent;
+            item.provider = frame.provider;
+            item.windowId = frame.windowId;
+            item.nativeWindow = source.nativeWindow;
+            item.review = amclWindowReviewFor(source.broker);
+            item.active = source.activeChain == key && source.creation == frame.registration &&
+                source.generation == frame.generation;
+            if (item.review) {
+                item.stamp = item.review->read();
+                if (frame.observedAcquire) {
+                    bool matched = false;
+                    if (info->pImageIndices) {
+                        const auto index = info->pImageIndices[i];
+                        for (auto& slot : frame.images) {
+                            if (slot.first != index || !slot.second) continue;
+                            matched = slot.second == item.stamp;
+                            slot.second = 0; // 操作只消费一次，不把旧图号借给下一次提交。
+                            break;
+                        }
+                    }
+                    item.active = item.active && matched;
+                }
             }
         }
     }
-    if (haveFrame) notifyFramePresented(frame.provider, frame.windowId, frame.generation);
-    // 一帧驱动提交结束后消费手动调整；前端下一次poll看到新逻辑尺寸，游戏自己重建交换链。
-    // 旧swapchain的frame.generation不改成新值，不能以旧图像放行新几何的输入屏障。
-    if (haveFrame && frame.surface != VK_NULL_HANDLE) refreshResolutionSurface(frame.surface, true);
+    const VkResult result = raw(queue, info);
+    const bool presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+    uint64_t presentCount = 0;
+    Submitted* selected = nullptr;
+    bool deviceLost = result == VK_ERROR_DEVICE_LOST;
+    {
+        std::lock_guard<std::mutex> lock(r.mutex);
+        if (presented) presentCount = ++r.presents;
+        for (uint32_t i = 0; i < count; ++i) {
+            auto& item = items[i];
+            if (!item.provider) continue;
+            const VkResult each = info->pResults ? info->pResults[i] : result;
+            deviceLost = deviceLost || each == VK_ERROR_DEVICE_LOST;
+            const auto origin = r.surfaces.find(bits(item.surface));
+            const auto live = r.swapchains.find(item.chain);
+            item.active = item.active && live != r.swapchains.end() && live->second.device == device &&
+                live->second.registration == item.registration && live->second.token == item.token &&
+                origin != r.surfaces.end() && !origin->second.destroying && origin->second.token == item.token &&
+                origin->second.creation == item.registration && origin->second.activeChain == item.chain &&
+                origin->second.generation == item.generation;
+            if (each != VK_SUCCESS && each != VK_SUBOPTIMAL_KHR) {
+                if (item.active && item.review && item.stamp) item.review->invalidate(item.stamp);
+                continue;
+            }
+            // 多项有 pResults 则逐项判断。全局成功或次优意味着所有目标均完成。
+            // 旧链已取得的图仍可真实提交，但永远不能抢占另一项新目标的交互资格。
+            if (!selected || (!selected->active && item.active)) selected = &item;
+        }
+    }
+    if (selected) {
+        const auto& frame = *selected;
+        bool current = frame.active && !deviceLost;
+        if (frame.review && frame.stamp) {
+            if (current && amclReviewWaiting(frame.stamp)) {
+                current = frame.review->report(frame.nativeWindow, frame.generation, frame.token, frame.stamp,
+                    static_cast<int>(frame.extent.width), static_cast<int>(frame.extent.height), 2u) == 1;
+            } else {
+                current = current && amclReviewOpen(frame.stamp) && frame.review->read() == frame.stamp;
+            }
+        }
+        notifyFramePresented(frame.provider, frame.windowId, frame.generation, current);
+        // 输入订阅者允许同步销毁。不要用裸指针跨过回调，复核原始 surface 的完整实例身份。
+        if (frame.active && !deviceLost) {
+            bool same = false;
+            {
+                std::lock_guard<std::mutex> lock(r.mutex);
+                const auto source = r.surfaces.find(bits(frame.surface));
+                same = source != r.surfaces.end() && source->second.token == frame.token &&
+                    source->second.creation == frame.registration && source->second.activeChain == frame.chain;
+            }
+            if (same) refreshResolutionSurface(frame.surface, true);
+        }
+    }
+    if (deviceLost) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!items[i].provider) continue;
+            notifyFramePresented(items[i].provider, 0, items[i].generation, false, true);
+            break;
+        }
+    }
 
     // SUBOPTIMAL仍完成呈现，不是终局故障；默认不因它逐帧同步写hilog/stderr。
     // 必要计数和输入通知已在上面提交，周期成功摘要仅在显式WSI trace下输出。
@@ -1215,6 +1427,8 @@ extern "C" AMCL_VK_EXPORT void* amclVulkanGetDeviceProcAddr(void* device, const 
         std::strcmp(name, "vkBindImageMemory2KHR") == 0) {
         return reinterpret_cast<void*>(&bindImageMemory2);
     }
+    if (std::strcmp(name, "vkAcquireNextImageKHR") == 0) return reinterpret_cast<void*>(&acquireNext);
+    if (std::strcmp(name, "vkAcquireNextImage2KHR") == 0) return reinterpret_cast<void*>(&acquireNext2);
     if (std::strcmp(name, "vkCreateSwapchainKHR") == 0) return reinterpret_cast<void*>(&createSwapchain);
     if (std::strcmp(name, "vkDestroySwapchainKHR") == 0) return reinterpret_cast<void*>(&destroySwapchain);
     if (std::strcmp(name, "vkQueuePresentKHR") == 0) return reinterpret_cast<void*>(&queuePresent);

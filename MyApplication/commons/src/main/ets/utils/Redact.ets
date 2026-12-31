@@ -135,7 +135,9 @@ export function redactToken(s: string | null | undefined): string {
   if (s === null || s === undefined) return '';
   if (s.length === 0) return s;
 
-  let result = s;
+  // 定向更新使用短期凭证。明确上下文下整段删除，十六进制摘要豁免及常规 token 首尾提示都不适用。
+  let result = s.replace(/((?:trialCode|trialTicket|updateTrialCode|授权码|下载票据|ticket)["']?\s*[:=：]\s*["']?)[0-9a-fA-F -]{32,80}/gi, '$1***REDACTED***')
+    .replace(/(Bearer\s+)(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{32})(?![a-zA-Z0-9._-])/gi, '$1***REDACTED***');
   // 顺序敏感：先处理 JWT（最特异），再 OAuth JSON 字段，再 Bearer header，
   // 最后 long base64 兜底。这样 JWT 不会被 long-base64 拆碎。
   result = result.replace(JWT_PATTERN, maskToken);

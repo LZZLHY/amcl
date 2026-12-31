@@ -27,13 +27,24 @@ with workspace_temporary_directory(prefix='amcl-runtime-images-') as temp:
     reconstructed = recipe.patch_sources()
     canonical = (root/'entry/src/main/cpp/platform/graphics_runtime_abi.h').read_text(encoding='utf-8')
     assert reconstructed['graphics_runtime_abi.h'].strip() == canonical.strip(), 'SDL public runtime ABI mirror differs'
-    for header in ['graphics_runtime_abi.h', 'graphics_context_abi.h', 'SDL_amclgraphicsruntime.h']:
+    aux = root/'entry/src/main/cpp/platform/sdl_aux_runtime_abi.h'
+    assert reconstructed['sdl_aux_runtime_abi.h'].strip() == aux.read_text(encoding='utf-8').strip(), 'SDL auxiliary ABI mirror differs'
+    for header in ['graphics_runtime_abi.h', 'graphics_context_abi.h', 'sdl_aux_runtime_abi.h', 'SDL_amclgraphicsruntime.h']:
         (directory/header).write_text(reconstructed[header], encoding='utf-8')
     provider = root / 'entry/src/main/cpp/tests/host/runtime_binding_stubs/provider_library.cpp'
     subprocess.run(['g++', '-std=c++17', '-shared', '-fPIC', '-pthread', '-Wl,-Bsymbolic-functions',
         '-I'+str(root/'prebuilt/khronos-egl-headers'), str(provider), '-o', str(directory/'libmobilegl.so')], check=True)
     window_stub = directory/'window_boundary.cpp'
-    window_stub.write_text('#include <cstdint>\nextern "C" uint64_t amclWindowHostPeekGeneration() { return 1; }\n', encoding='utf-8')
+    # 独立库装载不提供主窗口；该用例若错误发起辅助 SDL 调用立即失败。
+    platform = root/'entry/src/main/cpp/platform'
+    window_stub.write_text('#include "' + (platform/'window_host.h').as_posix() + '"\n' +
+        '#include "' + (platform/'sdl_aux_runtime.h').as_posix() + '"\n' + r'''
+#include <cstdlib>
+extern "C" uint64_t amclWindowHostPeekGeneration() { return 1; }
+extern "C" const AmclNativeWindowLeaseBrokerV2* amclWindowHostGetBroker() { return nullptr; }
+int amcl::graphics::SdlAuxRuntimeOperation(const GraphicsRuntimeBinding&, uint32_t,
+        const AmclSdlAuxRequestV1*, AmclSdlAuxResultV1*) { std::abort(); }
+''', encoding='utf-8')
     # 测试专用导出只返回数值/执行请求，用于证明本地C++视图不借用远端private对象。
     view = directory/'view_boundary.cpp'
     view.write_text('#include "' + (root/'entry/src/main/cpp/platform/graphics_runtime_binding.h').as_posix() + '"\n' + r'''

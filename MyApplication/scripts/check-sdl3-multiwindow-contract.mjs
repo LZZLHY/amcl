@@ -174,10 +174,15 @@ export function parsePatchText(text, label = '<patch>') {
 // 相邻函数。声明偏移有冲突时只接受唯一、完整、逐字匹配的旧正文；未知行不是搜索通配符。
 // 这与实际 git apply 的来源验证配合使用，防止上下文扩大后把标题 setter 拼成创建分支。
 export function applySparsePatch(files, text, label = '<patch>') {
-  for (const section of text.split(/^diff --git /m).slice(1)) {
-    const target = /^\+\+\+ b\/(.+)$/m.exec(section);
-    if (!target || !isContractSource(target[1])) continue;
-    const rel = normalizePath(target[1]);
+  // git apply 也接受没有 diff --git 行的统一差异。按成对文件头和随后的 hunk 分段，
+  // 避免静默丢掉后续增量补丁，或把正文中的 --- / +++ 误认成新文件。
+  const patch = text.replaceAll('\r\n', '\n');
+  const sections = [...patch.matchAll(/^--- (?:a\/[^\n]+|\/dev\/null)\n\+\+\+ (?:b\/([^\n]+)|\/dev\/null)\n(?=@@ -)/gm)];
+  if (!sections.length) throw new Error(label + ': missing unified diff headers');
+  for (let i = 0; i < sections.length; i++) {
+    const rel = sections[i][1] && normalizePath(sections[i][1]);
+    if (!rel || !isContractSource(rel)) continue;
+    const section = patch.slice(sections[i].index, sections[i + 1]?.index ?? patch.length);
     const old = [...(files.get(rel) ?? [])];
     const output = [];
     let cursor = 0;
@@ -604,9 +609,18 @@ export function analyzeFiles(files, metadata = {}) {
   const observedText = observedSwap ? code(observedSwap.body) : '';
   const helperNotifies = count(observedText, /\bOPENHARMONY_AMCL_NotifyFramePresented\s*\(/g) > 0;
   const notificationText = helperNotifies ? observedText : swapText;
-  const notifyCount = sourceFallback ? 1 : count(swapText, /\bOPENHARMONY_AMCL_NotifyFramePresented\s*\(/g)
+  const notifyCount = sourceFallback && !helperNotifies ? 1 : count(swap?.body ?? '', /\bOPENHARMONY_AMCL_NotifyFramePresented\s*\(/g)
     + count(observedText, /\bOPENHARMONY_AMCL_NotifyFramePresented\s*\(/g);
-  const notifyPresentedOnly = sourceFallback
+  // 观察者允许同步销毁窗口。既支持原来的直接判断，也要求回调前锁存角色和本次呈现结果，
+  // 并由同一个不可变局部值直接守住唯一通知。补丁重放和展开的 SDL 源码使用相同约束。
+  const capturedPresentation = /const\s+bool\s+presented\s*=\s*data->role\s*==\s*OPENHARMONY_WINDOW_PRESENTED\s*&&\s*data->amcl_last_swap_presented\s*;[\s\S]{0,100}observer->swapped\s*\([^;]*;\s*if\s*\(\s*presented\s*\)\s*\{\s*OPENHARMONY_AMCL_NotifyFramePresented\s*\(/.test(observedText);
+  const directPresentation = /if\s*\(\s*data->role\s*==\s*OPENHARMONY_WINDOW_PRESENTED\s*&&\s*data->amcl_last_swap_presented\s*\)\s*\{\s*OPENHARMONY_AMCL_NotifyFramePresented\s*\(/.test(observedText);
+  // 复查表可用时，实际交付仍受 presented 守卫，只有本轮确认的目标才可推进输入。
+  const reviewPresent = /\bAMCL_PresentationReview\s*\(/.test(observedText);
+  const reviewedPresentation = /const\s+bool\s+presented\s*=\s*data->role\s*==\s*OPENHARMONY_WINDOW_PRESENTED\s*&&\s*data->amcl_last_swap_presented\s*;[\s\S]{0,100}observer->swapped\s*\([^;]*;\s*if\s*\(\s*presented\s*\)\s*\{\s*if\s*\(\s*current\s*\)\s*\{\s*OPENHARMONY_AMCL_NotifyFramePresented\s*\(/.test(observedText)
+    && /current\s*=\s*review->report\s*\(\s*native_window,\s*generation,\s*token,\s*stamp,/.test(observedText)
+    && /amclReviewOpen\(stamp\)\s*&&\s*review->read\(\)\s*==\s*stamp/.test(observedText);
+  const notifyPresentedOnly = helperNotifies ? (reviewPresent ? reviewedPresentation : (capturedPresentation || directPresentation)) : sourceFallback
     ? /OPENHARMONY_WINDOW_PRESENTED[\s\S]{0,1200}OPENHARMONY_AMCL_NotifyFramePresented\s*\(/.test(ohCode)
     : /if\s*\([^)]*OPENHARMONY_WINDOW_PRESENTED[^)]*\)[\s\S]{0,600}\bOPENHARMONY_AMCL_NotifyFramePresented\s*\(/.test(notificationText);
   // 旧实现直接读取序列，新实现将同一笔读数同时用于回执和日志；两条路径均须比较真实自增。

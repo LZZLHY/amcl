@@ -14,6 +14,7 @@
     "src/video/openharmony/sdl_aux_runtime_abi.h": "entry/src/main/cpp/platform/sdl_aux_runtime_abi.h"
   },
   "window": {
+    "src/video/openharmony/drawable_review_abi.h": "entry/src/main/cpp/platform/drawable_review_abi.h",
     "src/video/openharmony/SDL_openharmonyamcl.c": "prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c",
     "src/video/openharmony/control_delivery.h": "entry/src/main/cpp/input/delivery/control_delivery.h",
     "src/video/openharmony/control_delivery_client.h": "entry/src/main/cpp/input/delivery/control_delivery_client.h",

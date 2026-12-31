@@ -1,3 +1,4 @@
+import { sourceRelease } from './app-release-version.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,13 +86,22 @@ export function evaluateProductHap(buffer, name, publishing = false) {
   const expected = productDefinition(name);
   const module = JSON.parse(readUniqueZipEntry(buffer, 'module.json').toString('utf8'));
   const metadata = JSON.parse(readUniqueZipEntry(buffer, 'resources/rawfile/product-profile.json').toString('utf8'));
-  const { schemaVersion, build, sourceRevision, releaseKind, runtimeHostProtocols, runtimePlanProtocol, runtimeCatalogProtocol, runtimeRequiredCapabilities, runtimeRequiredMajors, ...observed } = metadata;
+  const { schemaVersion, build, sourceRevision, releaseKind, updateTrialProtocol, runtimeHostProtocols, runtimePlanProtocol, runtimeCatalogProtocol, runtimeRequiredCapabilities, runtimeRequiredMajors, ...observed } = metadata;
   const issues = auditGraphicsManifest(buffer, name);
+  // 试用能力只允许 default 的真实产品声明。缺少声明的历史原件不因此获得试用资格。
+  if (name === 'default' ? updateTrialProtocol !== 1 : updateTrialProtocol !== undefined) issues.push('HAP update trial protocol belongs to default only');
   try {
     const skillDir = resolve(PRODUCT_ROOT, 'entry/skills/amcl-launcher');
     packagedLauncherSkill(buffer, module.module, readFileSync(resolve(skillDir, 'SKILL.md'), 'utf8'), skillDir);
   } catch (error) { issues.push('HAP launcher Skill: ' + error.message); }
-  try { validateRuntimeHostMetadata(metadata, module.app.versionName); }
+  try {
+    validateRuntimeHostMetadata(metadata, module.app.versionName);
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(module.app.versionName)) {
+      const expected=sourceRelease();
+      if (metadata.releaseKind!==expected.releaseKind || module.app.versionName!==expected.versionName ||
+          module.app.versionCode!==expected.versionCode) throw Error('四段包与冻结发行身份不一致');
+    }
+  }
   catch (error) { issues.push(error.message); }
   if(publishing&&(metadata.runtimeRequiredMajors??[]).length){
     // GitHub原件公开之前的本地发行门；不能只依赖后续官网同步才发现初始化目录仍推荐旧包。

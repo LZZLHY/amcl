@@ -97,6 +97,11 @@ struct Runtime {
     size_t cursor=0;
     uint32_t inFlight=0;
     uint64_t completed=0,discarded=0;
+    // 与 GUI 观察共用唯一 JNI worker。已派发的 Java 读取保留自己的编号，不借用后来的请求。
+    amcl::window::ClientSizeRequest windowRequest{};
+    amcl::window::ClientSizeSample windowResult{};
+    Resource windowResource{};
+    bool windowQueued=false, windowAnswered=false;
 };
 // 这些原子采用静态常量初始化，不经过函数局部static的隐藏guard mutex。PID在任何
 // Runtime分配/构造之前先发布；fork child即使继承了“父正在new”的状态，也立即拒绝。
@@ -181,8 +186,12 @@ bool take(Runtime& r,amcl::gui::Request& q,bool& restore) {
 void run(Runtime* r) {
     for(;;) {
         amcl::gui::Request q;bool restore=false;
+        amcl::window::ClientSizeRequest windowRead{};
         {std::unique_lock<std::mutex> lock(r->mutex);
-            if(!take(*r,q,restore)) {
+            if(r->windowQueued && processLive(*r) && jvmRuntimeState()==2) {
+                r->windowQueued=false;
+                windowRead=r->windowRequest;
+            } else if(!take(*r,q,restore)) {
                 bool awaiting=false;for(const auto& s:r->sources)if(ticketBusy(s.ticket))awaiting=true;
                 // 只有真实restore在途才有结果/期限维护；纯观察无工作时事件唤醒，关闭视觉
                 // 订阅不会丢掉restore回执，也不凭一个常驻10Hz空轮询推进普通输入。
@@ -190,6 +199,11 @@ void run(Runtime* r) {
                 continue;
             }
             r->inFlight=q.source;
+        }
+        if(windowRead.id) {
+            if(amcl::gui::ClientSizeCurrent(windowRead.id)) amcl::gui::ReadClientSizeOnWorker(windowRead);
+            else amcl::gui::ReportClientSize(windowRead.id,{});
+            continue;
         }
         // JNI可以阻塞，registry锁已经释放；UI getter、stop和Java资源回查仍可独立完成。
         int64_t javaId=0;std::array<double,AMCL_GAME_GUI_VALUE_COUNT> values{};
@@ -223,6 +237,56 @@ uint32_t attach(Runtime& r){for(auto& s:r.sources)if(!s.id){uint32_t id=advance(
 bool ensureWorker(Runtime& r){if(r.started)return true;if(jvmRuntimeState()!=2)return false;try{std::thread(run,&r).detach();r.started=true;return true;}catch(...){return false;}}
 }
 
+// 这里只搬运标量。所有者回查仅做进程检查和无锁读取复查号，禁止反向等候 surface 或 JVM。
+bool amcl::gui::PollClientSize(const window::ClientSizeRequest& request,window::ClientSizeSample& sample) {
+    Runtime* r=runtime();if(!r || !request.live())return false;
+    std::lock_guard<std::mutex> lock(r->mutex);
+    if(!processLive(*r) || r->scope!=request.scope || !ensureWorker(*r))return false;
+    Resource now{};
+    const bool ready=resource(now);
+    if(r->windowRequest.id!=request.id){
+        if(!ready || request.id<r->windowRequest.id)return false;
+        r->windowResource=now;
+        r->windowRequest=request;r->windowResult={};r->windowAnswered=false;r->windowQueued=true;
+        r->wake.notify_one();
+        return false;
+    }
+    // 输入域换代可能不改图像尺寸。取结果前再查原身份，只允许重新领取新票。
+    if(!ready || !same(now,r->windowResource)){
+        r->windowQueued=false;r->windowAnswered=true;r->windowResult={};sample={};return true;
+    }
+    if(!r->windowAnswered || !request.live())return false;
+    sample=r->windowResult;
+    return true;
+}
+
+bool amcl::gui::ClientSizeCurrent(uint64_t id) {
+    Runtime* r=runtime();if(!r || !id)return false;
+    std::lock_guard<std::mutex> lock(r->mutex);
+    const auto& q=r->windowRequest;
+    Resource now{};
+    return processLive(*r) && r->scope==q.scope && id==q.id && !r->windowAnswered && q.live() &&
+        resource(now) && same(now,r->windowResource);
+}
+
+// 维护期限可能在游戏线程取任务前结束，此时即使复查号没变也不可再发事件。
+void amcl::gui::CancelClientSize(uint64_t id) {
+    Runtime* r=runtime();if(!r || !id)return;
+    std::lock_guard<std::mutex> lock(r->mutex);
+    if(r->windowRequest.id!=id)return;
+    r->windowQueued=false;r->windowAnswered=true;r->windowResult={};
+}
+
+void amcl::gui::ReportClientSize(uint64_t id,const window::ClientSizeSample& sample) {
+    Runtime* r=runtime();if(!r || !id)return;
+    std::lock_guard<std::mutex> lock(r->mutex);
+    const auto& q=r->windowRequest;
+    if(!processLive(*r) || r->scope!=q.scope || q.id!=id || r->windowAnswered || !q.live())return;
+    Resource now{};
+    r->windowResult=resource(now)&&same(now,r->windowResource)?sample:window::ClientSizeSample{};
+    r->windowAnswered=true;
+}
+
 /**
  * 宿主以已验证的非零安全整数activity建立本局GUI scope，返回无回绕uint32身份。
  * 同一活跃activity幂等复用，异局抢占、已退休同activity、Spent/Pending、foreign PID、
@@ -238,13 +302,15 @@ uint32_t amcl_game_gui_start_session(uint64_t activity) {
     // 结束的同一activity不能凭重建复活；后来scope使用新身份且只复用同一进程worker。
     if(r.activity==activity || !advance(r.nextScope))return 0;
     r.scope=r.nextScope;r.activity=activity;r.active=true;r.sources={};r.legacy=0;r.restoreOwner=0;
+    r.windowRequest={};r.windowQueued=false;r.windowAnswered=false;
     r.wake.notify_one();return r.scope;
 }
 // PID检查必须先于mutex；fork子进程不碰可能从父线程继承为锁住的观察registry。
 /** 只捕获已发布且活跃的原scope，准备中/foreign PID返回0，无JNI或等待初始化。 */
 uint32_t amcl_game_gui_capture_session(){Runtime* owner=runtime();if(!owner)return 0;Runtime& r=*owner;std::lock_guard<std::mutex> lock(r.mutex);return processLive(r)?r.scope:0;}
 /** 原scope幂等退休，清队列/票据/缓存；worker是进程寿命，不能join或把停止当JNI完成。 */
-bool amcl_game_gui_stop_session(uint32_t scope){Runtime* owner=runtime();if(!owner)return false;Runtime& r=*owner;std::lock_guard<std::mutex> lock(r.mutex);if(!scope || scope!=r.scope)return false;r.active=false;r.sources={};r.legacy=0;r.restoreOwner=0;r.wake.notify_one();return true;}
+bool amcl_game_gui_stop_session(uint32_t scope){Runtime* owner=runtime();if(!owner)return false;Runtime& r=*owner;std::lock_guard<std::mutex> lock(r.mutex);if(!scope || scope!=r.scope)return false;r.active=false;r.sources={};r.legacy=0;r.restoreOwner=0;
+    r.windowRequest={};r.windowQueued=false;r.windowAnswered=false;r.wake.notify_one();return true;}
 /** 只有精确原scope可领来源；容量/编号失败返回0，不偷取current或占半槽。 */
 uint32_t amcl_game_gui_attach_source(uint32_t scope){Runtime* owner=runtime();if(!owner)return 0;Runtime& r=*owner;std::lock_guard<std::mutex> lock(r.mutex);return processLive(r) && scope==r.scope?attach(r):0;}
 /** 只撤原source及其票据；迟到worker副本靠原id/binding拒绝，其他来源保持。 */

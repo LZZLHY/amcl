@@ -43,7 +43,16 @@ struct SDL_Window {unsigned id=1;int w=320,h=480;SDL_WindowData* internal=nullpt
 struct SDL_VideoData {int pinned_egl_config_id=2,auxiliary_window_count=0,auxiliary_create_ok=0;
     bool renderer_fatal=false,desired_swap_interval_valid=true;int desired_swap_interval=1;
     int interval_replay_ok=0,interval_replay_fail=0;};
+// 锁定 SDL 的公共 EGL 方法还协商可选的 tearing hint。用最小驱动边界验证有、无该扩展。
+#define SDL_EGL_DISPLAY_EXTENSION 1
+#define SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT "SDL_VIDEO_EGL_SWAP_TEARING_HINT"
+#define EGL_SWAP_TEARING_HINT_VSYNC_EXT 0x35A1
+#define EGL_SWAP_TEARING_HINT_ASYNC_EXT 0x35A2
+#define EGL_SWAP_TEARING_HINT_DEFAULT_EXT 0x35A3
+#define EGL_SWAP_TEARING_HINT_EXT 0x35A0
 struct EglData {
+    EGLSurface (*eglGetCurrentSurface)(EGLint);
+    EGLBoolean (*eglSurfaceAttrib)(EGLDisplay,EGLSurface,EGLint,EGLint);
     EGLDisplay egl_display=reinterpret_cast<EGLDisplay>(1);
     EGLConfig egl_config=reinterpret_cast<EGLConfig>(2);
     EGLint (*eglGetError)();
@@ -143,6 +152,12 @@ bool SDL_EGL_MakeCurrentWithError(SDL_VideoDevice*,EGLSurface surface,SDL_GLCont
 }
 void OPENHARMONY_SendGeometryEvents(SDL_Window* window,int width,int height){++events;window->w=width;window->h=height;}
 @CONTEXT_ERROR@
+bool tearingHint=false;
+int hintValue=0;
+bool SDL_EGL_HasExtension(SDL_VideoDevice*,int type,const char* name){
+    CHECK(type==SDL_EGL_DISPLAY_EXTENSION && !std::strcmp(name,"EGL_EXT_swap_tearing_hint"));return tearingHint;
+}
+const char* SDL_GetHint(const char*){return nullptr;}
 @EGL_INTERVAL@
 @REPLAY@
 @AUXILIARY_HELPERS@
@@ -181,6 +196,15 @@ void CloseFixture(SDL_VideoDevice* device,SDL_Window& window) {
 int main(){
     EglData egl;egl.eglGetError=getError;egl.eglQuerySurface=querySurface;egl.eglDestroySurface=destroySurface;egl.eglSwapInterval=swapInterval;
     SDL_VideoData video;activeVideo=&video;SDL_VideoDevice device{&egl,&video};
+    egl.eglGetCurrentSurface=[](EGLint mode){CHECK(mode==EGL_DRAW);return currentSurface;};
+    egl.eglSurfaceAttrib=[](EGLDisplay,EGLSurface surface,EGLint attr,EGLint value)->EGLBoolean{
+        CHECK(surface==currentSurface && attr==EGL_SWAP_TEARING_HINT_EXT);hintValue=value;return EGL_TRUE;};
+    Reset();currentSurface=reinterpret_cast<EGLSurface>(40);tearingHint=true;
+    EGLint rc=0;
+    CHECK(SDL_EGL_SetSwapIntervalWithError(&device,1,&rc) && hintValue==EGL_SWAP_TEARING_HINT_VSYNC_EXT);
+    CHECK(SDL_EGL_SetSwapIntervalWithError(&device,0,&rc) && hintValue==EGL_SWAP_TEARING_HINT_ASYNC_EXT);
+    tearingHint=false;hintValue=0;
+    CHECK(SDL_EGL_SetSwapIntervalWithError(&device,1,&rc) && hintValue==0);
     Reset();SDL_Window window;
     CHECK(CreateAuxiliary(&device,&window));
     CHECK(creates==1 && window.internal->surface_width==320 && window.internal->surface_height==480);

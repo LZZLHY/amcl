@@ -28,6 +28,12 @@ public final class CpuAgent {
     public static void premain(String arguments, Instrumentation instrumentation) {
         // 手柄库是独立的首次定义变换，CPU 信息缺失不影响 JNI 装载。
         com.amcl.gamepad.Sdl2NativeLoader.install(instrumentation);
+        // 游戏由 Fabric 等加载器独立定义。图形修正在 premain 登记，不依赖 OSHI 探针，不能中止 JVM。
+        try {
+            com.amcl.graphics.NativeGlFrameGuard.install(instrumentation);
+        } catch (RuntimeException | LinkageError failure) {
+            System.err.println("[AMCL-FRAME] unavailable reason=" + failure.getClass().getName());
+        }
         try {
             Facts facts = Facts.read();
             instrumentation.addTransformer(new CpuTransformer(facts), false);

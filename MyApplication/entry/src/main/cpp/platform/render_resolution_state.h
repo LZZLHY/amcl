@@ -42,6 +42,7 @@ public:
         // 本局一旦使用虚拟分辨率，显示区域始终由宿主/系统窗口管理，下一局重新判定。
         virtualWindowManaged_ = virtualWindowManaged_ || scale < 1.0;
         target_ = makeTarget(scale, width, height);
+        correcting_ = false;
         restoring_ = false;
         rebuilding_ = false;
         reason_ = "";
@@ -57,6 +58,44 @@ public:
         if (target_.displayWidth == width && target_.displayHeight == height &&
             phase_ != ResolutionPhase::kIdle && phase_ != ResolutionPhase::kSuspended) return;
         request(desiredScale_, width, height);
+    }
+
+    /** 只撤销当前交付证明。Home、同尺寸转屏和内部换链不伪造请求，不换发布代次，
+     * 也不刷新正在等待的失败次数、补救额度与上一次真实成功的政策。
+     */
+    bool recheck() {
+        if (!generation_ || (phase_ != ResolutionPhase::kConfirmed && phase_ != ResolutionPhase::kRejected))
+            return false;
+        const bool rejected = phase_ == ResolutionPhase::kRejected;
+        actualWidth_ = actualHeight_ = 0;
+        observationSource_ = 0;
+        restoring_ = rejected;
+        rebuilding_ = false;
+        phase_ = rejected ? ResolutionPhase::kRestoring : ResolutionPhase::kAwaitingDrawable;
+        return true;
+    }
+
+    /** 只在可能改变缓冲配置的事件后使用，GET 读到配置不等于看到了实际图像。
+     * 缩放窗口的物理区域和逻辑尺寸已独立确认，平台把缓冲写回物理尺寸才申请重配。
+     * 其它值包括合法的预旋转图像，不能据此设置新尺寸或直接触发 EGL 换面。 */
+    bool inspectBuffer(int width, int height) {
+        if (!needsBufferCheck() || (width == applied_.width && height == applied_.height)) return false;
+        if (width != applied_.displayWidth || height != applied_.displayHeight) return recheck();
+        if (remedyUsed_) return recheck();
+        // 保留请求序号与本次恢复额度。复写原目标不发布新窗口，也不能沿用旧图放行。
+        correcting_ = true;
+        target_ = applied_;
+        restoring_ = phase_ == ResolutionPhase::kRejected;
+        actualWidth_ = actualHeight_ = 0;
+        observationSource_ = 0;
+        phase_ = ResolutionPhase::kPending;
+        return true;
+    }
+    bool needsBufferCheck() const {
+        return generation_ && !correcting_ && !restoring_ && !rebuilding_ &&
+            (phase_ == ResolutionPhase::kConfirmed || phase_ == ResolutionPhase::kRejected ||
+             phase_ == ResolutionPhase::kAwaitingDrawable) &&
+            (applied_.width != applied_.displayWidth || applied_.height != applied_.displayHeight);
     }
 
     /** 首次配置失败时回到原生候选；实际原生图像确认前不声称已恢复。 */
@@ -78,25 +117,37 @@ public:
         if (generation == 0 || revision != revision_ || phase_ != ResolutionPhase::kPending) return false;
         // 原地重试相同尺寸不会改变旧 EGLSurface，必须看到新资源对应的发布代次。
         if (rebuilding_ && generation <= generation_) return false;
+        // 只有实际进入一次补救才开始第二轮观测，重新发布同一候选不能反复领取预算。
+        if ((restoring_ || rebuilding_ || correcting_) && !remedyUsed_) {
+            remedyUsed_ = true;
+            attempts_ = 0;
+        }
         applied_ = target_;
         generation_ = generation;
         actualWidth_ = actualHeight_ = 0;
-        observationSource_ = attempts_ = 0;
+        observationSource_ = 0;
         phase_ = restoring_ || rebuilding_ ? ResolutionPhase::kRestoring : ResolutionPhase::kAwaitingDrawable;
         return true;
     }
 
-    /**
-     * SET失败没有发布候选。原确认图像仍属于旧几何；若失败的是恢复请求则要求重启，
-     * 不能声称已回滚。调用方继续保持旧映射或在物理区域已变化时停止输入。
-     */
+    // SET 报错可能已有部分属性落地。只允许当前呈现者在下一安全点恢复一次此前
+    // 确认过的政策。失去物理区域、恢复失败、换面失败或补救耗尽必须保持关闭。
     void rejected(const char* reason) {
         if (phase_ == ResolutionPhase::kRestartRequired) return;
         reason_ = reason;
-        phase_ = restoring_ || rebuilding_ ? ResolutionPhase::kRestartRequired : ResolutionPhase::kRejected;
+        actualWidth_ = actualHeight_ = 0;
+        observationSource_ = 0;
+        if (!haveConfirmed_ || !generation_ || correcting_ || restoring_ || rebuilding_ || remedyUsed_ ||
+            target_.displayWidth != confirmed_.displayWidth || target_.displayHeight != confirmed_.displayHeight) {
+            requireRestart(reason);
+            return;
+        }
+        target_ = confirmed_;
+        restoring_ = true;
+        phase_ = ResolutionPhase::kPending;
     }
 
-    /** 仅接受成功EGL查询/成功VkSwapchain创建的同代尺寸；过时代次不得确认新事务。 */
+    /** 尺寸证据与操作身份分开。运行时只由完成归属核验的 EGL/Vulkan 主目标交付调用。 */
     bool observe(uint64_t generation, int width, int height, uint32_t source) {
         const bool actual = (source == 1u || source == 2u) && width > 0 && height > 0;
         const bool queryFailed = source == 0u && width == 0 && height == 0;
@@ -110,6 +161,9 @@ public:
             confirmed_ = applied_;
             haveConfirmed_ = true;
             launchConfirmed_ = true;
+            attempts_ = 0;
+            remedyUsed_ = false;
+            correcting_ = false;
             // 重建保留了目标比例。只有退回旧比例才是拒绝本次请求。
             if (rebuilding_) reason_ = "";
             phase_ = restoring_ ? ResolutionPhase::kRejected : ResolutionPhase::kConfirmed;
@@ -117,7 +171,7 @@ public:
         }
         if (++attempts_ < kMaxObservationAttempts) return true;
         reason_ = queryFailed ? "drawable-query-failed" : "drawable-size-mismatch";
-        if (restoring_ || rebuilding_) {
+        if (remedyUsed_ || restoring_ || rebuilding_) {
             phase_ = ResolutionPhase::kRestartRequired;
         } else if (source != 2u && (!haveConfirmed_ || confirmed_.scale == applied_.scale)) {
             // EGL 成功交换后仍反复给出旧画面或查询失败。同一比例乘以新窗口大小
@@ -140,8 +194,8 @@ public:
         if (phase_ != ResolutionPhase::kRestartRequired) phase_ = ResolutionPhase::kSuspended;
         generation_ = 0;
         actualWidth_ = actualHeight_ = 0;
-        observationSource_ = attempts_ = 0;
-        haveConfirmed_ = restoring_ = rebuilding_ = false;
+        observationSource_ = 0;
+        haveConfirmed_ = restoring_ = rebuilding_ = correcting_ = false;
         // 保留最后一次SET接受的尺寸，仅供同一NativeWindow从零面积恢复时唤醒前端；
         // generation/actual均已撤销，不能把这份配置当成恢复后的图像或回滚资格。
     }
@@ -186,6 +240,7 @@ private:
     ResolutionTarget target_{}, applied_{}, confirmed_{};
     bool haveConfirmed_ = false, restoring_ = false, rebuilding_ = false;
     bool launchConfirmed_ = false;
+    bool remedyUsed_ = false, correcting_ = false;
     bool virtualWindowManaged_ = false;
     int actualWidth_ = 0, actualHeight_ = 0;
     uint32_t observationSource_ = 0, attempts_ = 0;

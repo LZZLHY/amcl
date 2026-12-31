@@ -21,10 +21,12 @@ function load(file, dependencies, storage) {
   const compiled = compiler.transpileModule(source, { fileName: file.replace(/\.(ets|txt)$/, '.ts'),
     compilerOptions: { module: compiler.ModuleKind.CommonJS, target: compiler.ScriptTarget.ES2020 } }).outputText;
   const module = { exports: {} };
-  new Function('require', 'module', 'exports', 'AppStorage', compiled)(name => {
+  new Function('require', 'module', 'exports', 'AppStorage', 'LocalStorage', compiled)(name => {
     if (!Object.hasOwn(dependencies, name)) throw new Error('Unexpected dependency: ' + name);
     return dependencies[name];
-  }, module, module.exports, storage);
+  }, module, module.exports, storage, class StageStorage extends Map {
+    setOrCreate(key,value) { this.set(key,value); return true; }
+  });
   return module.exports;
 }
 
@@ -102,6 +104,7 @@ function scenario(failure = '', pendingLedger = false) {
     '../runtime/GameSessionHost': { stopGameSession: () => false,
       requestExistingGameSessionExit: () => { events.push('exit-request'); return undefined; } },
     '../runtime/ModAudioRuntime': dependencies['./ModAudioRuntime'],
+    '../window/GameContentWindow': makePureEtsLoader()('entry/src/main/ets/window/GameContentWindow.ets'),
     '../window/DesktopSystemBridge': { getDesktopSystemBridge: () => ({ stop: noop }) },
     '../runtime/PlatformDfxWatcher': { PlatformDfxWatcher: { start: () => events.push('watcher') } },
     '../runtime/DesktopLaunchSnapshot': { DesktopLaunchSnapshot: { consume: () => {
@@ -111,7 +114,16 @@ function scenario(failure = '', pendingLedger = false) {
   const ability = new Ability();
   const want = { parameters: { parentPid: 100, activityId: 123, snapshotId: 'ticket', accountSnapshot: 'private-credential',
     filesDir: context.filesDir, mcDir: '/minecraft', gameDir: '/minecraft/versions/test', mcVersion: '26.3', jdkVersion: '25' } };
-  const stage = { loadContent: (_page, callback) => {
+  // 成功回调只交付本次 Stage 对象。错误和已销毁分支必须能独立唤醒等待者。
+  const stage = { getMainWindowSync: () => ({ getWindowProperties: () => ({ id: 8 }) }), loadContent: (_page, source, next) => {
+    const callback=before?source:next;
+    if(!before) {
+      const {GameContentWindow}=dependencies['../window/GameContentWindow'];
+      // 与调用方为不同对象，只有编号随当前 Stage 进入页面。
+      const pageView={get:key=>source.get(key)};
+      const id=GameContentWindow.source(pageView);
+      assert.ok(id>0);assert.equal(GameContentWindow.borrow(id),ability.contentWindow_);
+    }
     loads++; if (failure === 'load-throw') throw new Error('loadContent threw');
     if (failure === 'load-deferred') { loadCallbacks.push(callback); return; }
     callback({ code: failure === 'load-callback' ? 7 : 0 });
@@ -213,7 +225,7 @@ if (before) {
   const replaced = scenario('', true); replaced.ability.onCreate(replaced.want, {});
   replaced.ability.onWindowStageCreate(replaced.stage); replaced.ability.onWindowStageDestroy();
   let replacementLoads = 0;
-  replaced.ability.onWindowStageCreate({ loadContent: (_page, callback) => { replacementLoads++; callback({ code: 0 }); } });
+  replaced.ability.onWindowStageCreate({ getMainWindowSync:()=>({}),loadContent: (_page, _store, callback) => { replacementLoads++; callback({ code: 0 }); } });
   replaced.resolveLedger(true); await settle();
   assert.equal(replaced.loads, 0); assert.equal(replacementLoads, 1);
   assert.equal(replaced.events.filter(event => event === 'ledger').length, 1);

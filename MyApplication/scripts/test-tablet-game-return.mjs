@@ -12,17 +12,15 @@ const jdkWant = makePureEtsLoader({
 })('entry/src/main/ets/devtools/JdkQualificationWant.ets');
 
 const index = fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
-// 只提取字段声明和其后的生产方法，组件状态装饰器由平台负责。
-const start = index.indexOf('private desktopPreparing: boolean = false');
-const end = index.indexOf('\n  /**\n   * 统一跳转', start);
-// 源文件可能使用 CRLF，边界按原始位置定位而非重写生产代码。
-const endCrLf = index.indexOf('\r\n  /**\r\n   * 统一跳转', start);
-const finish = end > start ? end : endCrLf;
-assert.ok(start > 0 && finish > start);
 // 派发和设置保存现经同一个惰性偏好 getter。使用 SDK AST 按真实成员边界提取，
 // 保留 getter 的缓存及构造判据；各场景只把既有偏好端口放入真实缓存字段。
 const indexAst = compiler.createSourceFile('Index.ets', index, compiler.ScriptTarget.Latest, true);
 const indexComponent = indexAst.statements.find(node => node.members?.some(member => member.name?.getText(indexAst) === 'getPrefManager_'));
+// 仅依赖组件成员的语法边界，保留字段初始化与其后方法，注释及缩进不参与定位。
+const first = indexComponent.members.find(m => m.name?.getText(indexAst) === 'desktopPreparing');
+const next = indexComponent.members.find(m => m.name?.getText(indexAst) === 'jumpToDownloadSub');
+assert.ok(first?.initializer && next?.body && next.pos > first.pos);
+const start = first.name.getStart(indexAst), finish = next.pos;
 const prefGetter = indexComponent?.members.find(member => member.name?.getText(indexAst) === 'getPrefManager_');
 assert.ok(prefGetter?.body, '必须提取生产偏好 getter，不能用夹具方法替代惰性访问');
 const observeDispatch = indexComponent.members.find(member => member.name?.getText(indexAst) === 'observeGameDispatch_');
@@ -38,6 +36,7 @@ for (const combination of [{ state: 0, desktop: false }, { state: 1, desktop: fa
   let currentState = combination.state;
   const starts = [];
   const recoveryTickets = [];
+  const recoveryOwners = [];
   const intents = [];
   const module = { exports: {} };
   const values = { ProductInputProfile: { selection: () => ({ isolatedGameProcess: combination.enabled !== false, desktopWindow: combination.desktop }),
@@ -50,6 +49,7 @@ for (const combination of [{ state: 0, desktop: false }, { state: 1, desktop: fa
     SessionRecoveryRuntime: { coordinator: () => ({ trackLaunch: async (activity, token) => intents.push({ activity, token }) }) },
     GameLayoutJournal: { importPending: async () => ({ imported: 0, pending: 0, deferred: false, conflicts: [] }) },
     DesktopLaunchSnapshot: { pending: () => false, prepare: async () => ({ id: 'snapshot', account: 'account' }), discard() {} },
+    getGraphicsRecoveryOwner: () => ({ replace: (id, admission) => { recoveryOwners.push({ id, admission }); } }),
     GraphicsRecoveryStore: { create: (_files, ticket) => {
       recoveryTickets.push(ticket); if (combination.ticketFailure) throw Error('injected ticket write failure');
     } },
@@ -85,8 +85,13 @@ for (const combination of [{ state: 0, desktop: false }, { state: 1, desktop: fa
     assert.equal(recoveryTickets[0].parentPid, 100);
     assert.equal(recoveryTickets[0].preferenceStamp, 'fixture-preference-stamp');
   }
+  if (recoveryTickets.length && !combination.ticketFailure) {
+    assert.equal(recoveryOwners.at(-1)?.id, recoveryTickets[0].id, '只把真实落盘的原始票据交给恢复所有者');
+    assert.equal(recoveryOwners.filter(record => record.id).length, 1);
+  }
   if (combination.ticketFailure) {
-    assert.equal(subject.pendingGraphicsRecoveryId_, '', '可选恢复不可用仍须正常派发首次启动');
+    assert.equal(recoveryOwners.at(-1)?.id, '', '可选恢复不可用仍须正常派发首次启动');
+    assert.ok(recoveryOwners.every(record => record.id === ''), '票据创建失败不能占用下一次恢复资格');
     const startCount = starts.length;
     await assert.rejects(() => subject.performLaunch({ rootActivityId: 100, attempt: 1, profile: 'mobileglues', launchStamp:'fixture-preference-stamp' }),
       /injected ticket write/, '重试票据丢失必须拒绝，不能重选原自动后端');
@@ -162,8 +167,12 @@ const entryCompiled = compiler.transpileModule('class Probe {\n' + entry.slice(e
   + '\n}\nmodule.exports=Probe;', { compilerOptions: { target: compiler.ScriptTarget.ES2020 } }).outputText;
 // 正式商店与侧载均经过原游戏退出身份守卫；只有侧载产品消费更新恢复参数。
 // 参数边界替身只记录真实调用，恢复结局仍由被抽取的生产onNewWant判定。
-for (const storeChannel of [false, true]) for (const value of [55, 0, -1, '55', 1.5, undefined]) {
-  const module = { exports: {} }; let recoveries = 0, updateRecoveries = 0, internalReturns = 0;
+for (const distribution of ['none', 'app_gallery', 'developer_id']) for (const value of [55, 0, -1, '55', 1.5, undefined]) {
+  // 同一前后台/返回事件应继续恢复游戏，只有原自签渠道能继续调试更新。
+    const storeChannel=distribution==='app_gallery';
+    const {DistributionPolicy,DistributionChannel}=makePureEtsLoader()('commons/src/main/ets/common/DistributionPolicy.ets');
+    DistributionPolicy.configure(storeChannel?DistributionChannel.Store:DistributionChannel.Sideload,distribution);
+    const module = { exports: {} }; let recoveries = 0, updateRecoveries = 0, internalReturns = 0;
   const context = { filesDir: '/sandbox' };
   const want = { parameters: { gameExitActivityId: value,
     amclSideloadUpdateTransaction: 'fixture-transaction', amclSideloadUpdateNonce: 'fixture-nonce' } };
@@ -172,7 +181,7 @@ for (const storeChannel of [false, true]) for (const value of [55, 0, -1, '55', 
     MessageLifecycle:{internalReturn(){internalReturns++;}},
     ProductQa: { activate: () => false }, runJdkQualificationWant: jdkWant.runJdkQualificationWant,
     AppLogger: { info() {} }, TAG: 'test', LOG_DOMAIN_LAUNCH: 1,
-    AppStorage: { setOrCreate() {} }, ProductBuildProfile: { storeChannel },
+    AppStorage: { setOrCreate() {} }, ProductBuildProfile: { storeChannel }, DistributionPolicy,
     SideloadUpdateService: { get(actualContext) {
       assert.equal(actualContext, context);
       return { recover(id, nonce) { assert.equal(id, 'fixture-transaction'); assert.equal(nonce, 'fixture-nonce'); updateRecoveries++; } };
@@ -188,6 +197,6 @@ for (const storeChannel of [false, true]) for (const value of [55, 0, -1, '55', 
   subject.onNewWant(want, {});
   assert.equal(internalReturns,1,'所有夹具都带有本机更新回流参数');
   assert.equal(recoveries, value === 55 ? 1 : 0);
-  assert.equal(updateRecoveries, storeChannel ? 0 : 1, '产品守卫必须实际隔离更新恢复');
+  assert.equal(updateRecoveries, distribution==='none' ? 1 : 0, '产品守卫必须实际隔离更新恢复');
 }
 console.log('PASS: production Entry return Want invokes the existing guarded recovery entry');

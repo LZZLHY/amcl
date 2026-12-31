@@ -3,7 +3,7 @@ import { common, Want } from '@kit.AbilityKit'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
-import { AtomicFileWriter, DiagnosticPolicy, ledgerCurrentRunNonce } from 'commons'
+import { AppLogger, LOG_DOMAIN_LAUNCH, AtomicFileWriter, DiagnosticPolicy, ledgerCurrentRunNonce } from 'commons'
 import testNapi from 'libentry.so'
 
 interface Grant { schema: number; session: string; expiresAt: number; actions: string[]; sourceRevision: string }
@@ -41,6 +41,7 @@ function same(a: PrivateWindowSample,b: PrivateWindowSample): boolean {
 export class PrivateGameWitness {
   private static child: Binding | undefined = undefined
   private static answered: string = ''
+  private static observationWarning: boolean = false
 
   static arm(context: common.UIAbilityContext, want: Want, activityId: number, versionId: string): (() => void) | undefined {
     PrivateGameWitness.retire()
@@ -67,6 +68,7 @@ export class PrivateGameWitness {
       const launch=JSON.parse(source) as BoundLaunch
       if (launch.schema===1 && launch.operationId===operation && launch.activityId===activityId &&
         launch.versionId===versionId && launch.processRole==='game' && ['dispatching','dispatched'].includes(launch.stage)) {
+        PrivateGameWitness.observationWarning=false
         PrivateGameWitness.child=b
         return (): void => { if (PrivateGameWitness.child===b) PrivateGameWitness.retire() }
       }
@@ -96,7 +98,13 @@ export class PrivateGameWitness {
       query.windowId=windowId
       AtomicFileWriter.write(pathFor(b,false),JSON.stringify(query))
       PrivateGameWitness.answered=query.nonce
-    } catch (_) { /* 独立观测缺失不可影响游戏。宿主按超时返回不确定。 */ }
+    } catch (_) {
+      // 观察故障只在原绑定上报一次，不包含查询内容。宿主继续按超时处理，不给游戏伪造焦点。
+      if (PrivateGameWitness.child!==b || PrivateGameWitness.observationWarning) return
+      PrivateGameWitness.observationWarning=true
+      try { AppLogger.warn('GameSession','本局调试窗口证据暂不可读',undefined,LOG_DOMAIN_LAUNCH,activityId) }
+      catch (_) { return }
+    }
   }
 
   /** 每次观测重新出题。过期回复、另一活动/进程/窗口及上一轮问题均不能授予本次资格。 */

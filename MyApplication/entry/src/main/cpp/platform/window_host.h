@@ -35,6 +35,12 @@ typedef struct AmclWindowGeometryClientV1 {
     int (*checkpoint)(void*, uint64_t, uint64_t);
     void (*observe)(void*, uint64_t, uint64_t, int, int, uint32_t);
 } AmclWindowGeometryClientV1;
+
+// 注册仍传 V1 前缀。只有新客户端在原 gate 内重检本次复查身份并条件提交，旧短表不会越界。
+typedef struct AmclWindowGeometryReviewClientV1 {
+    AmclWindowGeometryClientV1 base;
+    int (*report)(void*, uint64_t, uint64_t, uint64_t, int, int, uint32_t);
+} AmclWindowGeometryReviewClientV1;
 AMCL_WINDOW_EXPORT int amclWindowHostRegisterGeometryClient(const AmclWindowGeometryClientV1* client);
 
 typedef struct AmclWindowHostStats {

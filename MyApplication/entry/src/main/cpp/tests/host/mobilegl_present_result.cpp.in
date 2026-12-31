@@ -1,6 +1,7 @@
 // 渲染设备与资源管理器为系统边界替身；@PRODUCTION@位置插入完整生产函数正文。
 // 本实验只证明呈现结果沿Vulkan→BackendObject→EGL→序列传播，不冒充GPU渲染测试。
 #include "@MODULE@/MG_Backend/PresentationResult.h"
+#include "@MODULE@/MG_Util/OhosWindowTarget.h"
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -37,9 +38,30 @@ constexpr int EGL_WIDTH=0x3057,EGL_HEIGHT=0x3056,EGL_BAD_PARAMETER=0x300c,EGL_BA
     EGL_MIPMAP_LEVEL=0x3083,EGL_MIPMAP_TEXTURE=0x3082,EGL_RENDER_BUFFER=0x3086,EGL_SWAP_BEHAVIOR=0x3093,EGL_CONFIG_ID=0x3028;
 constexpr auto EGL_NO_SURFACE=0u,EGL_NO_CONTEXT=0u;
 constexpr auto EGL_FALSE=0,EGL_TRUE=1,EGL_SUCCESS=0x3000,EGL_BAD_SURFACE=0x300d,EGL_CONTEXT_LOST=0x300e;
-constexpr auto VK_NULL_HANDLE=0,VK_SUCCESS=0,VK_SUBOPTIMAL_KHR=1000001003,VK_ERROR_OUT_OF_DATE_KHR=-1000001004;
+constexpr auto VK_NULL_HANDLE=0,VK_NOT_READY=1,VK_SUCCESS=0,VK_SUBOPTIMAL_KHR=1000001003,VK_ERROR_OUT_OF_DATE_KHR=-1000001004;
 constexpr auto VK_ERROR_SURFACE_LOST_KHR=-1000000000,VK_ERROR_DEVICE_LOST=-4,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR=1000001002;
+using VkSurfaceTransformFlagBitsKHR=uint32_t;
+constexpr VkSurfaceTransformFlagBitsKHR VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR=1,
+    VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR=2,VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR=4,
+    VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR=8;
+struct VkSurfaceCapabilitiesKHR {
+    VkExtent2D currentExtent{2016,912},minImageExtent{1,1},maxImageExtent{4096,4096};
+    VkSurfaceTransformFlagBitsKHR currentTransform=2,supportedTransforms=15;
+};
+namespace MG_Config {struct {unsigned MagmaExtraSwapchainImages=0;} Features;}
 namespace driver {
+// 单个投递线程控制各个插入点，不创建真实 Vulkan 资源。目标换代只通过宿主回调被观察。
+enum class Change {None, Register, Capabilities, Wait, Retire, Create, Revoke};
+Change change=Change::None;
+unsigned starts=0,ends=0,waits=0,retires=0,acquires=0;
+VkResult idle=VK_SUCCESS;
+MobileGL::MG_Util::OhosWindowTarget current{7,800,480};
+void replace(Change phase){if(change==phase)current={8,640,384};}
+uint64_t sample(void*,uint32_t* w,uint32_t* h){*w=current.width;*h=current.height;return current.generation;}
+uint64_t begin(void*,uint64_t gen){++starts;replace(Change::Register);return gen==current.generation?19:0;}
+void finish(uint64_t ticket){CHECK(ticket==19);++ends;}
+int currentChange(uint64_t id){return id==19&&change!=Change::Revoke;}
+const MobileGL::MG_Util::OhosWindowApi hooks{sizeof(MobileGL::MG_Util::OhosWindowApi),2,sample,begin,finish,currentChange};
 VkResult submit=VK_SUCCESS,present=VK_SUCCESS,acquire=VK_SUCCESS;
 bool recreate=true, resize=false;
 unsigned submissions=0,presents=0;
@@ -49,13 +71,23 @@ VkExtent2D rebuiltExtent{1344,608};
 VkResult vkQueueSubmit(int,int,const int*,int){++driver::submissions;return driver::submit;}
 VkResult vkQueuePresentKHR(int,const int*){++driver::presents;return driver::present;}
 // 下列仅替换GPU/窗口边界，完整切换与模式决策始终来自生产函数。
-VkResult vkDeviceWaitIdle(int){return 0;}
+VkResult vkDeviceWaitIdle(int){
+    ++driver::waits;driver::replace(driver::Change::Wait);return driver::idle;
+}
 VkResult vkGetPhysicalDeviceSurfaceSupportKHR(int,Uint32,int,VkBool32* value){*value=driver::surfaceSupported;return 0;}
 void vkDestroySurfaceKHR(int,int,void*){}void vkDestroySemaphore(int,int,void*){}void vkDestroyFence(int,int,void*){}
 VkResult vkCreateSemaphore(int,const VkSemaphoreCreateInfo*,void*,int* value){*value=1;return 0;}
 VkResult vkCreateFence(int,const VkFenceCreateInfo*,void*,int* value){*value=1;return 0;}
 namespace MobileGL::MG_Backend::DirectVulkan {
+struct SwapchainGeometry{VkExtent2D surfaceExtent,imageExtent;VkSurfaceTransformFlagBitsKHR preTransform;};
+@QUARTER@
+@MANAGED_GEOMETRY@
 struct SwapchainObject {
+    struct Caps{VkSurfaceCapabilitiesKHR capabilities;};
+    static Caps GetSwapchainCapabilities(int,int){
+        driver::replace(driver::Change::Capabilities);
+        Caps c{};if(!driver::recreate)c.capabilities.currentExtent={0,0};return c;
+    }
     @RANKING@
     static VkPresentModeKHR ChooseSwapchainPresentMode(const Vector<VkPresentModeKHR>&,Optional<Int>);
 };
@@ -67,16 +99,17 @@ inline int OH_NativeImage_AcquireNativeWindowBuffer(OH_NativeImage*,OHNativeWind
 inline int OH_NativeImage_ReleaseNativeWindowBuffer(OH_NativeImage*,OHNativeWindowBuffer*,int){return 0;}
 inline void OH_NativeWindow_NativeObjectReference(void*){} inline void OH_NativeWindow_NativeObjectUnreference(void*){}
 inline int vkQueueWaitIdle(int){return 0;}
-struct Frame {bool imageAvailableSemaphoreConsumed=false; bool isCommandRecording=true,hasCommandBufferRecorded=false,hasPreCommandBufferRecorded=false;
+struct Frame {bool isPreCommandRecording=false,imageAvailableSemaphoreConsumed=false; bool isCommandRecording=true,hasCommandBufferRecorded=false,hasPreCommandBufferRecorded=false;
     int commandBuffer=1,imageInFlightFence=2,imageAvailableSemaphore=1;uint64_t lastSubmitIndex=0; };
 struct Frames {
     Frame frame;
+    unsigned GetFrameCount(){return 2;}
     int InitializeSwapchainSemaphores(int,unsigned){return 0;}
     int AcquireNextImageInCurrentSlot(int,int,unsigned&){return driver::acquire;}
     struct Submit {int submitInfo=0;};struct Present {int presentInfo=0;};
     Frame& GetCurrent(){return frame;}
     void EndCommandRecording(){} void AbandonPreCommandRecording(){} void EndPreCommandRecordingIfOpen(){}
-    VkResult WaitAndAcquireNextImage(int,int,unsigned&){return driver::acquire;}
+    VkResult WaitAndAcquireNextImage(int,int,unsigned&){++driver::acquires;return driver::acquire;}
     void TransitionToPresent(int,int){}
     Submit GetSubmitInfo(bool,unsigned){return {};}
     Present GetPresentInfo(int,unsigned){return {};}
@@ -85,6 +118,15 @@ struct Frames {
 struct Swapchain {
     void OnFrameDropped(){} void OnImagePresented(unsigned){} bool BufferAgeAsked(){return false;}
     int handle=1;
+    uint64_t generation=0;
+    uint64_t GetWindowGeneration()const{return generation;}
+    VkSurfaceTransformFlagBitsKHR GetPreTransform()const{return 2;}
+    void Create(int,int,int,unsigned,unsigned,unsigned,unsigned,VkExtent2D request,
+                Optional<Int> interval,const SwapchainGeometry*,Uint64 version){
+        driver::replace(driver::Change::Create);
+        handle=1;generation=version;surfaceExtent=version?request:driver::rebuiltExtent;
+        mode=SwapchainObject::ChooseSwapchainPresentMode(modes,interval);
+    }
     VkPresentModeKHR mode=VK_PRESENT_MODE_MAILBOX_KHR;
     Vector<VkPresentModeKHR> modes{0,1,2,3};
     const auto& GetSupportedPresentModes()const{return modes;}
@@ -99,11 +141,14 @@ struct Swapchain {
 };
 struct VkRenderPassManager {
     static VkRenderPassManager* GetActiveRenderPass(){return nullptr;}
-    static void EndRenderPass(int){}void OnPresent(){}
+    static void EndRenderPass(int){}void OnPresent(){}bool Initialize(){return true;}
 };
-struct Factory {int OnFrameBoundary(){return 0;}void FlushPendingUploads(){}void BeginFrame(unsigned){};};
+struct Factory {
+    void SetDefaultFramebufferHeight(unsigned){}void DestroyAll(){}void InvalidatePendingRecords(){}
+    bool RecreateTransientArenas(unsigned){return true;}
+    int OnFrameBoundary(){return 0;}void FlushPendingUploads(){}void BeginFrame(unsigned){};};
 struct {bool graphicsPipelineValid=false;} shadow; auto* g_dynamicStateShadow=&shadow;
-struct VulkanRendererConfig {Optional<Int> SwapInterval;Uint32 SurfaceWidth=1,SurfaceHeight=1;};
+struct VulkanRendererConfig {Optional<Int> SwapInterval;Uint32 SurfaceWidth=1,SurfaceHeight=1,MaxFramesInFlight=2;};
 class VulkanRenderer {
 public:
     Swapchain m_swapchainObject;Frames m_frameContext;
@@ -112,7 +157,7 @@ public:
     Optional<Int> m_swapchainSwapInterval;
     VulkanRendererConfig m_config;
     NativeWindowType m_window=10;int m_surface=10,m_instance=1;
-    struct {int handle=1;struct {int presentFamily=0;} queueFamilies;} m_physicalDevice;
+    struct {int handle=1;struct {int presentFamily=0,graphicsFamily=0;} queueFamilies;} m_physicalDevice;
     unsigned m_imageIndexAcquired=0;
     int m_device=1,m_graphicsQueue=2,m_presentQueue=3,m_drainsSinceLastPresent=0;
     uint64_t m_submitCounter=0;
@@ -122,10 +167,12 @@ public:
     Factory *m_programFactory=&factory,*m_pipelineFactory=&factory,*m_vertexInputStateFactory=&factory,
         *m_samplerManager=&factory,*m_textureManager=&factory,*m_uniformManager=&factory;
     std::vector<int> m_convertedVertexStreams;
-    bool RecreateSwapchain(){++rebuilds;if(driver::recreate){m_swapchainObject.handle=1;
-        m_swapchainObject.surfaceExtent=driver::rebuiltExtent;
-        m_swapchainObject.mode=SwapchainObject::ChooseSwapchainPresentMode(m_swapchainObject.modes,m_config.SwapInterval);
-        m_swapchainSwapInterval=m_config.SwapInterval;}return driver::recreate;}
+    VkResult RecreateSwapchain();
+    void CreateSwapchain(const SwapchainGeometry* previous=nullptr, const MG_Util::OhosWindowTarget* admitted=nullptr);
+    void DestroyWireDrawPass(){}void CollectWireObjects(uint64_t,bool){}void ClearAllWireDrawPassCaches(){}
+    void DestroyDeferredDepthMipmapCleanup(){}void DestroyComputePipelines(){}
+    Factory* m_timerQueryManager=nullptr;
+    std::vector<int> m_deferredDepthMipmapCleanup;
     void FlushPendingCommands(){} bool CreateSurface(){m_surface=20;if(!m_window)m_window=500; return true;}
     void* m_fallbackImageReader=nullptr;
     Uint64 m_completedSubmitCounter=0,m_activeTargetKey=1,m_activeTargetSerial=1,m_nextTargetSerial=2;
@@ -137,17 +184,25 @@ public:
     std::map<Uint64,SurfaceTarget> m_parkedTargets;
     void ExchangeActiveTarget(SurfaceTarget& v){std::swap(v.window,m_window);std::swap(v.surface,m_surface);std::swap(v.appWindow,m_presentsToAppWindow);std::swap(v.config,m_config);}
     void ParkActiveTarget(){if(m_surface){SurfaceTarget old;ExchangeActiveTarget(old);m_parkedTargets[m_activeTargetKey]=old;m_activeTargetKey=0;}}
-    void DestroyParkedTarget(SurfaceTarget&){} void OnActiveTargetChanged(){} void CreateSwapchain(){RecreateSwapchain();}
-    void ShutdownSwapchain(){m_swapchainObject.handle=0;}
+    void DestroyParkedTarget(SurfaceTarget&){} void OnActiveTargetChanged(){}
+    void ShutdownSwapchain(){
+        ++rebuilds;++driver::retires;driver::replace(driver::Change::Retire);m_swapchainObject.handle=0;
+    }
     void RequestSwapchainResize(Uint32,Uint32){m_swapchainResizeRequested=true;}
     bool SwapchainIsOutOfDate(){return driver::resize;}
     void InvalidatePipelineMemo(){}void InvalidateSetupDrawSnapshots(){}void TryDrainFrameTransients(){}
     void RegisterSubmit(int,bool){++m_submitCounter;}
     void OnSubmitsCompletedUpTo(uint64_t){}void CollectDeferredDepthMipmapCleanup(unsigned){}
     PresentationResult Present();
+    void DropUnacquiredFrame();
+    void CheckSwapchainResize();
     void SetSwapInterval(Int);
     Bool ActivateSurfaceTarget(Uint64,NativeWindowType,const VulkanRendererConfig&);
 };
+@CREATE@
+@REBUILD@
+@DROP_FRAME@
+@CHECK_RESIZE@
 @VULKAN_PRESENT@
 @RENDERER_INTERVAL@
 @RETARGET@
@@ -296,6 +351,35 @@ int main() try {
     driver::surfaceSupported=false;
     CHECK(!renderer.ActivateSurfaceTarget(4,0,parking));
     CHECK(renderer.m_window==11&&renderer.m_presentsToAppWindow&&renderer.m_config.SwapInterval==1);
+    // 同一映像先跑未绑定的旧接口，再绑定窗口表。过期申请不得等待或退休原链。
+    using driver::Change;
+    CHECK(MobileGL::MG_Util::BindOhosWindowApi(&driver::hooks));
+    for(auto step:{Change::None,Change::Register,Change::Capabilities,Change::Wait,Change::Retire,Change::Create,Change::Revoke}){
+        driver::change=step;driver::current={7,800,480};
+        driver::starts=driver::ends=driver::retires=driver::waits=driver::acquires=0;
+        driver::resize=true;driver::recreate=true;driver::idle=VK_SUCCESS;driver::surfaceSupported=true;
+        VulkanRenderer owned;owned.m_swapchainObject.generation=7;active=&owned;
+        const auto seq=PresentedSequence();CHECK(SwapBuffers(1,1));CHECK(PresentedSequence()==seq+1);
+        CHECK(state.QuerySurface(1,1,EGL_WIDTH,&width)&&width==0);
+        CHECK(driver::starts==1&&driver::ends==(step==Change::Register?0:1));
+        CHECK(driver::waits==(step==Change::Register||step==Change::Capabilities||step==Change::Revoke?0:1));
+        const bool rebuilt=step==Change::None||step==Change::Retire||step==Change::Create;
+        CHECK(driver::retires==(rebuilt?1:0));
+        CHECK(driver::acquires==(step==Change::None?1:0));
+        // 退休期间发生变化时只能为原受理版本收尾，禁止借新版本的 640×384 冒充已采用的尺寸。
+        if(rebuilt)CHECK(owned.m_swapchainObject.generation==7&&owned.m_swapchainObject.surfaceExtent.width==800);
+        CHECK(owned.m_presentSuspended==(step!=Change::None));
+        driver::change=Change::None;driver::resize=false;
+        CHECK(SwapBuffers(1,1));CHECK(PresentedSequence()==seq+2);
+        CHECK(state.QuerySurface(1,1,EGL_WIDTH,&width)&&width==int(driver::current.width));
+        CHECK(!owned.m_presentSuspended);
+    }
+    // 首次等待就失去设备，不能把它计作暂缓或宣称资源已安全退休。
+    VulkanRenderer lost;active=&lost;driver::idle=VK_ERROR_DEVICE_LOST;driver::resize=true;
+    const auto lostSeq=PresentedSequence();const auto retiredCount=driver::retires;
+    CHECK(!SwapBuffers(1,1)&&state.error==EGL_CONTEXT_LOST&&PresentedSequence()==lostSeq+1);
+    CHECK(driver::retires==retiredCount);
+    std::cout<<"PASS registered target, stale rebuild, pinned creation, suspension, retry and wait failure\n";
     std::cout<<"PASS upstream present-mode selection, deferred/equivalent-mode rebuilds and OHOS park/restore/failure\n";
     std::cout<<"MobileGL actual-present propagation PASS: production renderer/backend/EGL/sequence\n";
     return 0;

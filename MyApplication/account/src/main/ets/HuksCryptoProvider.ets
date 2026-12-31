@@ -43,6 +43,13 @@ const TAG_BYTES = 16;
 //  Provider
 // ============================================================
 
+// 只有系统存在性查询明确返回 false 才产生此类型。业务不得通过错误文字推断是否缺钥。
+export class MissingStoredKeyError extends Error {
+  constructor() {
+    super('加密记录的原密钥不存在，请恢复原配置；不能重新生成密钥解密');
+  }
+}
+
 export class HuksAesGcm256Provider implements CryptoProvider {
   /** 相同alias的并发首次初始化共用执行者；系统禁止覆写参数另覆盖跨进程竞态。 */
   private static initializing: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
@@ -107,6 +114,22 @@ export class HuksAesGcm256Provider implements CryptoProvider {
     }
   }
 
+  /**
+   * 仅用于签名保险库在官方材料已重新核实后交接。普通首次写入可以复用并发创建的
+   * 同名密钥，缺钥恢复却必须让出给原密钥的恢复者，禁止改写或采用其密钥。
+   */
+  async createMissingSigningKey(beforeGenerate: () => void): Promise<void> {
+    if (this.keyAlias_ !== 'amcl_sideload_signing_v1') throw new Error('不属于签名保险库');
+    if (await this.hasExistingKey() || HuksAesGcm256Provider.initializing.has(this.keyAlias_)) {
+      throw new Error('签名密钥状态已变化，请重新核实');
+    }
+    beforeGenerate();
+    this._availableCache = null;
+    // generateKey 的 HUKS_TAG_KEY_OVERRIDE=false 处理查询后到达的跨进程竞争。
+    await this.generateKey();
+    this._availableCache = true;
+  }
+
   /** 二次确认缺失后创建，不覆写选项保证另一个进程先创建也不会破坏它的密钥。 */
   private async createMissingKey(): Promise<boolean> {
     if (await this.hasKey()) return true;
@@ -168,9 +191,9 @@ export class HuksAesGcm256Provider implements CryptoProvider {
   }
 
   async decrypt(blob: EncryptedBlob): Promise<string> {
-    if (!(await this.hasExistingKey())) {
-      throw new Error('加密记录的原密钥不存在，请恢复原配置；不能重新生成密钥解密');
-    }
+    const present = await this.hasExistingKey();
+    if (present === false) throw new MissingStoredKeyError();
+    if (present !== true) throw new Error('系统密钥状态暂不可用');
     let nonce = decodeStandardBase64(blob.iv);
     let ct = decodeStandardBase64(blob.ciphertext);
     let tag = decodeStandardBase64(blob.tag);

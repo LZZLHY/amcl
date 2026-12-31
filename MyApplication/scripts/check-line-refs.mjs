@@ -19,8 +19,10 @@ import url from 'node:url';
 
 const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
 
-const SCAN_FILES = process.argv.slice(2).length
-  ? process.argv.slice(2)
+// 严格模式是开关，单独传入时仍扫描默认清单。缺少指定输入必须明确失败。
+const inputs = process.argv.slice(2).filter(value => value !== '--strict');
+const SCAN_FILES = inputs.length
+  ? inputs
   : [
       'docs/ROADMAP.md',
       'docs/security-signing.md',
@@ -96,12 +98,14 @@ function resolveRef(refPath) {
 let totalRefs = 0;
 const findings = { STALE: [], SOFTSTALE: [], MISS: [], OOR: [], OK: [] };
 
+let scanned = 0;
 for (const f of SCAN_FILES) {
-  const abs = path.join(ROOT, f);
+  const abs = path.resolve(ROOT, f);
   if (!fs.existsSync(abs)) {
-    console.warn(`[SKIP] ${f} not found`);
+    console.error(`[MISSING] ${f} not found`);
     continue;
   }
+  scanned++;
   const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -169,7 +173,7 @@ for (const f of SCAN_FILES) {
 const totalIssues = findings.STALE.length + findings.SOFTSTALE.length + findings.MISS.length + findings.OOR.length;
 
 console.log(`\n=== Line-Reference Check (v2) ===\n`);
-console.log(`Scanned files: ${SCAN_FILES.length}`);
+console.log(`Scanned files: ${scanned}`);
 console.log(`Total refs: ${totalRefs}`);
 console.log(`  OK:        ${findings.OK.length}`);
 console.log(`  SOFTSTALE: ${findings.SOFTSTALE.length}  (keyword found but >2 lines from ref)`);
@@ -195,5 +199,5 @@ for (const sev of ['STALE', 'OOR', 'MISS', 'SOFTSTALE']) {
 //   STALE / MISS / SOFTSTALE 是启发式，可能误报，默认仅警告。
 //   --strict 让 STALE 也变硬错误（CI 用）。
 const strict = process.argv.includes('--strict');
-const exitErr = (findings.OOR.length > 0) || (strict && findings.STALE.length > 0) ? 1 : 0;
+const exitErr = scanned !== SCAN_FILES.length || scanned === 0 || (findings.OOR.length > 0) || (strict && findings.STALE.length > 0) ? 1 : 0;
 process.exit(exitErr);

@@ -105,26 +105,36 @@ public class LaunchConfig {
         }
         if (start < 0) return null;
         StringBuilder sb = new StringBuilder();
-        for (int i = start; i < json.length(); i++) {
-            char ch = json.charAt(i);
-            if (ch == '\\' && i + 1 < json.length()) {
-                char next = json.charAt(i + 1);
-                if (next == '"') { sb.append('"'); i++; }
-                else if (next == '\\') { sb.append('\\'); i++; }
-                else if (next == 'n') { sb.append('\n'); i++; }
-                else if (next == 't') { sb.append('\t'); i++; }
-                else if (next == 'u' && i + 5 < json.length()) {
-                    String hex = json.substring(i + 2, i + 6);
-                    sb.append((char) Integer.parseInt(hex, 16));
-                    i += 5;
-                } else { sb.append(ch); }
-            } else if (ch == '"') {
-                break;
-            } else {
-                sb.append(ch);
+        readString(json, start, sb);
+        return sb.toString();
+    }
+
+    /** 标量和数组都按 JSON 字符串解码一次，返回结束引号后的下标。 */
+    private static int readString(String json, int start, StringBuilder out) {
+        int i = start;
+        while (i < json.length()) {
+            char ch = json.charAt(i++);
+            if (ch == '"') return i;
+            if (ch != '\\') {
+                out.append(ch);
+                continue;
+            }
+            char next = json.charAt(i++);
+            switch (next) {
+                case '"': case '\\': case '/': out.append(next); break;
+                case 'b': out.append('\b'); break;
+                case 'f': out.append('\f'); break;
+                case 'n': out.append('\n'); break;
+                case 'r': out.append('\r'); break;
+                case 't': out.append('\t'); break;
+                case 'u':
+                    out.append((char) Integer.parseInt(json.substring(i, i + 4), 16));
+                    i += 4;
+                    break;
+                default: throw new IllegalArgumentException("Invalid launch string escape");
             }
         }
-        return sb.toString();
+        throw new IllegalArgumentException("Unclosed launch string");
     }
 
     private static boolean extractBoolean(String json, String key) {
@@ -158,23 +168,8 @@ public class LaunchConfig {
             if (qStart < 0) break;
             // 解析字符串值
             StringBuilder sb = new StringBuilder();
-            int j = qStart + 1;
-            while (j < arrayContent.length()) {
-                char ch = arrayContent.charAt(j);
-                if (ch == '\\' && j + 1 < arrayContent.length()) {
-                    char next = arrayContent.charAt(j + 1);
-                    if (next == '"') { sb.append('"'); j += 2; }
-                    else if (next == '\\') { sb.append('\\'); j += 2; }
-                    else if (next == 'n') { sb.append('\n'); j += 2; }
-                    else if (next == 'u' && j + 5 < arrayContent.length()) {
-                        sb.append((char) Integer.parseInt(arrayContent.substring(j + 2, j + 6), 16));
-                        j += 6;
-                    } else { sb.append(ch); j++; }
-                } else if (ch == '"') { j++; break; }
-                else { sb.append(ch); j++; }
-            }
+            i = readString(arrayContent, qStart + 1, sb);
             items.add(sb.toString());
-            i = j;
         }
         return items.toArray(new String[0]);
     }

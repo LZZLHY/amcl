@@ -361,7 +361,8 @@ export async function initializeGameProcess(context: common.UIAbilityContext,
   activityId: number = 0, launchMeta?: LedgerBeginMeta, isCurrent?: () => boolean): Promise<void> {
   configureLedgerMaintenanceOwner(false);
   DiagnosticPolicy.configure(ProductBuildProfile.developerDiagnostics, testNapi.getDiagnosticCapabilities());
-  DistributionPolicy.configure(ProductBuildProfile.storeChannel ? DistributionChannel.Store : DistributionChannel.Sideload);
+  DistributionPolicy.configure(ProductBuildProfile.storeChannel ? DistributionChannel.Store : DistributionChannel.Sideload,
+      context.applicationInfo?.appDistributionType);
   if (isCurrent !== undefined && !isCurrent()) throw new Error('游戏进程初始化已取消');
   setLedgerScopeSink(new EntryLedgerScopeSink());
   // 快照通过后才有可承认的本局身份，此处打开会话scope。更早的进程创建/快照失败

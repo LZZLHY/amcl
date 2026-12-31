@@ -4,6 +4,7 @@
  * 文件、账户与进程边界沿既有布局fixture隔离；不把这些宿主测试称为真实consumer Ready。
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 import { fixture } from './lib/game-layout-fixture.mjs';
@@ -79,7 +80,7 @@ const injected = recovery.applyVulkanSurfaceRecovery(['-ea',
 assert.deepEqual(injected, ['-ea', '-Dfabric.addMods=/opt/other.jar:' + recovery.vulkanRecoveryPath('/test')]);
 assert.deepEqual(recovery.applyVulkanSurfaceRecovery(injected, '/test', '0.19.5'), injected);
 
-const builderLoad = makePureEtsLoader({
+const environment = {
   '@kit.CoreFileKit': { fileIo: {
     mkdirSync: () => { diagnosticDirectoryWrites++; }, statSync: () => ({ size: 0 }),
   } },
@@ -91,7 +92,7 @@ const builderLoad = makePureEtsLoader({
     '@kit.CryptoArchitectureKit': {}, '../download/DownloadManager': {}, '../download/SourceProber': {},
     './MavenSpecBuilder': {},
   })('feature_core/src/main/ets/modloader/MavenUtils.ets').parseLibraryPathGav },
-  commons: { ActivityLogger: Logger, DiagnosticPolicy: { isDeveloperBuild: () => false }, isMcVersionAtLeast: () => false,
+  commons: { evidenceTextDigest: text => createHash('sha256').update(text).digest('hex'), ActivityLogger: Logger, DiagnosticPolicy: { isDeveloperBuild: () => false }, isMcVersionAtLeast: () => false,
     // 本套件不访问设备CPU；显式提供“未知”事实，CPU参数装配仍执行生产模块。
     collectHostCpuInfo: () => ({ model: '', abi: 'arm64-v8a', logicalIds: [], topology: '', physicalCount: 0, packageCount: 0 }),
     ...load('commons/src/main/ets/utils/JvmArgumentTokens.ets'),
@@ -104,7 +105,8 @@ const builderLoad = makePureEtsLoader({
     profile: snapshotVulkan ? 'minecraft-vulkan' : 'mobilegl', requirementId: snapshotVulkan ? selected[4] : '',
     legacyGlBackendMarker: '', decision: { backendId: 'mobileglues', logLine: 'graph fixture' },
   }), serializeGraphicsPlan: () => 'graph-fixture' },
-});
+};
+const builderLoad = makePureEtsLoader(environment);
 const { LaunchProfileBuilder } = builderLoad('launch/src/main/ets/LaunchProfileBuilder.ets');
 function build(custom = '', resolutionPercent = 0) {
   parses = 0;
@@ -234,3 +236,24 @@ for (const change of [ticket => { ticket.version = 'other-instance'; },
   finally { f.disk.close(); }
 }
 console.log('PASS private snapshot: schema3 version/contract mismatch rejected before side effects, valid launch retained');
+
+// 复用真实装配器。选好同一个实例之后只改其库集，旧能力与历史均不能进入新参数。
+{
+  const { graphicsInstallation }=builderLoad('launch/src/main/ets/GraphicsInstallation.ets');
+  snapshotVulkan=false;
+  graphicsWindowOverride='';
+  exactGame='26.4.1';
+  libraries=['org/lwjgl/lwjgl-sdl/3.4.2/lwjgl-sdl-3.4.2.jar'];
+  const {builder}=build();
+  const initial=environment.feature_core.VersionParser.parse();
+  const before=graphicsInstallation('/mc','renamed-instance',initial);
+  builder.setGraphicsEnvironment({installationRevision:before.revision});
+  const same=builder.build();
+  assert.ok(same,builder.getLastBuildError());
+  assert.equal(same.graphicsInstallationRevision,before.revision);
+  assert.equal(same.graphicsInstallationRoot,'/mc');
+  libraries=[...libraries,'unexpected.jar'];
+  assert.equal(builder.build(),null);
+  assert.match(builder.getLastBuildError(),/游戏实例与本次图形准备不一致/);
+}
+console.log('PASS builder refuses a changed installation before profile assembly');

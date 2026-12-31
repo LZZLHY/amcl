@@ -1,3 +1,4 @@
+import { GameContentWindow } from '../window/GameContentWindow';
 import { getDesktopSystemBridge } from '../window/DesktopSystemBridge';
 import { ProductQaGame } from 'entry/ProductQaGame';
 /** 游戏UI与JVM共享经过PID/锁核验的私有进程；初始化失败必须先回传并落盘，再关闭。 */
@@ -199,6 +200,8 @@ export default class GameAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.contentWindow_?.retire();
+    this.contentWindow_ = undefined;
     if (this.closeWindowObservation_!==undefined) { this.closeWindowObservation_(); this.closeWindowObservation_=undefined; }
     // 先解除同步Java等待；窗口销毁和Host停止重复到达也只能取消原代次。
     try { GameDialogRuntime.detach(); }
@@ -246,7 +249,12 @@ export default class GameAbility extends UIAbility {
     }
   }
 
+  // 每次内容装载单独持有身份。替换或销毁先唤醒旧等待者，不能让旧回调接管新窗。
+  private contentWindow_: GameContentWindow | undefined = undefined;
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.contentWindow_?.retire();
+    this.contentWindow_ = undefined;
     const windowGeneration: number = ++this.windowGeneration;
     const startupGeneration: number = this.startupGeneration;
     const task: Promise<void> | undefined = this.startupTask;
@@ -257,16 +265,30 @@ export default class GameAbility extends UIAbility {
         || !this.startupReady || this.startupFailurePending) return;
       this.checkpointStartup_('load-content');
       // 同步抛错和异步回调错误共享原回传协议；已销毁/替换窗口的旧回调不再改变启动状态。
+      const storage = new LocalStorage();
+      const content = new GameContentWindow(storage);
+      this.contentWindow_ = content;
       try {
-        windowStage.loadContent('pages/McGamePage', (err) => {
+        windowStage.loadContent('pages/McGamePage', storage, (err) => {
           if (this.destroyed || windowGeneration !== this.windowGeneration || startupGeneration !== this.startupGeneration) return;
-          if (err.code) {
-            this.failStartup_('游戏页面加载失败，请查看启动日志。', err);
+          if (!content.current()) return;
+          if (err.code || this.startupFailurePending) {
+            content.retire();
+            if (!this.startupFailurePending) this.failStartup_('游戏页面加载失败，请查看启动日志。', err);
             return;
           }
-          if (!this.startupFailurePending) this.checkpointStartup_('page-loaded');
+          try {
+            content.publish(windowStage.getMainWindowSync());
+          } catch (error) {
+            content.retire();
+            this.failStartup_('无法取得本次游戏窗口，请查看启动日志。', error);
+            return;
+          }
+          this.checkpointStartup_('page-loaded');
         });
       } catch (error) {
+        content.retire();
+        if (this.contentWindow_ !== content) return;
         this.failStartup_('游戏页面加载失败，请查看启动日志。', error);
       }
     }).catch((error: Error): void => {
@@ -276,6 +298,8 @@ export default class GameAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.contentWindow_?.retire();
+    this.contentWindow_ = undefined;
     try { GameDialogRuntime.detach(); }
     catch (error) { AppLogger.warn(TAG, 'Game dialog window retirement failed', error, LOG_DOMAIN_LAUNCH); }
     this.windowGeneration++;

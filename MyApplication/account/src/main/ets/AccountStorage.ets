@@ -13,15 +13,16 @@
  * 创建日期：2026-05-09（M1）、M2 Phase B 接入 CryptoProvider
  */
 
-import { ProcessPreferences, LaunchPreferenceStore } from 'commons';
+import { ProcessPreferences, LaunchPreferenceStore, decodeStandardBase64, encodeStandardBase64 } from 'commons';
 import {
   AccountRecord,
+  AccountType,
   EncryptedBlob,
   AccountError,
   ACCOUNT_ERR_INVALID_RECORD,
 } from './Account';
 import { CryptoProvider, PlaintextCryptoProvider } from './CryptoProvider';
-import { HuksAesGcm256Provider } from './HuksCryptoProvider';
+import { HuksAesGcm256Provider, MissingStoredKeyError } from './HuksCryptoProvider';
 
 import { AppLogger } from 'commons';
 import { LOG_DOMAIN_ACCOUNT } from 'commons';
@@ -33,6 +34,19 @@ const KEY_LIST = 'accounts_list';
 const KEY_SELECTED = 'selected_account_id';
 const KEY_RECORD_PREFIX = 'account_';
 const RECORD_KEY_SCOPE = 'record-v1';
+
+// 仅交给账号管理器绑定本轮原件。面板只持有临时编号和本机可见的玩家名。
+export interface MicrosoftRecordSnapshot {
+  id: string;
+  player: string;
+  username: string;
+  body: string;
+  index: string;
+  selection: string;
+  selectionStored: boolean;
+}
+
+const LOGIN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** 一次账号事务中的键更新；缺失value表示删除，所有键共用一次确认提交。 */
 interface ConfirmedAccountPreferenceChange { key: string; value?: string; }
@@ -126,6 +140,11 @@ export class AccountStorage {
 
   // ===== 单个账户记录 =====
 
+  /** 防止新授权在索引尚未恢复时覆盖孤立记录，包含暂时无法解析的旧字节。 */
+  hasRecord(id: string): boolean {
+    return this.pref.getSync(KEY_RECORD_PREFIX + id, ABSENT_VALUE) !== ABSENT_VALUE;
+  }
+
   loadRecord(id: string): AccountRecord | null {
     if (!id || id.length === 0) {
       return null;
@@ -193,6 +212,86 @@ export class AccountStorage {
     if (ownedKey !== undefined) await ownedKey.retireLoginRecordKey();
   }
 
+  /** 旧记录只允许本项目已知的两种密钥范围与规范的加密封装，损坏数据不能转成清理许可。 */
+  private validSealedField(text: string, min: number, max: number): boolean {
+    if (typeof text !== 'string' || text.length > 90 * 1024) return false;
+    const bytes = decodeStandardBase64(text);
+    return bytes.length >= min && bytes.length <= max && encodeStandardBase64(bytes) === text;
+  }
+
+  /** 读取不会触发明文迁移。只接受唯一索引、标准记录 ID 和可辨认的微软玩家身份。 */
+  microsoftSnapshot(id: string): MicrosoftRecordSnapshot | undefined {
+    if (ProcessPreferences.isGameProcess() || !(this.crypto instanceof HuksAesGcm256Provider) || !LOGIN_ID.test(id)) return undefined;
+    const index = this.pref.getSync(KEY_LIST, '') as string;
+    const selected = this.pref.getSync(KEY_SELECTED, ABSENT_VALUE) as string;
+    const selection = selected === ABSENT_VALUE ? '' : selected;
+    const body = this.pref.getSync(KEY_RECORD_PREFIX + id, '') as string;
+    if (typeof body !== 'string' || !body || typeof index !== 'string' || !index || typeof selection !== 'string') return undefined;
+    const ids = JSON.parse(index) as string[];
+    if (!Array.isArray(ids) || !ids.includes(id) || ids.some((key: string): boolean => typeof key !== 'string' || !key) ||
+      new Set<string>(ids).size !== ids.length || (selection.length > 0 && !ids.includes(selection))) return undefined;
+    const record = JSON.parse(body) as AccountRecord;
+    // 公开版只认识下列微软记录字段。带有历史扩展或未知字段时保留原件，不签发移除确认。
+    const fields: string[] = ['version','id','type','username','uuid','createdAt','encrypted',
+      'skinUrl','skinVariant','capeUrl','capeAlias','ownedCapes'];
+    if (!record || Object.keys(record).some((name: string): boolean => !fields.includes(name)) || record.version !== 1 || record.id !== id || record.type !== AccountType.MICROSOFT ||
+      typeof record.username !== 'string' || !/^[A-Za-z0-9_]{1,16}$/.test(record.username) ||
+      typeof record.uuid !== 'string' || !/^([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(record.uuid) ||
+      /^0+$/.test(record.uuid.replace(/-/g, '')) || !Number.isSafeInteger(record.createdAt) || record.createdAt <= 0) return undefined;
+    const sealed = record.encrypted;
+    if (!sealed || (sealed.keyScope !== undefined && sealed.keyScope !== RECORD_KEY_SCOPE) ||
+      !this.validSealedField(sealed.iv, 12, 12) || !this.validSealedField(sealed.tag, 16, 16) ||
+      !this.validSealedField(sealed.ciphertext, 1, 64 * 1024)) return undefined;
+    return { id: id, player: record.uuid.replace(/-/g, '').toLowerCase(), username: record.username,
+      body: body, index: index, selection: selection, selectionStored: selected !== ABSENT_VALUE };
+  }
+
+  /** 只读复核原始字节、索引和选择，不把重新序列化后看似相同的另一份记录当作原件。 */
+  matchesSnapshot(saved: MicrosoftRecordSnapshot): boolean {
+    return !ProcessPreferences.isGameProcess() && this.pref.getSync(KEY_LIST, '') === saved.index &&
+      this.pref.getSync(KEY_SELECTED, ABSENT_VALUE) === (saved.selectionStored ? saved.selection : ABSENT_VALUE) &&
+      this.pref.getSync(KEY_RECORD_PREFIX + saved.id, '') === saved.body;
+  }
+
+  /**
+   * 第一次明确查不到密钥后再走真实解密入口。该入口会独立重查，只有专门的缺钥错误才允许继续。
+   * 既不调用允许生成密钥的 isAvailable，也不把权限、服务、格式、认证错误解释为密钥缺失。
+   */
+  async missingMicrosoftKey(saved: MicrosoftRecordSnapshot): Promise<boolean> {
+    if (!this.matchesSnapshot(saved) || !(this.crypto instanceof HuksAesGcm256Provider)) return false;
+    const record = JSON.parse(saved.body) as AccountRecord;
+    const sealed = record.encrypted;
+    if (!sealed || (sealed.keyScope !== undefined && sealed.keyScope !== RECORD_KEY_SCOPE)) return false;
+    // 固定使用原账号域；禁止由存储内容或测试注入的其他域决定查询的主密钥。
+    const cipher = sealed.keyScope === RECORD_KEY_SCOPE ? this.recordCipher(saved.id) : new HuksAesGcm256Provider();
+    if (await cipher.hasExistingKey() !== false) return false;
+    try {
+      await cipher.decrypt(sealed);
+      return false;
+    } catch (error) {
+      return error instanceof MissingStoredKeyError && this.matchesSnapshot(saved);
+    }
+  }
+
+  /** 仅在管理器的串行队列中使用。保留其他键和值，不注销任何系统密钥。 */
+  async removeMissingMicrosoftConfirmed(saved: MicrosoftRecordSnapshot, current: () => boolean): Promise<void> {
+    const actual = this.microsoftSnapshot(saved.id);
+    if (!actual || !this.matchesSnapshot(saved) ||
+      !current() || !(await this.missingMicrosoftKey(actual)) || !current() || !this.matchesSnapshot(actual)) {
+      throw new AccountError('ACCOUNT_CHANGED', '账号状态已变化，请重新打开账号管理');
+    }
+    const ids = JSON.parse(actual.index) as string[];
+    if ((actual.selection || ids[0]) === saved.id && ids.length > 1) {
+      throw new AccountError('ACCOUNT_CHANGED', '请先选择可用账号');
+    }
+    const changes: ConfirmedAccountPreferenceChange[] = [
+      { key: KEY_RECORD_PREFIX + saved.id },
+      { key: KEY_LIST, value: JSON.stringify(ids.filter((item: string): boolean => item !== saved.id)) }
+    ];
+    if (actual.selection === saved.id) changes.push({ key: KEY_SELECTED, value: '' });
+    await this.commitConfirmed(changes);
+  }
+
   /** 切换账号同样进入Manager写队列，避免失败回滚或删除覆盖用户的新选中态。 */
   async setSelectedIdConfirmed(id: string): Promise<void> {
     await this.commitConfirmed([{ key: KEY_SELECTED, value: id }]);
@@ -240,7 +339,7 @@ export class AccountStorage {
   /** 新授权用的密钥与旧主密钥隔离；别名只由启动器生成的账号 UUID 推导，磁盘不能指定任意别名。 */
   private recordCipher(id: string): HuksAesGcm256Provider {
     if (!(this.crypto instanceof HuksAesGcm256Provider) ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) {
+      !LOGIN_ID.test(id)) {
       throw new AccountError(ACCOUNT_ERR_INVALID_RECORD, '独立凭据记录的身份无效');
     }
     return new HuksAesGcm256Provider('amcl_account_login_' + id.replace(/-/g, ''));

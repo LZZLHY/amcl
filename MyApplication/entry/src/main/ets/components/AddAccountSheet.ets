@@ -2,10 +2,11 @@
 import { ImmersiveTitleScaffold } from './ImmersiveTitleScaffold';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { AppIconName, ThemeColors, DistributionPolicy } from 'commons';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { AppIconName, ThemeColors, DistributionPolicy, MSA_DISPLAY_NAME } from 'commons';
 import { getTaskActivityOwner, reserveTaskActivityId, ActivityCategory, ActivityStatus } from 'feature_core';
 import { getAccountManager, MicrosoftAccount, completeMicrosoftLogin, MicrosoftOAuth, RealHttpClient,
-  OAuthError, MinecraftAuthError } from 'account';
+  OAuthError, MinecraftAuthError, MicrosoftLoginTarget, AccountError } from 'account';
 import { AddAccountActions } from '../runtime/AccountSheetActions';
 import { LauncherSkillBus, SkillFields } from '../launcherskill/LauncherSkillBus';
 import { AppIcon } from './AppIcon';
@@ -19,6 +20,18 @@ export struct AddAccountSheet {
   onActionsReady?: (actions: AddAccountActions) => void;
   onPlayerLoginOutcome?: (ref: string, state: string, accountId: string) => void;
   onPlayerLoginPhase?: (ref: string, phase: string) => void;
+  // 仅用户刚点过“重新登录”时直接请求设备码。来自动作目录的请求仍由同一登录操作接管。
+  loginTarget?: MicrosoftLoginTarget;
+  startOnOpen: boolean = false;
+  @State private remaining_: number = 0;
+  @State private copied_: boolean = false;
+  @State private copying_: boolean = false;
+  @State private opening_: boolean = false;
+  @State private codeExpired_: boolean = false;
+  @State private contentWidth_: number = 0;
+  @State private compactHeight_: boolean = false;
+  private expires_: number = 0;
+  private clock_: number = -1;
   @State private busy: boolean = false;
   @State private address: string = '';
   @State private userCode: string = '';
@@ -33,6 +46,12 @@ export struct AddAccountSheet {
 
   aboutToAppear(): void {
     this.live_ = true;
+    if (this.startOnOpen) {
+      const generation = this.epoch_;
+      setTimeout((): void => {
+        if (this.live_ && generation === this.epoch_ && !this.busy) this.startMicrosoftLogin();
+      }, 0);
+    }
     const actions: AddAccountActions = {
       login: async (provider: string): Promise<boolean> => provider === 'microsoft' && this.startMicrosoftLogin()
     };
@@ -52,6 +71,7 @@ export struct AddAccountSheet {
   aboutToDisappear(): void {
     LauncherSkillBus.unbind('playerForm', this);
     this.live_ = false;
+    this.clearCode_();
     if (!this.saving_) this.cancel_();
   }
 
@@ -59,6 +79,7 @@ export struct AddAccountSheet {
   private startMicrosoftLogin(): boolean {
     if (this.busy || !this.live_) return false;
     this.busy = true;
+    this.codeExpired_ = false;
     this.started_ = reserveTaskActivityId();
     this.errorMsg = '';
     this.statusMsg = '正在向 Microsoft 请求登录码…';
@@ -91,8 +112,7 @@ export struct AddAccountSheet {
     const ref = this.loginIntent_;
     this.loginIntent_ = '';
     this.statusMsg = '';
-    this.userCode = '';
-    this.address = '';
+    this.clearCode_();
     this.busy = false;
     this.saving_ = false;
     this.errorMsg = state === 'failed' ? message : '';
@@ -106,25 +126,39 @@ export struct AddAccountSheet {
     const active = (): boolean => this.live_ && epoch === this.epoch_;
     try {
       const oauth = new MicrosoftOAuth(new RealHttpClient());
-      const tokens = await oauth.authorizeDevice((address: string, code: string): void => {
+      const tokens = await oauth.authorizeDevice((address: string, code: string, expiresAt: number): void => {
+        if (!active()) return;
+        this.expires_ = expiresAt;
         this.address = address;
         this.userCode = code;
-        this.statusMsg = '等待你在微软页面完成授权…';
+        this.statusMsg = '授权后返回 AMCL';
+        this.tickCode_(epoch);
       }, active, (ms: number): Promise<void> => this.delay_(ms));
       if (!active() || tokens === null) return;
-      this.userCode = '';
-      this.address = '';
-      this.statusMsg = '正在验证 Xbox 身份、Java 版许可和玩家档案…';
+      this.clearCode_();
+      this.statusMsg = '正在验证游戏许可和玩家档案…';
       const args = await completeMicrosoftLogin(tokens, util.generateRandomUUID());
       if (!active()) return;
       this.saving_ = true;
-      await getAccountManager().acceptMicrosoftLogin(MicrosoftAccount.fromInteractiveLogin(args));
-      this.finish_('ready', '已验证 Java 版许可并保存账户', args.id);
+      const id = await getAccountManager().acceptMicrosoftLogin(MicrosoftAccount.fromInteractiveLogin(args),
+        this.loginTarget, active);
+      this.finish_('ready', '已验证游戏许可并保存账号', id);
     } catch (error) {
       if (!active() && !this.saving_) return;
       let message = '未能完成官方登录，请检查网络后重试。';
-      if (this.saving_) message = '正版验证已完成，但设备保存失败，请重试。';
-      else if (error instanceof OAuthError && error.code === 'expired_token') message = '登录码已过期，请重新获取。';
+      // 失败原因只映射为固定文案。姓名、设备码及网络原文不会进入活动历史。
+      if (error instanceof AccountError && error.code === 'PLAYER_MISMATCH') {
+        message = '登录的不是原玩家，请换回原微软账号。原记录已保留。';
+      } else if (error instanceof AccountError && error.code === 'ACCOUNT_CHANGED') {
+        message = '账号已变化，请关闭后重新选择。';
+      } else if (error instanceof AccountError && error.code === 'DUPLICATE_PLAYER') {
+        message = '有多条同玩家记录，请先选中要更新的账号。';
+      } else if (error instanceof AccountError && error.code === 'LOGIN_CANCELLED') {
+        this.finish_('cancelled', '已取消登录'); return;
+      } else if (this.saving_) message = '保存失败，原账号已保留，请重试。';
+      else if (error instanceof OAuthError && error.code === 'expired_token') {
+        this.codeExpired_ = true; message = '登录码已过期，重新获取即可。';
+      }
       else if (error instanceof OAuthError && error.code === 'access_denied') message = '你已拒绝本次授权。';
       else if (error instanceof MinecraftAuthError) {
         if (error.stage === 'license' && error.code === 'not_premium') message = '此账户没有有效的 Minecraft Java 版游戏许可。';
@@ -138,162 +172,229 @@ export struct AddAccountSheet {
     if (this.live_) this.onSuccess();
   }
 
-  /** 不将登录码拼入地址。仅允许打开授权接口校验过的微软 HTTPS 页面。 */
-  private async openMicrosoft_(): Promise<void> {
-    const context = AppStorage.get<common.UIAbilityContext>('uiAbilityContext');
-    if (!context || !this.address || DistributionPolicy.isStore()) return;
-    const epoch = this.epoch_;
-    try { await context.startAbility({ action: 'ohos.want.action.viewData', uri: this.address }); }
-    catch (_) {
-      if (this.live_ && this.busy && epoch === this.epoch_) this.errorMsg = '请在浏览器中手动打开上方微软网址。';
+  /** 切号、取消、返回、换码和校验阶段均立即撤下旧码，绝不读取或清空用户原有的剪贴板。 */
+  private clearCode_(): void {
+    if (this.clock_ >= 0) clearTimeout(this.clock_);
+    this.clock_ = -1;
+    this.userCode = '';
+    this.address = '';
+    this.remaining_ = 0;
+    this.expires_ = 0;
+    this.copied_ = false;
+    this.copying_ = false;
+    this.opening_ = false;
+  }
+
+  private tickCode_(epoch: number): void {
+    if (!this.live_ || !this.busy || epoch !== this.epoch_ || !this.userCode) return;
+    const left = this.expires_ - Date.now();
+    if (left <= 0 || !Number.isFinite(left)) {
+      this.epoch_++;
+      this.wake_?.();
+      this.codeExpired_ = true;
+      this.finish_('failed', '登录码已过期，重新获取即可。');
+      return;
     }
+    this.remaining_ = Math.ceil(left / 1000);
+    this.clock_ = setTimeout((): void => { this.tickCode_(epoch); }, Math.min(1000, left));
+  }
+
+  private clockText_(): string {
+    const seconds = this.remaining_ % 60;
+    return Math.floor(this.remaining_ / 60).toString() + ':' + (seconds < 10 ? '0' : '') + seconds.toString();
+  }
+
+  /** 仅此页面的本人点按可复制。原样写入，禁止跨设备共享，不向日志、技能或历史暴露实际内容。 */
+  private async copyCode_(open: boolean): Promise<void> {
+    const epoch = this.epoch_;
+    if (!this.live_ || !this.busy || this.copying_ || this.opening_ || !this.userCode || this.saving_) return;
+    if (Date.now() >= this.expires_) { this.tickCode_(epoch); return; }
+    this.copying_ = true;
+    this.errorMsg = '';
+    const code = this.userCode;
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, code);
+      const property = data.getProperty();
+      property.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+      data.setProperty(property);
+      await pasteboard.getSystemPasteboard().setData(data);
+      if (!this.live_ || epoch !== this.epoch_ || this.userCode !== code) return;
+      if (Date.now() >= this.expires_) { this.tickCode_(epoch); return; }
+      this.copied_ = true;
+      if (open) await this.openMicrosoft_();
+    } catch (_) {
+      if (this.live_ && epoch === this.epoch_ && this.userCode === code) {
+        this.copied_ = false;
+        this.errorMsg = '复制失败，请在微软页面手动输入上方登录码。';
+      }
+    } finally {
+      if (epoch === this.epoch_) this.copying_ = false;
+    }
+  }
+
+  /** 只打开微软原始 HTTPS 地址，不携带登录码、令牌或远程消息参数。商店产品保留手动输入。 */
+  private async openMicrosoft_(): Promise<void> {
+    if (!this.live_ || !this.busy || !this.userCode || !this.address || this.opening_ || DistributionPolicy.isStore() ||
+        !/^https:\/\/(www\.)?microsoft\.com\/(link|devicelogin)\/?$/i.test(this.address) ||
+        Date.now() >= this.expires_) return;
+    const context = AppStorage.get<common.UIAbilityContext>('uiAbilityContext');
+    if (!context) { this.errorMsg = '请在浏览器中手动打开上方微软网址。'; return; }
+    const epoch = this.epoch_;
+    this.opening_ = true;
+    try {
+      await context.startAbility({ action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: this.address });
+    }
+    catch (_) {
+      if (this.live_ && this.busy && epoch === this.epoch_ && this.userCode) this.errorMsg = '请在浏览器中手动打开上方微软网址。';
+    } finally {
+      if (epoch === this.epoch_) this.opening_ = false;
+    }
+  }
+
+  /** 以面板实际可用宽度为准。中号居中窗口和矮横屏给登录码与操作各留一列。 */
+  private twoColumns_(): boolean {
+    return this.contentWidth_ >= 510 || (this.compactHeight_ && this.contentWidth_ >= 448);
+  }
+
+  private loginTitle_(): string {
+    if (!this.loginTarget) return '微软登录';
+    if (this.userCode && this.compactHeight_ && this.contentWidth_ >= 400) return '重新登录 · ' + this.loginTarget.username;
+    return '重新登录';
   }
 
   build() {
     Column() {
-      ImmersiveTitleScaffold({ title: '登录微软账户', theme: this.theme, modal: false, showBack: false,
-        showClose: true, closeEnabled: !this.saving_, surfaceColor: this.theme.bgSecondary, closeLabel: '关闭添加账户', closeId: 'add-account-close',
+      ImmersiveTitleScaffold({ title: this.loginTitle_(), theme: this.theme, modal: false, showBack: false,
+        showClose: true, closeEnabled: !this.saving_, surfaceColor: this.theme.bgSecondary, closeLabel: '关闭微软登录', closeId: 'add-account-close',
         onClose: (): void => { this.requestAccountClose_(); }, content: (): void => { this.LoginContent_(); } })
     }.width('100%').height('100%').backgroundColor(this.theme.bgSecondary)
+    .onAreaChange((_old: Area, area: Area): void => {
+      this.contentWidth_ = Number(area.width);
+      this.compactHeight_ = Number(area.height) < 410;
+    })
+  }
+
+  @Builder
+  private MicrosoftMark_() {
+    Column({ space: 2 }) {
+      Row({ space: 2 }) {
+        Column().width(13).height(13).backgroundColor('#F25022')
+        Column().width(13).height(13).backgroundColor('#7FBA00')
+      }
+      Row({ space: 2 }) {
+        Column().width(13).height(13).backgroundColor('#00A4EF')
+        Column().width(13).height(13).backgroundColor('#FFB900')
+      }
+    }.width(44).height(44).justifyContent(FlexAlign.Center).borderRadius(12).backgroundColor('#FFFFFF')
+  }
+
+  @Builder
+  private TitleBlock_() {
+    Row({ space: 12 }) {
+      this.MicrosoftMark_()
+      Column({ space: 3 }) {
+        Text(this.loginTarget ? this.loginTarget.username : 'Microsoft')
+          .fontWeight(FontWeight.Bold).fontSize(19).fontColor(this.theme.textPrimary)
+          .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('授权应用 · ' + MSA_DISPLAY_NAME).fontSize(13).fontColor(this.theme.textSecondary)
+          .width('100%')
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%')
+  }
+
+  /** 整块登录码均可点，短码单行自适应。异常长的合法码允许换行，复制内容不插入空格。 */
+  @Builder
+  private CodeBlock_() {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 7 }) {
+        Row({ space: 6 }) {
+          Text('一次性登录码').fontSize(13).fontColor(this.theme.textSecondary).layoutWeight(1)
+          AppIcon({ name: AppIconName.Time, iconSize: 14, color: this.theme.textSecondary })
+          Text(this.clockText_()).fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor(this.remaining_ < 60 ? this.theme.warningText : this.theme.textSecondary)
+        }.width('100%')
+        Text(this.userCode).fontFamily('monospace').fontSize(34).fontWeight(FontWeight.Bold)
+          .letterSpacing(1).fontColor(this.theme.textPrimary).width('100%')
+          .textAlign(TextAlign.Center).maxLines(this.userCode.length <= 10 && this.contentWidth_ >= 250 ? 1 : 3)
+          .minFontSize(15).maxFontSize(34).wordBreak(WordBreak.BREAK_ALL)
+        Row({ space: 5 }) {
+          AppIcon({ name: this.copied_ ? AppIconName.Check : AppIconName.Copy, iconSize: 16,
+            color: this.copied_ ? this.theme.successText : this.theme.actionText })
+          Text(this.copied_ ? '已复制，点按可再复制' : '点按复制登录码')
+            .fontSize(14).fontColor(this.copied_ ? this.theme.successText : this.theme.actionText)
+        }
+      }.width('100%').padding({ left: 16, right: 16, top: 13, bottom: 13 })
+    }.width('100%').padding(0).backgroundColor(this.theme.primaryLight).borderRadius(18)
+      .id('msa-copy-code').enabled(!this.copying_ && !this.opening_)
+      .accessibilityText(this.copied_ ? '已复制，再次复制登录码' : '复制登录码')
+      .onClick((): void => { this.copyCode_(false); })
+  }
+
+  @Builder
+  private CodeActions_() {
+    Column({ space: 10 }) {
+      if (!DistributionPolicy.isStore()) {
+        Button() {
+          Text(this.copied_ ? '打开微软登录页' : '复制并打开微软登录页')
+            .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textOnPrimary)
+            .maxLines(1).minFontSize(13).maxFontSize(16).textAlign(TextAlign.Center)
+        }.width('100%').height(48).padding({ left: 10, right: 10 })
+          .backgroundColor(this.theme.actionPrimary)
+          .enabled(!this.copying_ && !this.opening_).id('msa-copy-open')
+          .onClick((): void => { if (this.copied_) this.openMicrosoft_(); else this.copyCode_(true); })
+      }
+      Text(this.address).fontSize(14).fontColor(this.theme.actionText).width('100%')
+        .textAlign(TextAlign.Center).copyOption(CopyOptions.LocalDevice)
+        .onClick((): void => { this.openMicrosoft_(); })
+      Text('请核对 ' + MSA_DISPLAY_NAME + '，勿分享登录码。')
+        .fontSize(13).fontColor(this.theme.textSecondary).width('100%').textAlign(TextAlign.Center)
+    }.width('100%')
   }
 
   @Builder
   private LoginContent_() {
     Scroll() {
-      Column({ space: 18 }) {
-        if (!this.busy) {
-          this.MicrosoftHero()
-          Text('启动游戏前需联网验证 Java 版游戏许可。旧版用户请重新授权，原存档和旧账户数据保留在设备上。')
-            .fontSize(15).fontColor(this.theme.textSecondary).width('100%')
-        } else {
-          if (this.userCode.length > 0) {
-            Column({ space: 12 }) {
-              Text('在微软官网输入登录码').fontSize(18).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
-              Text(this.address).fontSize(15).fontColor(this.theme.actionText)
-              Text(this.userCode).fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.theme.textPrimary)
-              Text('仅在你主动发起登录时使用，核对应用为 AMCL Launcher。请勿分享登录码或在其他网站输入。')
-                .fontSize(14).fontColor(this.theme.textSecondary).width('100%')
-              if (!DistributionPolicy.isStore()) {
-                Button('在浏览器中打开微软登录页').width('100%').height(46)
-                  .backgroundColor(this.theme.actionPrimary).fontColor(this.theme.textOnPrimary)
-                  .onClick((): void => { this.openMicrosoft_(); })
-              }
-            }.width('100%').padding(18).borderRadius(16).backgroundColor(this.theme.bgCard)
+      Column({ space: 15 }) {
+        if (!this.compactHeight_ || !this.userCode.length) {
+          this.TitleBlock_()
+        }
+        if (this.userCode.length > 0) {
+          if (this.twoColumns_()) {
+            Row({ space: 18 }) {
+              Column() { this.CodeBlock_() }.layoutWeight(1)
+              Column() { this.CodeActions_() }.layoutWeight(1)
+            }.width('100%').alignItems(VerticalAlign.Center)
+          } else {
+            this.CodeBlock_()
+            this.CodeActions_()
           }
-          Text(this.statusMsg).fontSize(15).fontColor(this.theme.textSecondary)
-          if (!this.saving_) {
-            Button('取消登录').backgroundColor(this.theme.bgCard).fontColor(this.theme.actionText)
-              .onClick((): void => { this.cancel_(); })
-          }
+        } else if (!this.busy) {
+          Text(this.loginTarget ? '使用原微软账号，存档和设置会保留。' : '使用拥有 Minecraft Java 版的微软账号。')
+            .fontSize(15).fontColor(this.theme.textPrimary).width('100%')
+          Button(this.codeExpired_ ? '重新获取登录码' : (this.errorMsg ? '重试' : '获取登录码'))
+            .width('100%').height(48).fontSize(16).fontWeight(FontWeight.Medium)
+            .backgroundColor(this.theme.actionPrimary).fontColor(this.theme.textOnPrimary)
+            .onClick((): void => { this.startMicrosoftLogin(); }).id('msa-get-code')
         }
         if (this.errorMsg.length > 0) {
-          Text(this.errorMsg).fontSize(15).fontColor(this.theme.warningText).width('100%')
+          Text(this.errorMsg).fontSize(14).fontColor(this.theme.warningText).width('100%')
         }
-        Text('AMCL 是独立的第三方启动器，未经 Mojang 或 Microsoft 批准，与其无关联。')
-          .fontSize(13).fontColor(this.theme.textSecondary).width('100%')
-      }.width('100%').padding({ left: 20, right: 20, top: 12, bottom: 24 + this.bottomSafeHeight })
-    }.layoutWeight(1).width('100%').align(Alignment.Top)
-  }
-
-  @Builder
-  MicrosoftHero() {
-    Column({ space: 14 }) {
-      // 上半：logo + 标题 + 描述
-      Row({ space: 12 }) {
-        // 4 色微软 logo
-        Stack() {
-          Column()
-            .width(48)
-            .height(48)
-            .borderRadius(12)
-            .backgroundColor('#FFFFFF')
-          this.MicrosoftLogo();
-        }
-        .width(48)
-        .height(48)
-
-        Column({ space: 4 }) {
+        if (this.busy) {
           Row({ space: 8 }) {
-            Text('微软正版账户')
-              .fontSize(17)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.theme.textPrimary)
-            Row() {
-              Text('官方授权')
-                .fontSize(10)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.theme.actionText)
+            LoadingProgress().width(18).height(18).color(this.theme.actionText)
+            Text(this.statusMsg).fontSize(14).fontColor(this.theme.textSecondary).layoutWeight(1)
+            if (!this.saving_) {
+              Button('取消').height(44).constraintSize({ minWidth: 64 }).fontSize(14).fontColor(this.theme.textPrimary)
+                .backgroundColor(this.theme.bgCard).onClick((): void => { this.cancel_(); }).id('msa-cancel')
             }
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .backgroundColor(this.theme.bgElevated)
-            .borderRadius(6)
-          }
-          .alignItems(VerticalAlign.Center)
-          Text('在微软官网授权，并验证 Java 版游戏许可')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.theme.textSecondary)
-            .maxLines(2)
+          }.width('100%')
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      // 下半：三个 chip
-      Row({ space: 8 }) {
-        this.HeroChip(AppIconName.ResourcePack, '皮肤同步');
-        this.HeroChip(AppIconName.Shader, '披风');
-        this.HeroChip(AppIconName.Game, '联机');
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .padding(16)
-    .borderRadius(16)
-    .linearGradient({
-      angle: 135,
-      colors: [[this.theme.primaryLight, 0.0], [this.theme.bgElevated, 1.0]],
-    })
-    .shadow({
-      radius: 24,
-      color: this.theme.cardShadowColor,
-      offsetX: 0,
-      offsetY: 8,
-    })
-    .onClick(() => { this.startMicrosoftLogin(); })
-  }
-
-  @Builder
-  MicrosoftLogo() {
-    Stack() {
-      // 4x4 网格的 4 色块
-      Column().width(10).height(10).backgroundColor('#F25022')
-        .position({ x: 13, y: 13 })
-      Column().width(10).height(10).backgroundColor('#7FBA00')
-        .position({ x: 25, y: 13 })
-      Column().width(10).height(10).backgroundColor('#00A4EF')
-        .position({ x: 13, y: 25 })
-      Column().width(10).height(10).backgroundColor('#FFB900')
-        .position({ x: 25, y: 25 })
-    }
-    .width(48)
-    .height(48)
-  }
-
-  @Builder
-  HeroChip(icon: AppIconName, label: string) {
-    Row({ space: 5 }) {
-      AppIcon({ name: icon, iconSize: 12, color: this.theme.actionText })
-      Text(label)
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.theme.actionText)
-    }
-    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-    .backgroundColor(this.theme.bgElevated)
-    .borderRadius(8)
-    .alignItems(VerticalAlign.Center)
+        if (!this.busy) {
+          Text('AMCL 为独立第三方启动器，未经 Mojang 或 Microsoft 批准。')
+            .fontSize(12).fontColor(this.theme.textHint).width('100%')
+        }
+      }.width('100%').constraintSize({ maxWidth: 710 })
+        .padding({ left: 18, right: 18, top: this.compactHeight_ ? 6 : 16, bottom: 16 + this.bottomSafeHeight })
+    }.layoutWeight(1).width('100%').align(Alignment.Top)
   }
 }

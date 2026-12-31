@@ -13,7 +13,8 @@ import { applyNativeTheme } from './AppTheme';
 import { DeveloperLoginContent, developerLoginSheetOptions } from './DeveloperLoginContent';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
-import { ThemeColors, ThemeMode, resolveTheme, resolveIsDark, APP_VERSION, DistributionPolicy } from 'commons';
+import { ThemeColors, ThemeMode, resolveTheme, resolveIsDark, DistributionPolicy } from 'commons';
+import { UpdateChecker } from 'update';
 import { LauncherSkillBus } from '../launcherskill/LauncherSkillBus';
 import { SettingsSkillData, settingKeys, settingText, settingFailure } from '../launcherskill/SettingsSkillValues';
 import { PreferenceManager } from 'feature_system';
@@ -236,6 +237,7 @@ export struct SideloadUpdateContent {
   /** 当前真正阻塞项优先；不把网络核实失败冒充账号过期，也不隐藏已派发安装的状态。 */
   private statusTitle(): string {
     const phase = this.viewModel.phase;
+    if (!this.viewModel.working && !this.installationPending() && this.viewModel.recoveryAction === 'runtime') return '请先处理运行时兼容问题';
     if (this.viewModel.runtimeRetired) return '请重新打开更新';
     if (phase === 'verified') return '更新完成';
     if (phase === 'superseded') return '原安装已结束';
@@ -253,7 +255,7 @@ export struct SideloadUpdateContent {
     if (phase === 'preparing-material') return '正在准备更新';
     if (phase === 'transferring') return '正在传送安装包';
     if (!this.viewModel.connectionReady && !this.viewModel.checking) return '调试连接待确认';
-    if (this.viewModel.checking) return '正在检查调试连接';
+    if (this.viewModel.checking) return '正在验证本机调试连接';
     if (phase === 'verifying') return '正在校验安装包';
     if (phase === 'queued') return '安装包排队中';
     if (phase === 'downloading') return '正在下载安装包';
@@ -263,6 +265,7 @@ export struct SideloadUpdateContent {
   /** 一条状态辅文说明下一步；完整错误、账号和连接事实保留在原中段的详情中。 */
   private statusHint(): string {
     const phase = this.viewModel.phase;
+    if (!this.viewModel.working && !this.installationPending() && this.viewModel.recoveryAction === 'runtime') return this.viewModel.message;
     if (this.viewModel.runtimeRetired || phase === 'failed' || phase === 'storage-blocked' ||
       phase === 'awaiting-restart' || phase === 'idle' || phase === 'resolving') return this.viewModel.message;
     if (phase === 'verified') return '已确认运行新版本';
@@ -273,7 +276,10 @@ export struct SideloadUpdateContent {
     if (this.viewModel.needsLogin) return '下载会继续，登录成功后自动返回';
     if (this.viewModel.accountRetry) return this.viewModel.accountMessage;
     if (this.viewModel.signingIssue.length > 0) return this.viewModel.message;
-    if (!this.viewModel.connectionReady) return this.viewModel.checking ? '正在自动发现本机端口' : '返回后自动检查并继续';
+    if (!this.viewModel.connectionReady && !this.viewModel.checking && this.viewModel.connectionRetry &&
+      this.viewModel.connectionMessage.includes('E000003')) return '系统未授权本次连接，请打开开发者选项确认无线调试已开启，返回后再确认新请求';
+    if (!this.viewModel.connectionReady) return this.viewModel.checking ? '请留意系统的设备信任提示，确认后将继续' :
+      this.viewModel.connectionRetry ? '确认调试授权后，点击重新检查即可继续' : '返回后自动检查并继续';
     if (this.viewModel.accountReady) return '完成后会自动安装并重新打开 AMCL';
     return '准备完成后自动继续';
   }
@@ -289,13 +295,14 @@ export struct SideloadUpdateContent {
     if (phase === 'storage-blocked') return '重试读取';
     if (phase === 'dispatch-intent' || phase === 'installing') return '安装中';
     if (this.viewModel.finishing) return phase === 'signing' ? '签名中' : '准备中';
-    if (this.viewModel.recoveryAction === 'runtime') return '前往设置';
+    if (this.viewModel.recoveryAction === 'runtime') return '前往 JDK 管理';
     if (this.viewModel.recoveryAction === 'package') return '重新检查';
     if (this.viewModel.working && this.viewModel.needsLogin) return '登录华为账号';
     if (this.viewModel.working && this.viewModel.accountRetry) return '重新检查登录';
     if (this.viewModel.signingIssue.length > 0 && !this.viewModel.working) return '重试更新';
     if (!this.viewModel.working) return '重试更新';
-    if (!this.viewModel.connectionReady && !this.viewModel.checking) return this.manualPort ? '连接并继续' : '打开设置';
+    if (!this.viewModel.connectionReady && !this.viewModel.checking) return this.manualPort ? '连接并继续' :
+      this.viewModel.connectionRetry ? '重新检查' : '打开设置';
     if (this.viewModel.checking && this.manualPort) return '检查连接中';
     return this.showDownload() ? '下载中' : '准备中';
   }
@@ -328,7 +335,7 @@ export struct SideloadUpdateContent {
     if (this.viewModel.working && this.viewModel.accountRetry) { this.viewModel.checkAccount(); return; }
     if (!this.viewModel.working) { this.viewModel.start(); return; }
     if (!this.viewModel.connectionReady) {
-      if (this.manualPort) this.retryConnection(); else this.viewModel.openDebugSettings();
+      if (this.manualPort || this.viewModel.connectionRetry) this.retryConnection(); else this.viewModel.openDebugSettings();
     }
   }
 
@@ -368,13 +375,15 @@ export struct SideloadUpdateContent {
   @Builder
   private versionComparison() {
     Row({ space: 8 }) {
-      Text(this.versionLabel(this.currentVersion || APP_VERSION))
-        .fontSize(14).fontColor(this.theme.textSecondary).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(this.versionLabel(this.currentVersion || UpdateChecker.currentLabel()))
+        .fontSize(14).minFontSize(10).maxFontSize(14).fontColor(this.theme.textSecondary)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       SymbolGlyph($r('sys.symbol.arrow_right')).fontSize(14).fontColor([this.theme.textSecondary])
-      Text(this.versionLabel(this.viewModel.version || this.params.manifest?.versionName || ''))
+      Text(this.versionLabel(UpdateChecker.versionLabel(this.viewModel.version || this.params.manifest?.versionName || '',
+        this.viewModel.releaseKind ?? this.params.manifest?.releaseKind)))
         .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.theme.actionText)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-    }.width('100%').height(28).flexShrink(0)
+        .minFontSize(10).maxFontSize(14).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+    }.width('100%').height(36).flexShrink(0)
   }
 
   /** 下载采用突出数字和细进度条；容量、速率和百分比均消费同一真实投影。 */
@@ -439,8 +448,8 @@ export struct SideloadUpdateContent {
               .onClick((): void => { this.manualPort = !this.manualPort; })
             Blank()
             if (this.viewModel.connectionRetry) {
-              Button('重新检查').height(40).fontSize(13).backgroundColor(Color.Transparent).fontColor(this.theme.actionText)
-                .enabled(!this.viewModel.checking).onClick((): void => { this.retryConnection(); })
+              Button('打开开发者选项').height(40).fontSize(13).backgroundColor(Color.Transparent).fontColor(this.theme.actionText)
+                .enabled(!this.viewModel.checking).onClick((): void => { this.viewModel.openDebugSettings(); })
             }
           }.width('100%')
           if (this.manualPort) {
@@ -475,7 +484,7 @@ export struct SideloadUpdateContent {
         }
         if (this.viewModel.activityId > 0 && !this.viewModel.working && !this.viewModel.finishing &&
           this.viewModel.phase !== 'dispatch-intent' && this.viewModel.phase !== 'installing') {
-          Button('查看本次更新记录').height(40).width('100%').fontSize(13)
+          Button('查看记录与分享日志').height(40).width('100%').fontSize(13).id('sideload-update-activity')
             .backgroundColor(Color.Transparent).fontColor(this.theme.actionText).onClick((): void => { this.openActivity(); })
         }
       }

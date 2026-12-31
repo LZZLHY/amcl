@@ -20,6 +20,10 @@ public:
         char name[4096];if(sprintf_s(name,"%s/%s",root.c_str(),suffix)<0)return -1;
         return keep(CreateFileA(name,GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_FLAG_WRITE_THROUGH,nullptr));
     }
+    // 退出模块的独立目录入口也要核宿主实际路径。借用锁仍由原 openAuthority 核验。
+    int openFilesDirectory(const char* filesDir)noexcept override {
+        return filesDir && !std::strcmp(filesDir,logical.c_str())?barrier(".local-files-durability.barrier"):-1;
+    }
     int openAuthority(const char* filesDir,int borrowed)noexcept override {
         if(std::strcmp(filesDir,logical.c_str()) || borrowed!=lock || get(lock)==INVALID_HANDLE_VALUE)return -1;
         return barrier(".files-durability.barrier");

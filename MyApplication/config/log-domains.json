@@ -51,6 +51,8 @@
     "PreLaunchCheckSheet": "launch",
     "SessionMarker": "launch",
     "GameSession": "launch",
+    "GameGraphics": "launch",
+    "GraphicsRecovery": "launch",
     "SessionRecovery": "launch",
     "GameDialog": "launch",
     "ModAudio": "launch",

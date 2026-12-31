@@ -1,0 +1,128 @@
+diff --git a/src/video/openharmony/SDL_openharmonyopengl.c b/src/video/openharmony/SDL_openharmonyopengl.c
+--- a/src/video/openharmony/SDL_openharmonyopengl.c
++++ b/src/video/openharmony/SDL_openharmonyopengl.c
+@@ -34,42 +34,61 @@
+ #include "SDL_openharmonyamcl.h"
+ #include "../../events/SDL_windowevents_c.h"
+ #include "SDL_amclgraphicsobservation.h"
+ #include "SDL_amclgraphicsruntime.h"
++#include "drawable_review_abi.h"
+ 
+ /* 观测真实驱动调用本身，辅助 pbuffer 不进入游戏呈现样本。该耗时不是 GPU 执行时间。 */
+ static bool OPENHARMONY_AMCL_ObservedSwap(SDL_VideoDevice *_this, SDL_WindowData *data, EGLint *error)
+ {
+     const AMCL_GraphicsObserverV1 *observer = data->role == OPENHARMONY_WINDOW_PRESENTED ? AMCL_GraphicsObserver() : NULL;
+     const bool sample = AMCL_GraphicsSamplingEnabled(observer);
++    const AmclDrawableReviewV1 *review = data->role == OPENHARMONY_WINDOW_PRESENTED
++        ? AMCL_PresentationReview(&data->presentation) : NULL;
++    const Uint64 stamp = amclReviewValid(review) ? review->read() : 0;
++    /* 此处不在完成后重新选择窗口。换面或几何交接之后的旧提交没有放行新映射的权限。 */
++    const Uint64 token = data->presentation.token;
++    const Uint64 generation = data->presentation.generation;
++    void *const native_window = data->presentation.native_window;
+     const AmclGraphicsRuntimeV1 *runtime = AMCL_GraphicsRuntime();
+     const bool verify = runtime && runtime->structSize >= offsetof(AmclGraphicsRuntimeV1, reserveContext) && runtime->presentSequence;
+     const uint64_t before_present = verify ? runtime->presentSequence() : 0;
+     data->amcl_last_swap_presented = false;
+     const Uint64 before = sample ? SDL_GetTicksNS() : 0;
+     const bool result = SDL_EGL_SwapBuffersWithError(_this, data->egl_surface, error);
+     const Uint64 after_present = verify ? runtime->presentSequence() : 0;
+     data->amcl_last_swap_presented = verify ? after_present > before_present : result;
+-    /* 仅成功呈现且宿主等待确认时读真实drawable。读回失败不拿surface_width补证。
+-     * 此处仍在原current owner线程，且没有另一项EGL/NativeWindow操作在途。 */
++    bool current = !stamp || (result && amclReviewOpen(stamp) && review->read() == stamp);
++    if (!result && stamp) review->invalidate(stamp);
+     if (result && data->amcl_last_swap_presented && data->role == OPENHARMONY_WINDOW_PRESENTED &&
+-        (AMCL_PresentationGeometryFlags(&data->presentation) & 2u)) {
++        (stamp ? amclReviewWaiting(stamp) : (AMCL_PresentationGeometryFlags(&data->presentation) & 2u) != 0)) {
+         EGLint actual_width = 0, actual_height = 0;
+-        if (_this->egl_data->eglQuerySurface(_this->egl_data->egl_display, data->egl_surface, EGL_WIDTH, &actual_width) &&
+-            _this->egl_data->eglQuerySurface(_this->egl_data->egl_display, data->egl_surface, EGL_HEIGHT, &actual_height)) {
+-            AMCL_PresentationObserveDrawable(&data->presentation, actual_width, actual_height, 1u);
++        const bool measured = _this->egl_data->eglQuerySurface(_this->egl_data->egl_display, data->egl_surface,
++                                  EGL_WIDTH, &actual_width) &&
++                              _this->egl_data->eglQuerySurface(_this->egl_data->egl_display, data->egl_surface,
++                                  EGL_HEIGHT, &actual_height);
++        if (!measured) SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "AMCL resolution drawable query failed: 0x%x", _this->egl_data->eglGetError());
++        const bool valid = measured && actual_width > 0 && actual_height > 0;
++        if (!valid) actual_width = actual_height = 0;
++        if (stamp) {
++            current = review->report(native_window, generation, token, stamp,
++                                     actual_width, actual_height, valid ? 1u : 0u) == 1;
+         } else {
+-            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "AMCL resolution drawable query failed: 0x%x", _this->egl_data->eglGetError());
+-            AMCL_PresentationObserveDrawable(&data->presentation, 0, 0, 0u);
++            AMCL_PresentationObserveDrawable(&data->presentation, actual_width, actual_height, valid ? 1u : 0u);
+         }
+     }
+     /* 通知可同步触发窗口销毁，回调之后不再读原窗口数据。 */
+     const bool presented = data->role == OPENHARMONY_WINDOW_PRESENTED && data->amcl_last_swap_presented;
+     if (observer) observer->swapped("SDL3", sample ? SDL_GetTicksNS() - before : 0, result ? 1 : 0, (uint32_t)*error);
+     /* present成功后下一帧acquire仍可能失败；先记真实帧再交回错误，避免把已出帧
+      * 的终局误当首帧前故障。辅助pbuffer永远不通知输入或学习历史。 */
+     if (presented) {
+-        OPENHARMONY_AMCL_NotifyFramePresented();
++        if (current) {
++            OPENHARMONY_AMCL_NotifyFramePresented();
++        } else if (observer && observer->presented) {
++            /* 旧目标交付仅保留进展事实，不能推进新位置的输入时钟。 */
++            observer->presented("SDL3");
++        }
+         ((SDL_VideoData *)_this->internal)->presented_notify++;
+         ((SDL_VideoData *)_this->internal)->presented_swap_success++;
+     }
+     return result;
+@@ -819,8 +838,11 @@
+ /* 只有显式请求绘制目标才能确认事件泵刚提交的新面。单纯查询 VSync 或交换前比对不算。 */
+ bool OPENHARMONY_GLES_ConfirmCachedBinding(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+ {
+     if (!OPENHARMONY_GLES_CurrentMatches(_this, window, context)) return false;
++    /* 显式选择窗口的契约同时包含读、写面。交换只依赖 DRAW，不重复读取 READ。 */
++    if (((SDL_VideoData *)_this->internal)->amcl_nativegl_context &&
++        _this->egl_data->eglGetCurrentSurface(EGL_READ) != window->internal->egl_surface) return false;
+     if (window->internal && window->internal->amcl_unconfirmed_drawable) {
+         window->internal->amcl_unconfirmed_drawable = false;
+     }
+     return true;
+@@ -887,8 +909,10 @@
+ {
+     SDL_WindowData *data = window->internal;
+     data->amcl_last_swap_presented = false;
+     data->amcl_unconfirmed_drawable = false;
++    const AmclDrawableReviewV1 *review = AMCL_PresentationReview(&data->presentation);
++    if (amclReviewValid(review)) review->invalidate(review->read());
+     data->amcl_waiting_for_redraw = true;
+     ++data->amcl_frame_skips;
+     if (data->amcl_frame_skips <= 4 || (data->amcl_frame_skips & (data->amcl_frame_skips - 1)) == 0)
+         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+diff --git a/src/video/openharmony/SDL_amclpresentation.h b/src/video/openharmony/SDL_amclpresentation.h
+--- a/src/video/openharmony/SDL_amclpresentation.h
++++ b/src/video/openharmony/SDL_amclpresentation.h
+@@ -49,8 +49,10 @@
+     /* 按呈现窗口发布SDL真实文本需求。旧宿主无此可选尾部，继续原行为。 */
+     int (*setTextInputDemand)(void *, uint64_t, uint32_t, uint32_t);
+     uint32_t (*peekTextInputDemand)(void);
+     uint64_t (*textInputDemandIdentity)(void);
++    /* 主工程的中立 C 表。旧字段不移动，短表不解引用新尾部。 */
++    const struct AmclDrawableReviewV1 *drawableReview;
+ } AMCL_NativeWindowLeaseBrokerV2;
+ #define AMCL_INPUT_FOREGROUND_BROKER_SIZE \
+     ((uint32_t)(offsetof(AMCL_NativeWindowLeaseBrokerV2, peekInputForeground) + \
+                 sizeof(((AMCL_NativeWindowLeaseBrokerV2 *)0)->peekInputForeground)))
+@@ -82,8 +84,16 @@
+     uint64_t destroyed;
+     uint64_t rejected;
+ } AMCL_PresentationOwner;
+ 
++static inline const struct AmclDrawableReviewV1 *AMCL_PresentationReview(const AMCL_PresentationOwner *owner)
++{
++    const AMCL_NativeWindowLeaseBrokerV2 *broker = owner ? owner->broker : NULL;
++    return owner && owner->token && broker && broker->abiVersion == 2u &&
++        broker->structSize >= offsetof(AMCL_NativeWindowLeaseBrokerV2, drawableReview) + sizeof(broker->drawableReview)
++        ? broker->drawableReview : NULL;
++}
++
+ /* 稳定帧仅做宿主原子flags读取，不查询EGL、不改变尺寸或呈现owner。 */
+ static inline uint32_t AMCL_PresentationGeometryFlags(const AMCL_PresentationOwner *owner)
+ {
+     const AMCL_NativeWindowLeaseBrokerV2 *broker = owner ? owner->broker : NULL;

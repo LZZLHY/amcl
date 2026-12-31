@@ -48,8 +48,15 @@ export function loadActionComponent(relative, name, options = {}) {
   const constants = ast.statements.filter(node => !options.methods && node.kind === compiler.SyntaxKind.VariableStatement)
     .map(node => node.getText(ast)).join('\n');
   // 无障碍等生产AttributeModifier是被测逻辑的一部分，不能在组件抽取时丢掉或用假实现替代。
-  const supportDeclarations = ast.statements.filter(node => !options.methods && node !== owner &&
-    [compiler.SyntaxKind.ClassDeclaration, compiler.SyntaxKind.EnumDeclaration].includes(node.kind))
+  // 通用 TypeScript 将 struct 原位替换为 class 以提取成员。根据声明关键字的原始
+  // 位置只保留真正的辅助类和枚举，避免把同文件其他组件未经转换的 ArkUI 布局混入宿主。
+  const supportDeclarations = ast.statements.filter(node => {
+    if (options.methods || node === owner) return false;
+    if (node.kind === compiler.SyntaxKind.EnumDeclaration) return true;
+    if (!compiler.isClassDeclaration(node)) return false;
+    const keyword = node.getChildren(ast).find(child => child.kind === compiler.SyntaxKind.ClassKeyword);
+    return keyword !== undefined && source.slice(keyword.getStart(ast), keyword.end) === 'class';
+  })
     .map(node => node.getText(ast)).join('\n');
   const printer = compiler.createPrinter();
   // SDK parser会给struct补无源码区间的合成constructor；它不是业务方法，不能用printer拼入宿主类。

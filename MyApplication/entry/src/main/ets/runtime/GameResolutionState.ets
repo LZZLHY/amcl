@@ -16,6 +16,15 @@ export interface GameResolutionState {
   canRequest: boolean;
   virtualWindowManaged: boolean;
   reason: string;
+  /** 可选扩展只说明同一次复查的真实结果。旧版本缺失不能补造已经开放。 */
+  everConfirmed?: boolean;
+  interactive?: boolean;
+  reviewId?: string;
+  /** 画面确认独立于游戏窗口回读。未提供这组扩展的旧版本继续使用原协议。 */
+  drawableConfirmed?: boolean;
+  coordinateState?: string;
+  gameWindowWidth?: number;
+  gameWindowHeight?: number;
 }
 
 export function unavailableGameResolution(): GameResolutionState {
@@ -50,18 +59,49 @@ export function parseGameResolutionState(json: string): GameResolutionState {
     if (data['phase'] === 'confirmed' && (data['actualSource'] === 0 || data['generation'] === '0'
       || (data['actualWidth'] as number) <= 0 || (data['actualHeight'] as number) <= 0
       || data['actualWidth'] !== data['logicalWidth'] || data['actualHeight'] !== data['logicalHeight'])) return unavailableGameResolution();
+    if (data['interactive'] !== undefined && (typeof data['interactive'] !== 'boolean' ||
+      typeof data['everConfirmed'] !== 'boolean' || typeof data['reviewId'] !== 'string' ||
+      !/^\d+$/.test(data['reviewId'] as string) || (data['phase'] === 'confirmed' && data['interactive'] !== true)))
+      return unavailableGameResolution();
+    if (data['coordinateState'] !== undefined || data['drawableConfirmed'] !== undefined ||
+      data['gameWindowWidth'] !== undefined || data['gameWindowHeight'] !== undefined) {
+      const status = data['coordinateState'] as string;
+      if (typeof data['drawableConfirmed'] !== 'boolean' || typeof data['interactive'] !== 'boolean' ||
+        !['compatible', 'observing', 'waiting', 'redraw', 'verified', 'failed'].includes(status) ||
+        !validDimension(data['gameWindowWidth']) || !validDimension(data['gameWindowHeight']) ||
+        (data['gameWindowWidth'] === 0) !== (data['gameWindowHeight'] === 0) ||
+        (data['interactive'] === true && (data['drawableConfirmed'] !== true ||
+          ['waiting', 'redraw', 'failed'].includes(status))) ||
+        (status === 'verified' && (data['gameWindowWidth'] === 0 || data['gameWindowWidth'] !== data['logicalWidth'] ||
+          data['gameWindowHeight'] !== data['logicalHeight'] || data['drawableConfirmed'] !== true))) {
+        return unavailableGameResolution();
+      }
+    }
     return { phase: data['phase'] as string, requestId: data['requestId'] as string, generation: data['generation'] as string,
       requestedPercent: data['requestedPercent'] as number, configuredPercent: data['configuredPercent'] as number,
       displayWidth: data['displayWidth'] as number, displayHeight: data['displayHeight'] as number,
       logicalWidth: data['logicalWidth'] as number, logicalHeight: data['logicalHeight'] as number,
       actualWidth: data['actualWidth'] as number, actualHeight: data['actualHeight'] as number,
       actualSource: data['actualSource'] as number, canRequest: data['canRequest'] as boolean,
-      virtualWindowManaged: data['virtualWindowManaged'] as boolean, reason: data['reason'] as string };
+      virtualWindowManaged: data['virtualWindowManaged'] as boolean, reason: data['reason'] as string,
+      everConfirmed: data['everConfirmed'] === true, interactive: data['interactive'] === true,
+      drawableConfirmed: data['drawableConfirmed'] === true,
+      coordinateState: data['coordinateState'] as string,
+      gameWindowWidth: data['gameWindowWidth'] as number, gameWindowHeight: data['gameWindowHeight'] as number,
+      reviewId: typeof data['reviewId'] === 'string' ? data['reviewId'] as string : '' };
   } catch (_) { return unavailableGameResolution(); }
 }
 
 /** 用户文案按状态表达，具体失败码保留给日志；未确认时不使用“已生效”。 */
 export function gameResolutionMessage(state: GameResolutionState): string {
+  if (state.phase === 'unavailable') return '暂时无法确认画面状态，可重新检查或结束本局';
+  if (state.phase === 'awaiting-drawable' && state.coordinateState === 'failed') {
+    return '游戏窗口坐标未能同步，菜单点击已暂停。可重新检查画面或结束本局';
+  }
+  if (state.phase === 'awaiting-drawable' && state.coordinateState === 'waiting') {
+    return '正在同步游戏窗口，暂时停用菜单点击…';
+  }
+  if (state.phase === 'awaiting-drawable' && state.coordinateState === 'redraw') return '游戏窗口已同步，正在确认新画面…';
   if (state.phase === 'confirmed') return '已生效：' + state.actualWidth + ' × ' + state.actualHeight;
   if (state.phase === 'pending' || state.phase === 'awaiting-drawable') return '正在应用，等待画面确认…';
   if (state.phase === 'restoring') return '未能采用目标尺寸，正在恢复…';

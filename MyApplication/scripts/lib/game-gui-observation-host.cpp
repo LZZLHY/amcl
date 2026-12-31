@@ -78,9 +78,53 @@ void publishWindow(){
     check(api->submitEvent(&event)>=AMCL_INPUT_OK,"real core window identity published");
 }
 #ifndef AMCL_GUI_SYNC_REFERENCE
-std::array<double,19> read(uint32_t source){std::array<double,19> values{};amcl_read_game_gui_for_source(source,1920,1080,"26.4-snapshot-1",values.data(),false);return values;}
+const char* fixtureVersion="26.4-snapshot-1";
+std::array<double,19> read(uint32_t source){std::array<double,19> values{};amcl_read_game_gui_for_source(source,1920,1080,fixtureVersion,values.data(),false);return values;}
 bool until(const std::function<bool()>& predicate,int milliseconds=5000){const auto end=GetTickCount64()+milliseconds;do{if(predicate())return true;Sleep(10);}while(GetTickCount64()<end);return false;}
 std::array<double,19> ready(uint32_t source,bool writable=true){std::array<double,19> values{};check(until([&]{values=read(source);java("runTasks");return values[0]==2 && values[9]==(writable?1:0);}),"real async GUI valid");return values;}
+// 单独进程，启动时不挂 GUI 来源。游戏执行器、Java 绑定、Native worker 和输入上下文均经过真实 JNI。
+std::atomic<uint64_t> visibleReview{AMCL_REVIEW_SERIAL+AMCL_REVIEW_OPEN};
+void clientWindowCases(uint32_t scope) {
+    using Sample=amcl::window::ClientSizeSample;
+    using Job=amcl::window::ClientSizeRequest;
+    static AmclDrawableReviewV1 review{};
+    review.read=[](){return visibleReview.load();};
+    uint64_t serial=0;
+    auto queue=[&](int mode,bool repair){
+        java("windowScenario","(I)V",mode);
+        Job q{++serial,7,visibleReview.load(),scope,1920,1080,repair,&review,repair?14u:0u};
+        Sample unused;
+        check(!amcl::gui::PollClientSize(q,unused),"no cached synchronous window result");
+        check(until([&]{return java("queued","()I")==1;}),"one actual game task without panel");
+        check(!amcl::gui::PollClientSize(q,unused)&&java("queued","()I")==1,"pending window poll coalesced");
+        return q;
+    };
+    auto run=[&](int mode,bool repair){
+        Job q=queue(mode,repair);java("runTasks");Sample out;
+        check(amcl::gui::PollClientSize(q,out),"read only after actual game task");
+        return out;
+    };
+    auto first=run(0,false);
+    check(first.status==Sample::Observed && first.windowId==14 && first.width==1280 && first.height==720 &&
+        first.framebufferWidth==1920 && first.framebufferHeight==1080 && first.guiWidth==480 && first.guiHeight==270,
+        "real read separates logical framebuffer and GUI dimensions");
+    check(run(1,true).status==Sample::Unsupported,"off SDL main thread refused");
+    check(run(2,true).windowId==15,"changed ID never inherits repair");
+    for(int mode=3;mode<=6;mode++)check(run(mode,true).status==Sample::Retry,"stale SDL owner or target refused");
+    check(run(7,true).status==Sample::Observed,"pending resize not duplicated");
+    auto old=queue(0,true);visibleReview+=AMCL_REVIEW_SERIAL;java("runTasks");Sample out;
+    check(!amcl::gui::PollClientSize(old,out),"stale same-size drawable discarded");
+    old=queue(0,true);publishWindow();java("runTasks");
+    check(amcl::gui::PollClientSize(old,out)&&out.status==Sample::Retry,"replaced input context discarded");
+    old=queue(0,true);amcl::gui::CancelClientSize(old.id);java("runTasks");
+    check(java("windowPushes","()I")==0,"no late or foreign repair posted");
+    check(run(8,true).status==Sample::Rejected,"SDL event filter rejection returned");
+    auto queued=run(0,true);
+    check(queued.status==Sample::Queued && queued.width==1280 && run(0,false).width==1280,"queue receipt never implies adoption");
+    java("consumeResize");auto adopted=run(0,false);
+    check(adopted.status==Sample::Observed && adopted.width==1920 && adopted.height==1080 &&
+        java("windowPushes","()I")==2 && java("scale","()I")==4,"only consumed window confirms, options unchanged");
+}
 void liveCases(uint32_t& scope,uint32_t& source){
     auto values=ready(source);check(values[1]==4,"live actual GUI scale");
     // 两来源同revision恢复同值是合法操作。Java仅保最新ACK，Native必须先捕获A真实
@@ -196,7 +240,9 @@ int main(int argc,char** argv){
     });creator.join();
     api=amclInputGetHostApiV1();check(api && api->beginSession(&coreSession)==AMCL_INPUT_OK,"real Core session");publishWindow();
 #ifndef AMCL_GUI_SYNC_REFERENCE
-    uint32_t scope=amcl_game_gui_start_session(1),source=amcl_game_gui_attach_source(scope);check(scope && source,"GUI session/source explicit");
+    uint32_t scope=amcl_game_gui_start_session(1);
+    if(mode=="window"){fixtureVersion="26.4.1";clientWindowCases(scope);}
+    uint32_t source=amcl_game_gui_attach_source(scope);check(scope && source,"GUI session/source explicit");
     if(mode=="live")liveCases(scope,source);
     else if(mode=="old-helper"){auto values=ready(source,false);check(amcl_restore_game_gui_for_source(source,2,static_cast<uint64_t>(values[8]))==0,"old helper observes but cannot scoped restore");}
     else ready(source);

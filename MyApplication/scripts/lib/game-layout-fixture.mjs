@@ -61,7 +61,9 @@ export function fixture() {
       ensureDirSync: path => fs.mkdirSync(path, { recursive: true }), ...io };
     const gamecontrol = {};
     // 布局传输只替换远端许可边界，仍让快照走真实的加密记录存在性检查。
-    const account = { id: 'player', type: 'msa', verifyForLaunch: async () => 1, consumeLaunch: n => { if (n!==1) throw Error("验证序号不符"); } };
+    const account = { id: 'player', uuid: 'initial-player', type: 'msa', consumed: 0,
+      verifyForLaunch: async () => 1, consumeLaunch(n) { if (n!==1) throw Error('验证序号不符'); this.consumed++; } };
+    const identity = { selected: account, stored: account };
     if (pid === 100) {
       prefs('amcl_accounts').putSync('account_player', JSON.stringify({id:'player',type:'msa'}));
       prefs('amcl_accounts').putSync('selected_account_id', 'player');
@@ -82,13 +84,16 @@ export function fixture() {
       '@kit.PerformanceAnalysisKit': { hilog: { info() {}, error() {}, warn() {} } },
       'feature_system': {},
       'account': { AccountType: { MICROSOFT: 'msa' }, getAccountManager: () => ({ init: async () => {},
-        getSelectedForLaunch: () => account, findById: () => account, persistOne: async () => {} }) },
+        getSelectedForLaunch: () => identity.selected, findById: id => identity.stored?.id === id ? identity.stored : undefined,
+        persistOne: async () => {} }) },
       './DesktopFileDrop': { DesktopFileDrop: { clearPrevious: async () => {} } },
       // default布局运输不启用store门控；真实Snapshot仍执行prepare/consume及票据身份检查。
       './GameRunAdmission': { GameRunAdmission: { capture: () => '', assertToken() {}, installTicket() {} } },
     };
     const load = makePureEtsLoader(dependencies);
-    Object.assign(common, load('commons/src/main/ets/utils/PreferenceSnapshot.ets'),
+    // 票据与布局导出共用生产字节写入器，让短写测试经过实际 UTF-8 编码及续写。
+    Object.assign(common, load('commons/src/main/ets/utils/Base64Util.ets'), load('commons/src/main/ets/utils/AtomicFileWriter.ets'),
+      load('commons/src/main/ets/utils/PreferenceSnapshot.ets'),
       load('commons/src/main/ets/utils/ProcessPreferences.ets'), load('commons/src/main/ets/utils/OwnerLayoutSourceRepository.ets'),
       load('commons/src/main/ets/common/Theme.ets'), load('commons/src/main/ets/common/Constants.ets'),
       load('commons/src/main/ets/common/GameLanguages.ets'), load('commons/src/main/ets/utils/ErrorFormat.ets'),
@@ -102,7 +107,7 @@ export function fixture() {
       load('gamecontrol/src/main/ets/LayoutStore.ets'), load('gamecontrol/src/main/ets/LayoutMerge.ets'),
       load('gamecontrol/src/main/ets/GameSessionLayoutRepository.ets'), load('gamecontrol/src/main/ets/LayoutBudget.ets'),
       load('gamecontrol/src/main/ets/LayoutSourceNormalization.ets'));
-    return { pid, load, store: gamecontrol.getLayoutStore(), process: common.ProcessPreferences,
+    return { pid, load, identity, store: gamecontrol.getLayoutStore(), process: common.ProcessPreferences,
       journal: load(ROOT_JOURNAL).GameLayoutJournal, snapshot: load(ROOT_SNAPSHOT).DesktopLaunchSnapshot,
       xmlOpens: () => xmlOpens, sink: () => installedSink };
   }

@@ -43,7 +43,7 @@ function update(flow) {
     const Host=loadActionComponent(folder+'pages/Index.ets','Index',{methods:['bindShellSkills_'],
       globals:{AppStorage:{get:()=>true}},dependencies:{'../launcherskill/LauncherSkillBus':busModule,'../launcherskill/UpdatePackageSelection':receipt,
         '../launcherskill/SupportRoutes':{},'../launcherskill/EvidenceChoiceResult':{},
-        '@kit.ArkTS':{util:{generateRandomUUID:randomUUID}},commons:{DistributionPolicy:{isStore:()=>false}}}});
+        '@kit.ArkTS':{util:{generateRandomUUID:randomUUID}},commons:{DistributionPolicy:{isStore:()=>false,isDesktopInstaller:()=>false,allowSideloadUpdates:()=>true}}}});
     const host=Object.assign(new Host(),{context,startupAlive_:true,launcherInitializationComplete_:true,startupFinished_:true,
       bindLayoutSkill_() {}});
     host.bindShellSkills_();return {host,receipt};
@@ -52,8 +52,9 @@ function update(flow) {
   const Page=loadActionComponent(folder+'pages/SoftwareUpdatePage.ets','SoftwareUpdatePage',{methods:['updateSkill_','skillActive_','importPackage','onPageHide'],
     globals:{AppStorage:{get:()=>true}},dependencies:{'../launcherskill/LauncherSkillBus':busModule,'../launcherskill/SettingsSkillValues':values,
       '../launcherskill/UpdatePackageSelection':receipt,
+      '../sideload/PrivateUpdateTrial':{PrivateUpdateTrial:{available:()=>false}},
       '@kit.CoreFileKit':{picker:{DocumentViewPicker:class{select(){return flow.pick.promise;}}}},
-      commons:{DistributionPolicy:{isStore:()=>false}},'entry/ProductBuildProfile':{ProductBuildProfile:{product:'default'}},
+      commons:{DistributionPolicy:{isStore:()=>false,isDesktopInstaller:()=>false,allowSideloadUpdates:()=>true}},'entry/ProductBuildProfile':{ProductBuildProfile:{product:'default'}},
       update:{UpdateChecker:{targetKey:()=> 'target'}},'../sideload/SideloadUpdateService':{SideloadUpdateService:{
         get:()=>({preparePickedPackage:async()=>{flow.writes.push('prepare');await flow.admit.promise;if(flow.badPackage)throw Error('invalid package');return {manifest:{},token:'memory'};}})}}}});
   const page=Object.assign(new Page(),{visible:true,requirementValid:true,skillDialog_:false,checking:false,importing:false,generation:0,

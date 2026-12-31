@@ -28,7 +28,9 @@ SCHEMA = 'sdl-host-combination-cache/v1'
 STAGES = ('test-sdl-control-header-checkout.py', 'test-sdl-control-delivery.py',
           'test-sdl-owned-text-consumption.py')
 SDK_NEGATIVES = ('sdk-marker-wrong-version', 'sdk-init-skips-owner',
-    'sdk-dynapi-borrows-host-copy', 'sdk-late-init-follows-copy', 'call-as-queue',
+    'sdk-dynapi-borrows-host-copy', 'sdk-late-init-follows-copy',
+    # 无设备编号的物理按键必须从事件泵送到 SDK。丢弃该按键的反例需独立编译并按预期失败。
+    'drop-anonymous-button', 'call-as-queue',
     'poll-without-real-read', 'skip-sdk-reentry-guard', 'reset-clears-sibling',
     'lost-target-keeps-cache', 'bypass-neutral-key', 'typed-crosses-legacy-order',
     'source-pull-reentry', 'sdk-skips-reentry-guard')
@@ -322,6 +324,22 @@ def external_dependencies(root, build):
     return {'files': {str(path): file_identity(path) for path in sorted(selected)}, 'compilers': compilers}
 
 
+def validate_sdk_modes(control):
+    """生产和恢复各成功一次，每个规定的反例各失败一次，拒绝漏项及同名覆盖。"""
+    rows = control.get('modes')
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get('mode'), str) for row in rows):
+        raise ValueError('FULL_SDK_BEHAVIOR_MATRIX_INCOMPLETE')
+    modes = {row['mode']: row.get('exit') for row in rows}
+    positive = ('production', 'restored-production')
+    if (len(rows) != len(modes) or set(modes) != {*positive, *SDK_NEGATIVES}
+            or any(type(code) is not int for code in modes.values())
+            or any(modes[name] != 0 for name in positive)
+            or any(modes[name] == 0 for name in SDK_NEGATIVES)
+            or control.get('sdkDynamicApi') != 1):
+        raise ValueError('FULL_SDK_BEHAVIOR_MATRIX_INCOMPLETE')
+    return modes
+
+
 def validate_execution(out, build):
     """核实原门真实完成全部正负恢复；缺编译、缺断言或源漂移都不授予缓存资格。"""
     out, build = Path(out), Path(build)
@@ -341,11 +359,7 @@ def validate_execution(out, build):
         raise ValueError('HEADER_CHECKOUT_SOURCE_IDENTITY_INCOMPLETE')
     sdk = build / 'sdk'
     control = json.loads((sdk / 'summary.json').read_text(encoding='utf-8'))
-    modes = {row['mode']: row['exit'] for row in control.get('modes', [])}
-    if set(modes) != {'production', 'restored-production', *SDK_NEGATIVES} or any(type(code) is not int for code in modes.values()) or any(
-            modes[name] != 0 for name in ('production', 'restored-production')) or any(
-            modes[name] == 0 for name in SDK_NEGATIVES) or control.get('sdkDynamicApi') != 1:
-        raise ValueError('FULL_SDK_BEHAVIOR_MATRIX_INCOMPLETE')
+    modes = validate_sdk_modes(control)
     if not control.get('sdkFinal', {}).get('restoredProduction'):
         raise ValueError('SDK_RESTORED_PRODUCTION_MISSING')
     sdk_commands = control.get('commands', [])

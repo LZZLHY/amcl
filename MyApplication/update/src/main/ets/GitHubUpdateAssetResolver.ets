@@ -44,7 +44,7 @@ export class GitHubUpdateAssetResolver {
     if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > 2 * 1024 * 1024 * 1024) {
       throw new Error('更新包大小无效');
     }
-    return { tag: manifest.tag, name: name, url: url, sha256: digest.substring(7).toLowerCase(),
+    return { tag: manifest.tag, releaseKind:manifest.releaseKind, name: name, url: url, sha256: digest.substring(7).toLowerCase(),
       sizeBytes: size, versionCode: manifest.versionCode, versionName: manifest.versionName,
       product: wanted, legacyUniversal: legacy };
   }
@@ -78,6 +78,13 @@ export class GitHubUpdateAssetResolver {
     const matches = delivery.assets.filter((asset: SideloadUpdateAsset): boolean => asset.product === wanted);
     if (matches.length !== 1) throw new Error('本产品更新包尚未同步完成');
     const asset = matches[0];
+    if (AppUpdatePolicy.revision(manifest.versionName)>0 && (!manifest.releaseKind ||
+      manifest.tag!==AppUpdatePolicy.tagFor(manifest.versionName,manifest.releaseKind) ||
+      asset.releaseKind!==manifest.releaseKind || asset.audit?.releaseKind!==manifest.releaseKind ||
+      asset.audit?.versionCode!==manifest.versionCode || asset.audit?.versionName!==manifest.versionName ||
+      asset.audit?.product!==wanted || manifest.prerelease!==(manifest.releaseKind==='preview'))) {
+      throw new Error('四段更新包的实际发行类型或版本审计不一致');
+    }
     const prefix = 'https://github.com/LZZLHY/amcl/releases/download/' + encodeURIComponent(manifest.tag) + '/';
     const name = 'amcl-' + manifest.tag + '-' + wanted + '-unsigned.hap';
     const legacy = 'amcl-' + manifest.tag + '-unsigned.hap';
@@ -100,7 +107,7 @@ export class GitHubUpdateAssetResolver {
     if(!Number.isInteger(planProtocol) || planProtocol<0 || planProtocol>2)throw new Error('更新包恢复协议声明无效');
     if(!Array.isArray(protocols) || protocols.length===0 || protocols.length>8 ||
       protocols.some((value: number,index: number): boolean => !Number.isInteger(value) || value<1 || value>999 || protocols.indexOf(value)!==index)) throw new Error('更新包宿主声明无效');
-    return { tag: asset.tag, versionCode: asset.versionCode, versionName: manifest.versionName, product: wanted,
+    return { tag: asset.tag, releaseKind:manifest.releaseKind, versionCode: asset.versionCode, versionName: manifest.versionName, product: wanted,
       name: asset.name, url: asset.url, sha256: asset.sha256, sizeBytes: asset.sizeBytes, legacyUniversal: asset.name === legacy,
       websiteUrl: asset.websiteUrl, mirrors: mirrors, runtimeHostProtocols:protocols.slice(),runtimePlanProtocol:planProtocol,sourceRevision:asset.sourceRevision,
       runtimeRequiredCapabilities:requirements.runtimeRequiredCapabilities,runtimeRequiredMajors:requirements.runtimeRequiredMajors };

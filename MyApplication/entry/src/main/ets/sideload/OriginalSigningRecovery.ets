@@ -2,14 +2,13 @@
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
-import { fileIo as fs } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import testNapi from 'libentry.so';
+import { NativeSigning } from './NativeSigning';
 import { stringToUtf8 } from 'commons';
 import { DeveloperAuthSession } from './DeveloperAuthSession';
-import { SigningDraft, SigningVault } from './SigningVault';
-import { SideloadFiles } from './SideloadFiles';
+import { SigningDraft, SigningVault, SigningMaterialBundle } from './SigningVault';
 import { SigningPreparationError, SigningPreparationIssue } from './SigningPreparationError';
+import { completeCertificateCount } from './SigningServiceResponse';
 
 interface SigningTemplate { provider: string; appIdSha256: string; privatePem: string; csr: string; }
 interface TemplateCatalog { schema: number; templates: SigningTemplate[]; }
@@ -17,7 +16,7 @@ interface RestoredKeyResult extends SigningDraft { error?: string; }
 interface AvailableCertificate { teamId: string; certificateBase64: string; id: string; objectId: string; }
 interface RestoreKeyInput {
   bundleName: string; appId: string; defaultTeamId: string; privatePem: string; csr: string;
-  certificates: AvailableCertificate[]; provider: string; materialDirectory: string; allowProfileContinuation: boolean;
+  certificates: AvailableCertificate[]; provider: string; saved?: SigningMaterialBundle; allowProfileContinuation: boolean;
 }
 
 export class OriginalSigningRecovery {
@@ -37,17 +36,22 @@ export class OriginalSigningRecovery {
 
   /** 当前账号可为同一私钥签发新证书；旧叶指纹变化不阻止续期，空证书列表也允许建草稿。 */
   static async restore(context: common.UIAbilityContext, auth: DeveloperAuthSession, vault: SigningVault | undefined,
-    bundleName: string, appId: string, identifier: string, signer: string, runner: string, jdk: string,
+    bundleName: string, appId: string, identifier: string,
     download: (team: string, source: string) => Promise<Uint8Array>, assertActive: () => void,
-    allowProfileContinuation: boolean = false): Promise<SigningDraft | undefined> {
+    allowProfileContinuation: boolean = false,
+    report: (stage: string, outcome: string, metric?: number) => void = (): void => {}): Promise<SigningDraft | undefined> {
     if (bundleName !== 'com.amcl.launcher' || !appId) return undefined;
     const useSavedKey = vault !== undefined && vault.available();
     const template = useSavedKey ? undefined : await OriginalSigningRecovery.template(context, appId);
     assertActive();
     if (!useSavedKey && template === undefined) return undefined;
+    report('key', useSavedKey ? 'cached-key' : template?.provider === 'hokit-default' ? 'template-hokit' :
+      template?.provider === 'xiaobai-default' ? 'template-xiaobai' : 'other');
     const teams = auth.teamIds();
     if (teams.length === 0) throw new SigningPreparationError(SigningPreparationIssue.Permission, '当前授权没有可用的开发者团队，请重新登录后重试');
     const certificates: AvailableCertificate[] = [];
+    // 身份不同的团队互不影响。只有选定团队确实查全，才能把“没有可复用证书”交给新增流程。
+    const incomplete = new Set<string>();
     const base64 = new util.Base64Helper(); let total = 0;
     for (const team of teams) {
       let response: Record<string, Object>;
@@ -56,50 +60,71 @@ export class OriginalSigningRecovery {
       try { response = await auth.request('/api/cps/harmony-cert-manage/v1/cert/list', http.RequestMethod.POST, team, certificateQuery); }
       catch (error) {
         assertActive(); if (DeveloperAuthSession.isExpired(error as Error)) throw error as Error;
-        continue; // 复用查询失败可以申请新证书；其他团队不可访问不应阻断本人团队。
+        incomplete.add(team); continue;
       }
       assertActive();
       const list = response['certList'] as Record<string, Object>[];
-      if (!Array.isArray(list)) continue;
+      if (!Array.isArray(list) || !completeCertificateCount(response, list.length)) { incomplete.add(team); continue; }
       for (const certificate of list) {
-        if (certificate === null || typeof certificate !== 'object') continue;
-        if (typeof certificate['certObjectId'] !== 'string' || typeof certificate['id'] !== 'string') continue;
-        // 有界复用查询不是准入门槛；未找到可复用证书时继续自动申请，不要求用户提供文件。
-        if (certificates.length >= 32 || total >= 2 * 1024 * 1024) break;
+        if (certificate === null || typeof certificate !== 'object') { incomplete.add(team); continue; }
+        // 已标识为发布证书的记录不属于调试签名。旧版未带类型时仍核实公钥和有效期。
+        if (certificate['certType'] === '2' || certificate['certType'] === 2) continue;
+        if (typeof certificate['certObjectId'] !== 'string' || !certificate['certObjectId'] ||
+          typeof certificate['id'] !== 'string' || !certificate['id']) { incomplete.add(team); continue; }
+        if (certificates.length >= 32 || total >= 2 * 1024 * 1024) { incomplete.add(team); break; }
         let bytes: Uint8Array;
         try { bytes = await download(team, certificate['certObjectId'] as string); }
-        catch (error) { assertActive(); if (DeveloperAuthSession.isExpired(error as Error)) throw error as Error; continue; }
+        catch (error) {
+          assertActive(); if (DeveloperAuthSession.isExpired(error as Error)) throw error as Error;
+          incomplete.add(team); continue;
+        }
         assertActive();
-        if (total + bytes.byteLength > 2 * 1024 * 1024) break;
+        if (bytes.byteLength === 0) { incomplete.add(team); continue; }
+        if (total + bytes.byteLength > 2 * 1024 * 1024) { incomplete.add(team); break; }
         total += bytes.byteLength;
         certificates.push({ teamId: team, certificateBase64: base64.encodeToStringSync(bytes), id: certificate['id'] as string, objectId: certificate['certObjectId'] as string });
       }
     }
     const id = util.generateRandomUUID().replace(new RegExp('-', 'g'), '');
-    const root = context.filesDir + '/sideload-update/key-' + id;
-    SideloadFiles.ensureDirectory(root);
+    const prior = useSavedKey && vault !== undefined ? await vault.forSigning() : undefined;
+    assertActive();
     const input: RestoreKeyInput = { bundleName: bundleName, appId: appId, defaultTeamId: auth.preferredTeamId(),
-      privatePem: template?.privatePem ?? '', csr: template?.csr ?? '', certificates: certificates,
-      provider: useSavedKey ? 'cached-key' : 'bundled-template', materialDirectory: root, allowProfileContinuation: allowProfileContinuation };
-    try {
-      if (useSavedKey && vault !== undefined) { await vault.materialize(root); assertActive(); }
-      SideloadFiles.write(root + '/restore-input.json', JSON.stringify(input));
-      const code = await testNapi.runJavaProcessor(context.filesDir, jdk, 512, runner + ':' + signer,
-        'AmclSigningRunner', ['--restore-original-key', root + '/restore-input.json', root + '/result.json'], root, root + '/runtime.log');
-      assertActive();
-      if (code !== 0 || !fs.accessSync(root + '/result.json')) throw new SigningPreparationError(SigningPreparationIssue.Preparation, '自动签名准备未完成，请重新打开 AMCL 后重试');
-      const restored = JSON.parse(fs.readTextSync(root + '/result.json')) as RestoredKeyResult;
-      if (restored.error !== undefined) throw new SigningPreparationError(SigningPreparationIssue.Preparation, '自动签名准备失败，当前安装已保留，请重试更新');
-      if (!restored.teamId || !teams.includes(restored.teamId) || (!allowProfileContinuation && restored.originalAppId !== appId) ||
-        !restored.p12Base64 || !restored.csr || !restored.keyAlias || !restored.keyPassword || !restored.storePassword) {
-        throw new SigningPreparationError(SigningPreparationIssue.Response, '自动签名结果不完整，请重试更新');
-      }
-      restored.schema = 1; restored.id = id; restored.appIdentifier = identifier;
-      return restored;
-    } finally {
-      if (vault !== undefined) vault.clearTemporary(root);
-      for (const name of ['restore-input.json', 'result.json', 'runtime.log']) if (fs.accessSync(root + '/' + name)) fs.unlinkSync(root + '/' + name);
-      if (fs.listFileSync(root).length === 0) fs.rmdirSync(root);
+      privatePem: template?.privatePem ?? '', csr: template?.csr ?? '', certificates: certificates, saved: prior?.material,
+      provider: useSavedKey ? 'cached-key' : 'bundled-template', allowProfileContinuation: allowProfileContinuation };
+    report('certificate', incomplete.size > 0 ? 'unavailable' : 'ready', certificates.length);
+    const value = await NativeSigning.restore(input);
+    assertActive();
+    if (value['failureReason'] === 'Certificate list incomplete') {
+      throw new SigningPreparationError(SigningPreparationIssue.Service, '尚未核实全部调试证书，请稍后重试更新');
     }
+    const restored = value as Object as RestoredKeyResult;
+    if (restored.error !== undefined) {
+      // 只投影固定分类，保留实际失败位置，任何密钥正文、用户 ID 或第三方原始异常都不进入分享。
+      const reason = value['failureReason'];
+      if (reason === 'Profile identifier mismatch') {
+        report('key', 'identity');
+        throw new SigningPreparationError(SigningPreparationIssue.Identity, '原签名公钥与现装应用身份不一致，未申请新证书');
+      }
+      if (reason === 'Invalid template encoding' || reason === 'Signing alias unavailable' ||
+        reason === 'Signing public key encoding unsupported') {
+        report('key', reason === 'Invalid template encoding' ? 'template-encoding' :
+          reason === 'Signing public key encoding unsupported' ? 'public-key-format' : 'key-read');
+        throw new SigningPreparationError(SigningPreparationIssue.Preparation, '本机无法读取对应的签名密钥，已保留现装应用。请分享本次更新记录');
+      }
+      report('key', 'failed');
+      throw new SigningPreparationError(SigningPreparationIssue.Preparation, '自动签名准备失败，当前安装已保留，请重试更新');
+    }
+    if (!restored.teamId || !teams.includes(restored.teamId) || (!allowProfileContinuation && restored.originalAppId !== appId) ||
+      !restored.p12Base64 || !restored.csr || !restored.keyAlias || !restored.keyPassword || !restored.storePassword) {
+      throw new SigningPreparationError(SigningPreparationIssue.Response, '自动签名结果不完整，请重试更新');
+    }
+    if (!restored.originalCertificateId && incomplete.has(restored.teamId)) {
+      throw new SigningPreparationError(SigningPreparationIssue.Service,
+        '已有调试证书尚未核对完整，已暂停申请新证书。请稍后重试。');
+    }
+    // 续期的清理资格只能追溯至本次实际提取的旧记录，不能从外部输入或第三方返回中取得。
+    restored.renewalRevision = prior?.proof.revision;
+    restored.schema = 1; restored.id = id; restored.appIdentifier = identifier;
+    return restored;
   }
 }

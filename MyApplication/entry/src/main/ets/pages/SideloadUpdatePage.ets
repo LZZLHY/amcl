@@ -3,7 +3,7 @@ import { SideloadUpdateContent } from '../components/SideloadUpdateContent';
 import { SideloadUpdatePageParams } from '../sideload/SideloadUpdateViewModel';
 import { resolveUpdateDialogLayout, UpdateDialogLayout } from '../components/UpdateDialogLayout';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
-import { ThemeColors, ThemeMode, resolveTheme } from 'commons';
+import { DistributionPolicy, ThemeColors, ThemeMode, resolveTheme } from 'commons';
 import { PreferenceManager } from 'feature_system';
 import { applyNativeTheme } from '../components/AppTheme';
 
@@ -43,10 +43,17 @@ struct SideloadUpdatePage {
   onPageShow(): void { this.applyTheme_(); }
   build() {
     Column() {
-      SideloadUpdateContent({ params: this.params, compact: this.frame().compact,
+      if (DistributionPolicy.allowSideloadUpdates()) {
+        SideloadUpdateContent({ params: this.params, compact: this.frame().compact,
         onDismiss: (): void => { this.getUIContext().getRouter().back(); },
         onExitGuardReady: (exit: () => boolean): void => { this.exitUpdate = exit; } })
-        .width(this.frame().width).height(this.frame().height).borderRadius(20).clip(true)
+          .width(this.frame().width).height(this.frame().height).borderRadius(20).clip(true)
+      } else {
+        // 收藏或恢复的旧页面只能回到当前渠道的入口，不加载签名界面。
+        Button('返回软件更新').onClick((): void => {
+          this.getUIContext().getRouter().replaceUrl({ url: 'pages/SoftwareUpdatePage' })
+        })
+      }
     }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor(this.theme.bgPrimary)
   }
 }

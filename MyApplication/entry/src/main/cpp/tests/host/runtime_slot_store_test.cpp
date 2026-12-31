@@ -65,6 +65,22 @@ int main() {
     CHECK(!RetireSlotGeneration(a, error));
     auto lease = AcquireSlotGeneration(a, error); CHECK(!lease.empty());
     CHECK(!ReleaseSlotGeneration("999999:1"));
+    // 派发开始后不能从另一回调撤销保护。只有未消耗 JVM 的明确拒绝才允许归还。
+    const auto colon = lease.find(':');
+    CHECK(colon != std::string::npos);
+    const auto owner = lease.substr(0, colon + 1);
+    const auto local = lease.substr(colon + 1);
+    for (const auto& malformed : {"0" + lease, "+" + lease, " " + lease, owner + "+" + local,
+             owner + "0" + local, owner + "18446744073709551616", lease + std::string("\0", 1)}) {
+        CHECK(!BeginSlotLaunch(malformed) && !ReleaseSlotGeneration(malformed));
+        CHECK(ReadSlotLaunch(malformed).disposition == LaunchDisposition::Unknown);
+    }
+    CHECK(ReadSlotLaunch(lease).disposition == LaunchDisposition::Preparing);
+    CHECK(!BeginSlotLaunch(lease + "x") && BeginSlotLaunch(lease));
+    CHECK(!BeginSlotLaunch(lease) && !ReleaseSlotGeneration(lease));
+    CHECK(ReadSlotLaunch(lease).disposition == LaunchDisposition::Dispatching);
+    CHECK(FinishSlotLaunch(lease, -4, 0) && !FinishSlotLaunch(lease, 0, 2));
+    CHECK(ReadSlotLaunch(lease).disposition == LaunchDisposition::Rejected && ReadSlotLaunch(lease).result == -4);
     // 相同内容的重复发布可以复用；不同字节的修复必须等待全部读者退出。
     auto same = stage(a, aHash, "original-a");
     CHECK(PublishSlotGeneration(same, a, error)); CHECK(DiscardSlotStage(same, error));
@@ -83,6 +99,14 @@ int main() {
         close(ready[0]); close(resume[1]);
         auto childLease = AcquireSlotGeneration(a, error); CHECK(!childLease.empty());
         CHECK(!ReleaseSlotGeneration(lease));
+        CHECK(ReadSlotLaunch(lease).disposition == LaunchDisposition::Unknown);
+        CHECK(BeginSlotLaunch(childLease) && FinishSlotLaunch(childLease, 0, 2));
+        CHECK(ReadSlotLaunch(childLease).disposition == LaunchDisposition::Accepted);
+        CHECK(!ReleaseSlotGeneration(childLease));
+        auto spent = AcquireSlotGeneration(a, error);
+        CHECK(BeginSlotLaunch(spent) && FinishSlotLaunch(spent, -4, 3));
+        CHECK(ReadSlotLaunch(spent).disposition == LaunchDisposition::RuntimeSpent);
+        CHECK(!ReleaseSlotGeneration(spent));
         CHECK(::write(ready[1], "1", 1) == 1); char signal;
         CHECK(::read(resume[0], &signal, 1) == 1);
         // 故意不调用 release，验证进程死亡由内核释放 flock。

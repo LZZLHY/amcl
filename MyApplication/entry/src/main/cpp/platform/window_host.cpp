@@ -147,10 +147,48 @@ int localGeometryCheckpoint(void* window, uint64_t generation, uint64_t token) {
     // core只核验、不持锁进入entry；entry还须在自己的surface gate内复核当前资源身份。
     return client->checkpoint(window, current, token);
 }
+// 只通过已发布 client 的长度检查后读取扩展。旧调用者仍从原 V1 入口取得相同结果。
+const AmclWindowGeometryReviewClientV1* reviewClient(Runtime& state) {
+    const auto* client = state.geometryClient.load(std::memory_order_acquire);
+    if (!client || client->structSize < sizeof(AmclWindowGeometryReviewClientV1)) return nullptr;
+    const auto* extended = reinterpret_cast<const AmclWindowGeometryReviewClientV1*>(client);
+    return extended->report ? extended : nullptr;
+}
+uint64_t localReviewRead() {
+    auto& state = runtime();
+    return reviewClient(state) ? state.core.review().read() : 0;
+}
+int localInvalidate(uint64_t expected) { return runtime().core.review().invalidate(expected) ? 1 : 0; }
+uint64_t localBeginChange() { return runtime().core.review().begin(); }
+void localEndChange(uint64_t ticket) { runtime().core.review().end(ticket); }
+int localResolveReview(uint64_t stamp, uint32_t phase) {
+    return runtime().core.review().resolve(stamp, phase) ? 1 : 0;
+}
+int localReviewReport(void* window, uint64_t generation, uint64_t token, uint64_t stamp,
+                      int width, int height, uint32_t source) {
+    auto& state = runtime();
+    const auto* client = reviewClient(state);
+    if (!client || !amclReviewWaiting(stamp) || state.core.review().read() != stamp ||
+        !((source == 0u && width == 0 && height == 0) || ((source == 1u || source == 2u) && width > 0 && height > 0)) ||
+        !state.core.matchesPresentation(window, generation, token)) return 0;
+    // 释放 owner 锁后才进入 surface gate，后者在提交点再次比较整个 stamp。
+    return client->report(window, generation, token, stamp, width, height, source);
+}
+uint64_t localWindowTarget(void* window, uint32_t* width, uint32_t* height) {
+    return runtime().core.windowTarget(window, width, height);
+}
+uint64_t localBeginWindowChange(void* window, uint64_t generation) {
+    return runtime().core.beginWindowChange(window, generation);
+}
+const AmclDrawableReviewV1 kLocalReview{
+    sizeof(AmclDrawableReviewV1), 1, localReviewRead, localInvalidate, localReviewReport, localResolveReview,
+    localBeginChange, localEndChange, localWindowTarget, localBeginWindowChange
+};
+
 void localObserveDrawable(void* window, uint64_t generation, uint64_t token, int width, int height, uint32_t source) {
     auto& state = runtime();
     const auto* client = state.geometryClient.load(std::memory_order_acquire);
-    if (!client || !(client->workFlags() & 2u) ||
+    if (!client || reviewClient(state) || !(client->workFlags() & 2u) ||
         !((source == 0u && width == 0 && height == 0) || ((source == 1u || source == 2u) && width > 0 && height > 0)) ||
         !state.core.matchesPresentation(window, generation, token)) return;
     client->observe(window, generation, token, width, height, source);
@@ -184,7 +222,8 @@ const AmclNativeWindowLeaseBrokerV2 kLocalBroker{
     localAcquire, localRelease, localBeginInput, localEndInput, localPeekGeneration, localPeekState,
     localClaim, localMove, localReleasePresentation, localAcquireIdentity, localMoveGeometry,
     localPeekInputForeground, localGeometryFlags, localGeometryCheckpoint, localObserveDrawable,
-    localMatchesPresentationIdentity, localSetTextInputDemand, localPeekTextInputDemand, localTextInputDemandIdentity
+    localMatchesPresentationIdentity, localSetTextInputDemand, localPeekTextInputDemand, localTextInputDemandIdentity,
+    &kLocalReview
 };
 
 uint64_t localPublish(void*, int, int, AmclWindowHostCommitFn, void*);

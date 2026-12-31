@@ -1,6 +1,8 @@
 // 验证生产几何事务的反例：旧请求/旧代次、实际尺寸不匹配、有限恢复、零面积与新资源。
 // 不模拟GPU成功；configured与observe分别调用，保证请求数字不能自行获得图像资格。
-#include "render_resolution_state.h"
+#include "resolution_delivery.h"
+#include "drawable_review.h"
+#include "surface_input_gate_state.h"
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -12,7 +14,105 @@ void check(bool condition, const char* message) {
 }
 }
 
+// 实际资格与实际分辨率策略交叉执行。故意在最终提交时撤销，检查旧观测不会扣新一轮额度。
+static amcl::window::DrawableReview review;
+static bool cancelDuringCommit = false;
+static uint64_t readReview() { return review.read(); }
+static int commitReview(uint64_t expected, uint32_t phase) {
+    if (cancelDuringCommit) review.invalidate();
+    return review.resolve(expected, phase) ? 1 : 0;
+}
+static void recheckSameSurface() {
+    using namespace amcl::renderscale;
+    AmclDrawableReviewV1 api{};
+    api.read = readReview;
+    api.resolve = commitReview;
+    ResolutionState state;
+    state.beginLaunch(1.0);
+    state.displayChanged(2848, 1320);
+    const auto rev = state.revision();
+    check(state.configured(7, rev), "first logical target");
+    const uint64_t before = review.read();
+    check(CommitDrawable(state, api, before, 7, 2848, 1320, 1) == DeliveryResult::kConfirmed, "initial result");
+    check(amclReviewOpen(review.read()), "first interactive mapping");
+    check(review.invalidate() && state.recheck() && !state.recheck(), "repeated restore coalesces");
+    check(state.revision() == rev && state.generation() == 7 && !state.hasConfirmedDrawable()
+        && state.hasConfirmedDuringLaunch(), "same target, distinct current and historical evidence");
+    check(CommitDrawable(state, api, before, 7, 2848, 1320, 1) == DeliveryResult::kIgnored, "old frame");
+    check(CommitDrawable(state, api, review.read(), 7, 2848, 1320, 1) == DeliveryResult::kWaiting,
+          "first transition cannot confirm earlier copy");
+    const auto armed = review.read();
+    check(CommitDrawable(state, api, armed, 7, 1320, 2848, 1) == DeliveryResult::kWaiting && state.attempts() == 1,
+          "transposed drawable counted once");
+    check(CommitDrawable(state, api, armed, 7, 1320, 2848, 1) == DeliveryResult::kIgnored && state.attempts() == 1,
+          "duplicate result ignored");
+    cancelDuringCommit = true;
+    check(CommitDrawable(state, api, review.read(), 7, 2848, 1320, 1) == DeliveryResult::kIgnored
+        && !state.hasConfirmedDrawable(), "withdraw during verification");
+    cancelDuringCommit = false;
+    check(CommitDrawable(state, api, review.read(), 7, 2848, 1320, 1) == DeliveryResult::kWaiting, "changes require redraw");
+    check(CommitDrawable(state, api, review.read(), 7, 2848, 1320, 1) == DeliveryResult::kConfirmed,
+          "fresh supported frame resumes");
+    check(state.revision() == rev && !state.attempts(), "no synthetic resize or new player request");
+    state.recheck();
+    for (int i = 0; i < 30; ++i) state.observe(7, 0, 0, 0);
+    check(state.needsEglRebuild() && state.configured(8, rev), "one permitted remedy");
+    state.suspend();
+    state.displayChanged(2848,1320);
+    check(state.configured(9, state.revision()), "resume in same episode");
+    for (int i = 0; i < 30; ++i) state.observe(9, 0, 0, 0);
+    check(state.phase() == ResolutionPhase::kRestartRequired, "new surface cannot replenish already spent remedy");
+
+    RecoveryDeadline limit;
+    limit.observe(false, 100);
+    check(!limit.elapsed(RecoveryDeadline::kTimeoutNs+100), "cold or background period excluded");
+    limit.observe(true, 200);
+    limit.observe(true, 2000);
+    check(limit.elapsed(RecoveryDeadline::kTimeoutNs+200), "duplicate notifications never renew deadline");
+    limit.observe(false, 3000);
+    limit.observe(true, 5000);
+    check(!limit.elapsed(RecoveryDeadline::kTimeoutNs+200), "real return gets a full time window");
+
+    namespace gate = amcl::input::surface_gate;
+    gate::State input;
+    int component = 0, win = 0;
+    check(gate::Activate(input, &component, &win, 11, 100), "input initialized");
+    gate::SetGeometryPaused(input, true, 0);
+    check(!gate::AcceptEventTimestamp(input, 11, 150), "closed during background");
+    gate::SetGeometryPaused(input, false, 200);
+    gate::SetGeometryPaused(input, false, 300);
+    check(!gate::AcceptEventTimestamp(input, 11, 150) && !gate::AcceptEventTimestamp(input, 11, 200)
+        && gate::AcceptEventTimestamp(input, 11, 201), "same generation rejects delayed input and admits first new tap");
+}
+
+// 生命周期没有排空凭据。重复/迟到/容量耗尽都不得触及正在使用的身份。
+static void creationLifetime() {
+    namespace gate = amcl::input::surface_gate;
+    gate::State state;
+    int win = 0, next = 0, component = 0;
+    check(gate::Activate(state, &component, &win, 1, 1), "window one");
+    check(gate::InspectCreation(state, &component, &win) == gate::Admission::Current, "duplicate create");
+    check(gate::Activate(state, &component, &next, 2, 2), "different window");
+    check(gate::InspectCreation(state, &component, &win) == gate::Admission::Retired &&
+          gate::Accept(state, &component, &next, true) == 2 && !gate::AcceptComponentOnlyGeneration(state, 2),
+          "stale target cannot retire a replacement or reopen tokenless events");
+    gate::Invalidate(state);
+    int identities[gate::State::kRetiredIdentityCapacity]{};
+    for (size_t i = 2; i < gate::State::kRetiredIdentityCapacity; ++i) {
+        check(gate::Activate(state, &component, identities+i, i+1, i+1), "new unique identity");
+        if (i+1 == gate::State::kRetiredIdentityCapacity) {
+            check(gate::InspectCreation(state, identities, &win) == gate::Admission::Exhausted &&
+                  gate::Accept(state, &component, identities+i, true) == i+1, "reserve the final retirement");
+        }
+        gate::Invalidate(state);
+    }
+    check(!gate::RetiredCapacityRemaining(state) && !gate::CanActivate(state, identities, &next),
+          "bounded history never evicts a live callback identity");
+}
+
 int main() {
+    creationLifetime();
+    recheckSameSurface();
     using namespace amcl::renderscale;
     ResolutionState state;
     state.beginLaunch(1.0);

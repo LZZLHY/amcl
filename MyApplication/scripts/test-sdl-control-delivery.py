@@ -312,6 +312,9 @@ target_link_libraries(sdl_text_demand_queue PRIVATE SDL3::SDL3-static)
         run([cmake,'--build',output/'build','--config','Release','--parallel','8'],output,output/'sdk-protocol-restored-compile.log')
         run([sys.executable,ROOT/'scripts/test-sdl-cold-protocol.py','--library',shared],output,output/'sdk-protocol-restored-cold.log')
         mutations=[
+            # 复现曾经允许入泵却在 SDK 交付前丢掉 device=0 的物理左键。
+            ('drop-anonymous-button','const Uint32 owner_class = plane == 1',
+                'if (plane == 2 && !device) return; const Uint32 owner_class = plane == 1'),
             ('call-as-queue','receipt.posted ? AMCL_CONTROL_PULL_COMMITTED','true ? AMCL_CONTROL_PULL_COMMITTED'),
             ('poll-without-real-read','void SDL_AMCL_ObserveKeyboardPoll(const bool *states, int count)\n{','void SDL_AMCL_ObserveKeyboardPoll(const bool *states, int count)\n{\n    return;'),
             ('skip-sdk-reentry-guard','context->port->validate(&context->emission) != AMCL_CONTROL_EDGE','false'),

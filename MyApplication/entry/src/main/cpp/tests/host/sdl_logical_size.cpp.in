@@ -1,0 +1,148 @@
+// 直接编译 SDL 建窗尺寸提交、设窗及事件泵，替身限于系统窗口、队列与观察者重入。
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include "platform/render_scale.cpp"
+#include "platform/render_resolution_state.h"
+#include "platform/window_host_core.cpp"
+#define CHECK(v) do { if(!(v)){std::fprintf(stderr,"CHECK line %d: %s\n",__LINE__,#v);std::exit(1);} } while(0)
+using Uint64=uint64_t; using SDL_WindowID=unsigned; using Uint32=unsigned;using Sint64=int64_t;
+enum { OPENHARMONY_WINDOW_PRESENTED, OPENHARMONY_WINDOW_AUXILIARY_PBUFFER, SDL_EVENT_WINDOW_RESIZED=518,
+       SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED=519, AMCL_BACKEND_ID_SDL3=3, OPENHARMONY_SURFACE_READY=0 };
+struct SDL_WindowData {
+    int role=OPENHARMONY_WINDOW_PRESENTED,surface_state=OPENHARMONY_SURFACE_READY;
+    int surface_width=0,surface_height=0,pending_width=0,pending_height=0;
+    bool is_current=false,shown=false,construction_committed=true;
+    Uint64 owner_thread=0,amcl_generation=1;
+    void* native_xcomponent=nullptr;
+    @SYNC_FIELDS@
+};
+struct Rect {int w=0,h=0;};
+struct SDL_Window {SDL_WindowData *internal; SDL_WindowID id=11; int w=0,h=0; Rect pending,windowed,floating;};
+struct SDL_VideoDevice {};
+struct SDL_Event {int type;struct {SDL_WindowID windowID;int data1,data2;}window;};
+struct OPENHARMONY_HostBridge {
+    bool NextEvent=true,legacy_activated=false,typed_activated=false,InteractionFence=true,MenuWarp=true;
+    void (*SetActive)(int)=nullptr;
+};
+static SDL_Window *live;
+#define OPENHARMONY_Window live
+static OPENHARMONY_HostBridge host;
+static std::vector<SDL_Event> events;
+static int blocked,attempts,inputs;
+static bool destroyInside,enabled=true;
+static int propertyWrites;
+static Sint64 published;
+static unsigned SDL_GetWindowProperties(SDL_Window* w){CHECK(w==live);return w->id;}
+static bool SDL_SetNumberProperty(unsigned id,const char* name,Sint64 value){
+    CHECK(id==live->id&&!std::strcmp(name,"SDL.openharmony.amcl_generation"));
+    ++propertyWrites;published=value;return true;
+}
+static SDL_Window *SDL_GetWindowFromID(unsigned id){return live&&live->id==id?live:nullptr;}
+static void OPENHARMONY_AMCL_UpdatePresentedForeground(){}
+static bool OPENHARMONY_AMCL_IsPresentedActive(){return live && live->internal && live->internal->shown;}
+static OPENHARMONY_HostBridge* OPENHARMONY_GetHostBridge(){return &host;}
+using OPENHARMONY_TypedSetActiveFn=void(*)(int,int);
+static OPENHARMONY_TypedSetActiveFn OPENHARMONY_GetTypedSetActive(void*){return nullptr;}
+static void OPENHARMONY_AMCL_PublishTouchInputTarget(void*,SDL_Window* w){CHECK(w==live);}
+static void* OPENHARMONY_GetTypedNext(void*){return nullptr;}
+static bool OPENHARMONY_ControlReady(unsigned){return true;}
+static void OPENHARMONY_GetMenuWarpRequest(void*){}
+static void OPENHARMONY_PumpOrderedEvents(void*,unsigned){++inputs;}
+static void OPENHARMONY_PumpHostCursor(void*,bool){}
+static void OPENHARMONY_PumpHostEvents(void*){}
+static void OPENHARMONY_PumpTypedEvents(void*){}
+static int OPENHARMONY_DesktopCommand(...){return 0;}
+static int SDL_GetCurrentThreadID(){return 1;}
+static int SDL_GL_GetCurrentContext(){return 0;}
+static void OPENHARMONY_ApplyPendingAuxiliaryResize(...){CHECK(false);}
+static bool SDL_EventEnabled(int){return enabled;}
+#define SDL_zero(e) std::memset(&(e),0,sizeof(e))
+#define SDL_LogWarn(...) ((void)0)
+#define SDL_LogInfo(...) ((void)0)
+static bool SDL_PushEvent(SDL_Event* e){
+    ++attempts;
+    if(destroyInside){live=nullptr;return false;}
+    if(blocked){--blocked;return false;}
+    CHECK(e->type==518 && e->window.windowID==live->id);
+    events.push_back(*e);return true;
+}
+// SDK 同值时不产生 RESIZED。带上游源码的跨层复核另验 SDL_SendWindowEvent。
+static bool OPENHARMONY_SendGeometryEvents(SDL_Window* w,int x,int y){
+    if(w->w!=x||w->h!=y){w->w=x;w->h=y;SDL_Event e{518,{w->id,x,y}};return SDL_PushEvent(&e);}
+    return true;
+}
+@PRODUCTION@
+static void create(SDL_Window* window,int win_w,int win_h){
+    auto* data=window->internal; data->surface_width=win_w;data->surface_height=win_h;
+    @CREATE@
+}
+static int reference(void*,void*){return 0;}
+// 三个时序共用真实窗口发布、启动参数、渲染比例和租约。只改变系统调整尺寸的时机。
+static void run(int timing, int percent, int oldW=2096, int oldH=1332){
+    amcl::window::WindowHostCore owner({reference,reference,nullptr});
+    amcl::renderscale::ResolutionState scale;
+    scale.beginLaunch(percent/100.);
+    scale.displayChanged(oldW,oldH);
+    int handle=1;
+    auto gen=owner.publish(&handle,scale.target().width,scale.target().height);
+    CHECK(scale.configured(gen,scale.revision()));
+    const auto change=[&](){
+        scale.displayChanged(3120,2080);
+        gen=owner.updateSize(&handle,gen,scale.target().width,scale.target().height);
+        CHECK(scale.configured(gen,scale.revision()));
+    };
+    if(timing==0)change();
+    auto start=owner.snapshot();
+    std::vector<std::string> args{"--width","854","--height","480"};
+    amcl::renderscale::SetInitialGameSize(args,start.width,start.height);
+    int clientW=std::stoi(args[1]),clientH=std::stoi(args[3]);
+    if(timing==1)change();
+    int w=0,h=0;uint64_t issued=0;void* lease=nullptr;
+    CHECK(owner.acquire(nullptr,0,&lease,&w,&h,&issued)==1 && issued==gen);
+    SDL_WindowData d{}; SDL_Window window{&d}; live=&window;events.clear();attempts=inputs=0;
+    window.w=clientW;window.h=clientH;d.amcl_generation=issued;
+    create(&window,w,h);
+    window.pending={clientW,clientH};
+    OPENHARMONY_SetWindowSize(nullptr,&window);
+    OPENHARMONY_AMCL_PumpEvents();
+    CHECK(events.empty()&&!inputs);
+    if(timing==2){
+        change();d.amcl_generation=gen;d.surface_width=scale.target().width;d.surface_height=scale.target().height;
+        CHECK(OPENHARMONY_SendGeometryEvents(&window,d.surface_width,d.surface_height));
+    }
+    d.shown=true;propertyWrites=0;
+    OPENHARMONY_AMCL_PumpEvents();
+    for(auto& e:events){clientW=e.window.data1;clientH=e.window.data2;}
+    CHECK(clientW==window.w && clientH==window.h);
+    CHECK(events.size()==(timing?1u:0u));
+    CHECK(scale.observe(gen,window.w,window.h,1u) && scale.hasConfirmedDrawable());
+    const auto applied=scale.applied();
+    amcl::renderscale::PublishSnapshot(3120,2080,applied.width,applied.height);
+    double sx=0,sy=0;CHECK(amcl::renderscale::MapWindowPoint(1257.79254,773.80958,&sx,&sy));
+    std::printf("geometry,%d,%d,%d,%d,%d,%d,%d,%.9f,%.9f\n",timing,percent,start.width,start.height,clientW,clientH,(int)events.size(),sx,sy);
+    for(int n=0;n<30;n++)OPENHARMONY_AMCL_PumpEvents();
+    CHECK(events.size()==(timing?1u:0u));
+    CHECK(propertyWrites==1&&static_cast<Uint64>(published)==gen);
+    owner.release(lease);CHECK(owner.clear(&handle,gen)>gen);
+}
+int main(){
+    for(int p:{100,75,50,67,85})for(int timing=0;timing<3;timing++)run(timing,p);
+    run(1,100,2340,2080);run(1,100,3744,2496);
+    // 不经 SetWindowSize 的构造分支也必须成立。隐藏期间不通知，队列满后只补一次。
+    SDL_WindowData d{}; SDL_Window w{&d}; live=&w;w.w=900;w.h=600;
+    create(&w,1200,800);events.clear();attempts=inputs=0;blocked=1;d.shown=true;
+    OPENHARMONY_AMCL_PumpEvents();CHECK(!inputs && attempts==1 && events.empty());
+    OPENHARMONY_AMCL_PumpEvents();CHECK(inputs==1 && attempts==2 && events.size()==1);
+    // 真实变化替代旧请求。桌面命令未完成不能提前宣布原窗口就是结果。
+    w.pending={800,600};OPENHARMONY_SetWindowSize(nullptr,&w);d.amcl_sync_command=42;
+    OPENHARMONY_AMCL_PumpEvents();CHECK(events.size()==1);
+    d.amcl_sync_command=0;w.w=d.surface_width=1600;w.h=d.surface_height=900;
+    OPENHARMONY_AMCL_PumpEvents();CHECK(events.size()==1 && !d.amcl_sync_width);
+    // 监听者销毁原主窗时禁止继续本次输入，也不能恢复对旧窗口的待办。
+    OPENHARMONY_SetWindowSize(nullptr,&w);destroyInside=true;inputs=0;
+    OPENHARMONY_AMCL_PumpEvents();CHECK(!inputs && !live);
+    std::puts("SDL_LOGICAL_WINDOW_PASS");
+}

@@ -48,7 +48,10 @@ if(process.argv[3]==='--verify-device-clock') {
   const cal=JSON.parse(fs.readFileSync(path.join(output,'clock-calibration-manifest.json'),'utf8'));
   const actual=fs.readFileSync(path.join(output,'clock-process.json'),'utf8');
   const log=fs.readFileSync(path.join(output,'clock-axis.log'),'utf8');
-  assert.equal(B.clockAligned(cal.identity,actual,log),true);
+  const baseline=fs.readFileSync(path.join(output,'clock-before.log'));
+  const suffix=B.suffix(baseline,Buffer.from(log));
+  assert.notEqual(suffix,undefined,'must read the complete matching help baseline');
+  assert.equal(B.clockAligned(cal.identity,actual,suffix),true);
   assert.equal(B.classify(cal.identity,actual,log),undefined,'bm help never proves installation terminality');
   fs.writeFileSync(path.join(output,'clock-calibration-result.json'),JSON.stringify({clockAligned:true,realInstall:false,bmsTerminal:false,process:JSON.parse(actual)},null,2));
   console.log('PASS actual target bm-help proc startTicks/CLK_TCK/hilog-monotonic comparable; no installation terminal claimed');process.exit(0);
@@ -65,7 +68,10 @@ if(process.argv[3]==='--emit-device-race') {
     const original='exec bm install -r -p candidate.hap -w 600 -u '+Math.floor(identity.beforeUid/200000);
     assert(recipe.includes(original));
     recipe=recipe.replace(original,'printf "AMCL_NATIVE_RACE_EXEC\\n" >> execution-count; exec bm install -h')
+      // 该装置只运行 -h，没有 OnFinished。切换到帮助采集，避免保留等不到终态的测试进程。
+      .replace('"$directory/bm-before.log" install || return 57','"$directory/bm-before.log" help || return 57')
       .replace(/aa start -b com\.amcl\.launcher[^\n]+/,'printf OBSERVED > start.log');
+    assert(recipe.includes('"$directory/bm-before.log" help || return 57') && !recipe.includes(original));
     fs.writeFileSync(path.join(dir,'worker.sh'),recipe);
     if(name==='revoked')fs.writeFileSync(path.join(dir,'revoke.sh'),P.revokeScript(identity,target,'revoke.record','flock-rename'));
     if(name==='loser')fs.copyFileSync(path.join(dir,'claim.record'),path.join(dir,'decision'));
@@ -95,6 +101,14 @@ const hilogFixture=['#!/bin/sh',
  ' post-hold) if [ -f "$AMCL_TEST_COUNTER" ]; then : > "$AMCL_TEST_COUNTER.post-capturing"; while [ ! -f "$AMCL_TEST_COUNTER.release-capture" ]; do sleep 0.05; done; fi;;',
  ' lost-guard) if [ -f "$AMCL_TEST_COUNTER" ]; then for ready in bm-evidence-*/reservation.ready; do read pid rest < "$ready"; kill "$pid" 2>/dev/null || true; done; sleep 0.2; fi;;',
  'esac',
+ // 模拟真实异步日志。install 与 -h 的 post 均可能暂时为空；首次读取绝不可封成最终结果。
+ 'if [ -f result.json ] || [ -f clock-process.json -a -f "$AMCL_TEST_COUNTER" ]; then',
+ ' if [ "$AMCL_TEST_CAPTURE_MODE" = late ] && [ ! -f delayed.once ]; then : > delayed.once; exit 0; fi',
+ ' if [ "$AMCL_TEST_CAPTURE_MODE" = missing ]; then exit 0; fi',
+ ' printf "10.010 %s %s I C01123/bm/BMSTool: [main.cpp(main:21)]bm exec start\\n" "$3" "$3"',
+ ' if [ -f result.json ]; then printf "10.020 %s %s I C01123/bm/BMSTool: [status_receiver_impl.cpp(OnFinished:43)]on finished result is 0, success\\n" "$3" "$3"; fi',
+ ' printf "10.030 %s %s I C01123/bm/BMSTool: [main.cpp(main:24)]bm exec end\\n" "$3" "$3"',
+ 'fi',
  'exit 0',''].join('\n');
 fs.writeFileSync(path.join(bin,'hilog'),hilogFixture);
 const q=value=>"'"+value.replaceAll("'","'\\''")+"'";
@@ -119,6 +133,46 @@ function fixture(name,bad=false,mode='link'){const dir=path.join(base,name);fs.m
   fs.writeFileSync(path.join(dir,'claim.record'),P.record(identity,'claimed',true,2,mode));
   fs.writeFileSync(path.join(dir,'revoke.record'),P.record(identity,'revoked',false,4,mode));
   fs.writeFileSync(path.join(dir,'worker.sh'),P.workerScript(identity,remote,ticks,mode));return{dir,remote,mode};}
+// 执行产品生成的帮助脚本；日志迟到只补读，帮助命令和安装均不可重复执行。
+for (const [condition,expected] of [['late','read:0'],['missing','read:2'],['fail','help:63']]){
+ const item=fixture('calibrate-'+condition);
+ fs.writeFileSync(path.join(item.dir,'clock.sh'),P.clockCalibrationScript(identity,item.remote,ticks));
+ const result=run('export AMCL_TEST_CAPTURE_MODE='+condition+' AMCL_TEST_COUNTER='+q(item.remote+'/count')+'; sh '+q(item.remote+'/clock.sh'));
+ let receipt='AMCL_CLOCK:'+expected;
+ if(expected.startsWith('read:')){
+  for(const name of ['clock-process.json','clock-before.log','clock-axis.log']){
+   const file=fs.readFileSync(path.join(item.dir,name));
+   receipt+=':'+file.length+':'+createHash('sha256').update(file).digest('hex');
+  }
+ }
+ assert.equal(result,receipt);
+ if(condition==='fail')assert(!fs.existsSync(path.join(item.dir,'count')));
+ else assert.equal(fs.readFileSync(path.join(item.dir,'count'),'utf8').match(/called/g).length,1);
+ if(condition==='late')assert(fs.readFileSync(path.join(item.dir,'clock-axis.log'),'utf8').includes('bm exec end'));
+}
+{
+ const item=fixture('post-delayed');
+ run('export AMCL_TEST_CAPTURE_MODE=late AMCL_TEST_COUNTER='+q(item.remote+'/count')+'; sh '+q(item.remote+'/worker.sh'));
+ const a=P.evidenceAuthority(identity,fs.readFileSync(path.join(item.dir,'decision'),'utf8'),'link');
+ assert(fs.existsSync(path.join(item.dir,'delayed.once')));
+ assert(fs.readFileSync(path.join(item.dir,a.directory,'bm-terminal.log'),'utf8').includes('OnFinished'));
+ assert.equal(fs.readFileSync(path.join(item.dir,'count'),'utf8').match(/called/g).length,1);
+}
+// 核实真实配方会将相同的独立测量带入各份封账文件，避免宿主只手工拼装 v2 回执。
+{
+ const item=fixture('clock-basis');
+ const basis=[901,10902,11199,1200,11*ticks,ticks,1,1].join(',');
+ fs.writeFileSync(path.join(item.dir,'worker.sh'),P.workerScript(identity,item.remote,ticks,'link',basis));
+ run('export AMCL_TEST_COUNTER='+q(item.remote+'/count')+'; sh '+q(item.remote+'/worker.sh'));
+ const decision=fs.readFileSync(path.join(item.dir,'decision'),'utf8');
+ const auth=P.evidenceAuthority(identity,decision,'link');
+ assert.equal(auth.version,2);assert.equal(auth.clockBasis,basis);
+ for(const name of ['bm-process.json','bm-log-evidence.json']){
+  const saved=JSON.parse(fs.readFileSync(path.join(item.dir,auth.directory,name),'utf8'));
+  assert.equal(saved.bmEvidenceVersion,2);assert.equal(saved.clockBasis,basis);
+ }
+ assert.equal(fs.readFileSync(path.join(item.dir,'count'),'utf8').match(/called/g).length,1);
+}
 for(const mode of ['link','flock-rename']) {
 const concurrent=fixture('concurrent-'+mode,false,mode);
 run(`AMCL_TEST_COUNTER=${q(concurrent.remote+'/count')};export AMCL_TEST_COUNTER; for n in $(seq 1 20); do sh ${q(concurrent.remote+'/worker.sh')} >/dev/null 2>&1 & done; wait`);
@@ -166,7 +220,7 @@ const loser=fixture('loser-'+mode,true,mode);fs.copyFileSync(path.join(loser.dir
 run(`AMCL_TEST_COUNTER=${q(loser.remote+'/count')};export AMCL_TEST_COUNTER; sh ${q(loser.remote+'/worker.sh')} >/dev/null 2>&1 || true`);
 assert.equal(fs.existsSync(path.join(loser.dir,'result.json')),false,'preflight loser cannot seal winner failure');
 // 真实shell证明失败/超界baseline在CLAIM前撤销，post失败不伪终态，丢失PID预留也不能封账。
-for(const captureMode of ['fail','oversize','post-fail','lost-guard']) {
+for(const captureMode of ['fail','oversize','post-fail','missing','lost-guard']) {
  const damaged=fixture('capture-'+captureMode+'-'+mode,false,mode);
  const body='AMCL_TEST_CAPTURE_MODE='+q(captureMode)+';AMCL_TEST_COUNTER='+q(damaged.remote+'/count')+
    ';export AMCL_TEST_CAPTURE_MODE AMCL_TEST_COUNTER;sh '+q(damaged.remote+'/worker.sh')+' >/dev/null 2>&1 || true';
@@ -181,12 +235,13 @@ for(const captureMode of ['fail','oversize','post-fail','lost-guard']) {
   assert.equal(fs.existsSync(path.join(directory,'bm-log-evidence.json')),false,'post failure/lost guard must remain unsealed');
   assert.equal(JSON.parse(fs.readFileSync(path.join(damaged.dir,'result.json'),'utf8')).kind,'cli-returned');
   assert.equal(fs.readFileSync(path.join(damaged.dir,'count.aa'),'utf8').includes('reopened'),true,'unknown post still attempts original app reopen without granting terminality');
-  if(captureMode==='post-fail') {
+  if(captureMode==='post-fail'||captureMode==='missing') {
    // 只映射平台文件根；正式观察脚本所有保护、采集和封账步骤原样执行。
    const observed=P.observeEvidenceScript(identity,authority,decision),fixedRoot=q(P.remote(identity));
    assert(observed.includes('cd '+fixedRoot));
    const mapped=observed.replace('cd '+fixedRoot,'cd '+q(damaged.remote));
    run('AMCL_TEST_CAPTURE_MODE=normal;export AMCL_TEST_CAPTURE_MODE;sh -c '+q(mapped));
+   assert.equal(fs.readFileSync(path.join(damaged.dir,'count'),'utf8').match(/called/g).length,1,'补读终态不能第二次尝试安装');
    assert.equal(JSON.parse(fs.readFileSync(path.join(directory,'bm-log-evidence.json'),'utf8')).pidReservationComplete,true);
   }
   // 这里只清本宿主虚构平台fixture的guard，不触及设备或产品的unknown执行权。

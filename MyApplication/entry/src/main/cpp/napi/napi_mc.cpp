@@ -49,6 +49,23 @@ napi_value McRequestResolutionScale(napi_env env, napi_callback_info info) {
     return amcl::napi::MakeBoolResult(env, valid && amclResolutionRequestPercent(percent));
 }
 
+// 正常心跳只处理资格和期限，不构造 JSON、不调用驱动。主动复查另走需要前端的入口。
+napi_value McMaintainResolution(napi_env env, napi_callback_info info) {
+    amclResolutionMaintain();
+    // 兼容不带参数的旧维护入口。对无效作用域不取整，也不改绑到当前游戏。
+    size_t count = 2;
+    napi_value args[2]{};
+    double scope = 0;
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) == napi_ok && count == 1 &&
+        napi_get_value_double(env, args[0], &scope) == napi_ok && scope > 0 && scope <= UINT32_MAX &&
+        static_cast<uint32_t>(scope) == scope) amclMaintainClientWindow(static_cast<uint32_t>(scope));
+    return amcl::napi::MakeBoolResult(env, true);
+}
+
+napi_value McRecheckResolution(napi_env env, napi_callback_info) {
+    return amcl::napi::MakeBoolResult(env, amclResolutionRecheck());
+}
+
 /** 复制当前进程的几何事务快照，字符串中的request/actual及来源不可由UI互相替代。 */
 napi_value McGetResolutionState(napi_env env, napi_callback_info) {
     return amcl::napi::WrapStringResult(env, amclResolutionStatusJson());
@@ -176,8 +193,8 @@ napi_value McLaunchWithProfileV2(napi_env env, napi_callback_info info) {
     // V2与兼容入口共用同一TestHooks进程边界，不能靠另一个参数协议绕过重启要求。
     if (amcl::napi::RejectGraphicsSemanticsJvmStart(env)) return nullptr;
     mcClearGraphicsLaunchFailure();
-    size_t argc = 9;
-    napi_value argv[9];
+    size_t argc = 10;
+    napi_value argv[10];
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
 
     std::string filesDir, gameDir, jdkVer, mainClass, classpath;
@@ -222,6 +239,13 @@ napi_value McLaunchWithProfileV2(napi_env env, napi_callback_info info) {
         extraArgv.push_back(arg.c_str());
     }
 
+    // 第十项只用于新宿主的启动租约。旧八/九项调用保持参数顺序与既有返回码。
+    std::string dispatchLease;
+    if (argc >= 10 && (!amcl::napi::ReadStringValue(env, argv[9], dispatchLease) ||
+        !amcl::runtime::BeginSlotLaunch(dispatchLease))) {
+        napi_throw_error(env, "LAUNCH_LEASE", "Invalid or consumed launch lease");
+        return nullptr;
+    }
     int rc = mcLaunchWithProfileV2(
         filesDir.c_str(),
         gameDir.c_str(),
@@ -235,6 +259,11 @@ napi_value McLaunchWithProfileV2(napi_env env, napi_callback_info info) {
         extraArgv.empty() ? nullptr : extraArgv.data(),
         returnToLauncherOnExit ? 1 : 0
     );
+    // 先记录真实结果，后传给 ArkTS。结果不确定时不把原租约退回准备方。
+    if (!dispatchLease.empty() && !amcl::runtime::FinishSlotLaunch(dispatchLease, rc, jvmRuntimeState())) {
+        napi_throw_error(env, "LAUNCH_RECEIPT", "Launch completion could not be recorded");
+        return nullptr;
+    }
     return amcl::napi::MakeIntResult(env, rc);
 }
 
@@ -293,6 +322,15 @@ napi_value RuntimeSlotAcquire(napi_env env, napi_callback_info info) {
     std::string path, error; if (!ReadSlotArguments(env, info, path)) return nullptr;
     const auto lease = amcl::runtime::AcquireSlotGeneration(path, error);
     return lease.empty() ? SlotFailure(env, error) : amcl::napi::WrapStringResult(env, lease.c_str());
+}
+napi_value McReadLaunchReceipt(napi_env env, napi_callback_info info) {
+    std::string handle;
+    if (!ReadSlotArguments(env, info, handle)) return nullptr;
+    const auto receipt = amcl::runtime::ReadSlotLaunch(handle);
+    // 只暴露原进程的阶段与返回值。编码不包含路径、凭据、环境变量或启动参数。
+    const std::string value = "1:" + std::to_string(static_cast<int>(receipt.disposition)) + ":" +
+        std::to_string(receipt.result) + ":" + std::to_string(receipt.runtime);
+    return amcl::napi::WrapStringResult(env, value.c_str());
 }
 napi_value RuntimeSlotRelease(napi_env env, napi_callback_info info) {
     std::string handle; if (!ReadSlotArguments(env, info, handle)) return nullptr;
@@ -489,6 +527,8 @@ napi_value ProbeNativePath(napi_env env, napi_callback_info info) {
 constexpr napi_property_descriptor kMcDescriptors[] = {
     NAPI_FUNC("mcRequestResolutionScale", McRequestResolutionScale),
     NAPI_FUNC("mcGetResolutionState", McGetResolutionState),
+    NAPI_FUNC("mcMaintainResolution", McMaintainResolution),
+    NAPI_FUNC("mcRecheckResolution", McRecheckResolution),
     NAPI_FUNC("desktopProcessId", DesktopProcessId),
     NAPI_FUNC("desktopGameProcessState", DesktopGameProcessState),
     NAPI_FUNC("mcLaunchWithProfile",   McLaunchWithProfile),
@@ -503,6 +543,7 @@ constexpr napi_property_descriptor kMcDescriptors[] = {
     NAPI_FUNC("runtimeSlotDiscardStage", RuntimeSlotDiscardStage),
     NAPI_FUNC("runtimeSlotAcquire", RuntimeSlotAcquire),
     NAPI_FUNC("runtimeSlotRelease", RuntimeSlotRelease),
+    NAPI_FUNC("mcReadLaunchReceipt", McReadLaunchReceipt),
     NAPI_FUNC("runtimeSlotRetire", RuntimeSlotRetire),
     NAPI_FUNC("runtimeSlotCollect", RuntimeSlotCollect),
     NAPI_FUNC("graphicsRecoveryMaintain", GraphicsRecoveryMaintain),

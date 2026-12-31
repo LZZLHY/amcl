@@ -2332,6 +2332,11 @@ static int launchWithProfileImpl(const char* appFilesDir, const char* gameDir,
     // 观测 owner 在 JVM 和 SDL 装载前发布；失败只丢失增强诊断，不改变图形准入结论。
     if (!amclGraphicsPublishObserverV1()) {
         AMCL_LOG_W(LOG_TAG, "graphics_observer_unavailable");
+    } else {
+        // 诊断采样选项已冻结。交付准入和原始进展分开，不能在前置 UI 线程过早创建观察者。
+        const auto* review = amclWindowReviewFor(amclWindowHostGetBroker());
+        if (review && !amclGraphicsBindReviewV1(review))
+            AMCL_LOG_W(LOG_TAG, "graphics_observer_legacy_review");
     }
     AMCL_LOG_I(LOG_TAG, "AMCL_RENDERER backend=%{public}s lib=%{public}s properties=pre-jvm",
         graphicsPlan.profile.c_str(), glLibrary);

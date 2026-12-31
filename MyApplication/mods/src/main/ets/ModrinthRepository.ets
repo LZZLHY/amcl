@@ -143,6 +143,8 @@ export class ModrinthRepository implements IRemoteModRepository {
     }
     return {
       hits,
+      // 按服务端响应推进，不能因跳过一条无法映射的记录提前终止。
+      rawCount: raw.hits.length,
       totalHits: raw.total_hits,
       offset: raw.offset,
       pageSize: raw.limit,

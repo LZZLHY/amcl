@@ -17,7 +17,8 @@ from lib.host_cpp import compile_cpp
 root = Path(__file__).resolve().parent.parent
 native_source = (root / 'entry/src/main/cpp/jvm/mc_launcher.cpp').read_text(encoding='utf-8')
 napi_source = (root / 'entry/src/main/cpp/napi/napi_mc.cpp').read_text(encoding='utf-8')
-page_source = (root / 'entry/src/main/ets/pages/McGamePage.ets').read_text(encoding='utf-8')
+# 调用与同步故障读取已移到同一个执行入口，继续保护不得跨异步边界的原有约束。
+page_source = (root / 'entry/src/main/ets/runtime/NativeLaunchExecutor.ets').read_text(encoding='utf-8')
 
 
 def actual_function(source, name):
@@ -48,7 +49,7 @@ def verify_wiring():
         if index + 1 < len(records):
             assert record.end() + returned.end() < records[index + 1].start(), 'record pair has no own return'
 
-    call_at = page_source.index('let rc = testNapi.mcLaunchWithProfileV2(')
+    call_at = page_source.index('returned = testNapi.mcLaunchWithProfileV2(')
     read_at = page_source.index('parseGraphicsLaunchFailure(testNapi.mcGetGraphicsLaunchFailure(), rc)', call_at)
     # 去注释后检查真正的语句，文档中的 await 一词不能形成假阳性。
     sequence = re.sub(r'/\*[\s\S]*?\*/|//[^\n]*', '', page_source[call_at:read_at])

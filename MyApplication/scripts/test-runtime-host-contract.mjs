@@ -38,6 +38,10 @@ for (const [version, kind] of [['1.0.6', 'stable'], ['1.0.7-pre1', 'preview'], [
   validateRuntimeHostMetadata({ ...requirements,runtimeHostProtocols: configuration.supportedProtocols, runtimePlanProtocol: configuration.runtimePlanProtocol, releaseKind: kind }, version, configuration);
 }
 for (const version of ['1.0', '1.0.7-dev0', '1.0.7-dev', '1.0.7-pre0', 'arbitrary']) assert.throws(() => releaseKindForVersion(version));
+// 同名四段必须显式提供发行阶段；测试标签不是包内版本。
+for(const kind of ['preview','stable'])assert.equal(releaseKindForVersion('1.0.11.60',kind),kind);
+for(const kind of [undefined,'developer','invalid'])assert.throws(()=>releaseKindForVersion('1.0.11.60',kind));
+for(const name of ['1.0.11.060','1.0.11.0','1.0.11.60-beta'])assert.throws(()=>releaseKindForVersion(name,'preview'));
 const validMetadata = { ...requirements,runtimeHostProtocols: configuration.supportedProtocols, runtimePlanProtocol: configuration.runtimePlanProtocol, releaseKind: 'stable' };
 assert.throws(()=>validateRuntimeHostMetadata({...validMetadata,runtimeRequiredCapabilities:[]},'1.0.6',configuration),/requirements/);
 assert.deepEqual([...compiled.requiredCapabilities()],requirements.runtimeRequiredCapabilities);

@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "sourceCommit": "4102596de559fda10916db7b06aadaaa175ed2a8",
-  "sourceBranch": "release/r109-public-source",
+  "sourceCommit": "22c5fe76ff4ee6f3113356f3bcdb3dbc58103774",
+  "sourceBranch": "release/r110c-microsoft",
   "sourceDirty": false,
   "note": "Manually exported release source from immutable Git objects. Public-owned documentation and tooling are maintained separately. No continuous source synchronization.",
   "release": {
-    "versionName": "1.0.9",
-    "versionCode": 1001272
+    "versionName": "1.0.10",
+    "versionCode": 1001349
   },
   "exporter": {
     "schemaVersion": 2,
-    "policySha256": "b1a98e7f71c2647a4886ac6ff7e76dc41217d90bd990bee56610e2532b969f96"
+    "policySha256": "dae2d6b9681f807232ea6f538aa30f4be58f4f41aa8c1c3ca46c52db94c0b5ba"
   },
   "dependencyWorktrees": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": "prebuilt/mobilegl/src",
-      "baseCommit": "a44c60eba8e06623a9650dc8364e4fdbb061880b",
+      "baseCommit": "db19f719b57082df5831903c2417706187c120fe",
       "dirty": false
     },
     {
@@ -50,8 +50,8 @@
     }
   ],
   "publicEvidenceLockSha256": "94fd60873b9291a9d40f85f3455bbdff3f9029ce0d4caeb3eb9eaa4ac3c74f6e",
-  "mobileglReadmeFactsSha256": "6880f40a6504fbedb9f6b5d0aaf17ddd0f260c1dc1ad2725cc2f06d23caa31c9",
-  "publicGitmodulesSha256": "59ed915e94cbb83853fe63e121984f82f529091c30fe364934b242697d3b84a8",
+  "mobileglReadmeFactsSha256": "a56f8bf7096fdaf8bb25cc3bab6a21dba789cb61ccfa7834e64d3b1beaf2c6fb",
+  "publicGitmodulesSha256": "9c2e32566bfa094451b1df19a8e256410220941d68f4707a2e74ebc900bf4b6a",
   "entries": [
     {
       "path": ".gitattributes",
@@ -62,7 +62,7 @@
     },
     {
       "path": ".gitmodules",
-      "sha256": "8829c60c95bd6c3fb07fe11c9d4285232a4955f8799c2dd7d6ff038e3b98fa58",
+      "sha256": "c993ecf9c8bf05a5ed77a06854e04e33d790e5071bda4ffb839addea91df4661",
       "normalization": "lf",
       "mode": "100644",
       "owner": "derived"
@@ -125,14 +125,14 @@
     },
     {
       "path": "account/src/main/ets/AccountManager.ets",
-      "sha256": "f2451907e65c8714dcaa36dae2dbe93baa1041caf5eb06d49a6976d7ea844132",
+      "sha256": "29b7c899a494205580b851f604d004942ba572afbef10f78c2a98b94e55d6ef5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "account/src/main/ets/AccountStorage.ets",
-      "sha256": "05db2fd0fe2a87081faf77ea028e94bc9bfa10da7b2f1ab914c28af38ea6f11d",
+      "sha256": "7c49296e94aebcd7b74e6025bb3581e69564389a9022425853ff476e328eb167",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -146,7 +146,7 @@
     },
     {
       "path": "account/src/main/ets/HuksCryptoProvider.ets",
-      "sha256": "cd49221e5aa5338cf7464b6e43753dcdc5854139ad5d9b6c33d813334b9b63b5",
+      "sha256": "6f07b5babc7e471d43065e8e4263102741c908567d1fd03d2ae2d2ae46a84c5a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -160,7 +160,7 @@
     },
     {
       "path": "account/src/main/ets/microsoft/MicrosoftOAuth.ets",
-      "sha256": "e0595d7b680c325cc538b71772b23c8689c5acfb2eef38c825df72c0186027cb",
+      "sha256": "856705af23357ccdd5cf202e7825ef21a2e2c77d07e75a4c5f3c1385b330ba3a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -181,7 +181,7 @@
     },
     {
       "path": "account/src/main/ets/MicrosoftAccount.ets",
-      "sha256": "7c45da390ceb5a53e3b05d08041f6f2043ffc711a0d164a2cbdee43354cba9e6",
+      "sha256": "6666bdf38df6c1ab452675fc10185a583432bf08e7526ba5a2dfc327b0e9826e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -209,7 +209,7 @@
     },
     {
       "path": "AppScope/app.json5",
-      "sha256": "72489b5054b949ccf2550b100452f6a2aa262a96424979aca498998eb93d215e",
+      "sha256": "1fbd7cabf221cbf5f5eb37f1fb2737522cc1c3de57d02ff380fdc1caf1b3cfd9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -264,8 +264,15 @@
       "owner": "source"
     },
     {
+      "path": "build-desktop-installer.ps1",
+      "sha256": "eca509d69ff5a0476de7ffef1bbdb1223236856645be10449292a7eb0e8a12ba",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "build-hap.ps1",
-      "sha256": "383fb96ea66ff9c3f5cbc4c7283a66db170c1229ff2c56ea7a0e6c1de0b63942",
+      "sha256": "ee3857fb150314b93419cf0018c98529e4b49e99c574f1fa46550d996853c8c6",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -328,7 +335,7 @@
     },
     {
       "path": "commons/src/main/ets/common/Constants.ets",
-      "sha256": "e044f7f59f227412979af6244ccf81f2596f570b80bdf8f961df596b5fee5c97",
+      "sha256": "4c6e7e347183314b24746ed2fd93208afe48164bd9933a7a625808037eacc374",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -356,7 +363,7 @@
     },
     {
       "path": "commons/src/main/ets/common/DistributionPolicy.ets",
-      "sha256": "da0ebddb009c9a333150343eac80c9c4944c980fcc2b789cbd287736ea1df47a",
+      "sha256": "2796fa56dc46d402c9aaf6be66a892fce480a5c8303945291a32b7ccc05a60cb",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -461,7 +468,7 @@
     },
     {
       "path": "commons/src/main/ets/utils/ActivityLedger.ets",
-      "sha256": "98313974f6c28c0d622b845616d29067396f2ae437792a3b424653a389921a4c",
+      "sha256": "2a99a9ca325509ca8f6bc79ff318cf4e8e9da89de354cdfb5100b14b14bf4546",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -678,7 +685,7 @@
     },
     {
       "path": "commons/src/main/ets/utils/Redact.ets",
-      "sha256": "0bc7d1eb46da5ceaef913c2494c2ff8678c3b0f6c2f68b8dc8b6323888f83791",
+      "sha256": "643542d762f2d9daa2a14de68eab2b9cbf08ec350cc7b66982b68a02708b7096",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -734,21 +741,21 @@
     },
     {
       "path": "config/build-gate-baseline.json",
-      "sha256": "e226673f62fca457b9ffefbcd1a740858263a82011256cb12d8989cc9665f6ab",
+      "sha256": "5d70a3325dee87f05867f7474b31c8b7eaed6aff9627a40ba0e86a2665c9ffed",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "config/build-gates.json",
-      "sha256": "96a311011736f3c861f62c33c4b63510d56a342e84739dad47fe2ff298673145",
+      "sha256": "1dec5ac176692e802c0a5f0542f237f2edcd596eebf3eaf72319f8d3e263d303",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "config/launcher-skill/account-layout.json",
-      "sha256": "709aec5312668ff4fa1738debfe54b735ef40e6a9c885980917c65bb3e5b5a17",
+      "sha256": "57dafaf87ff861ad1fb6d9c0fce67f339e321cdc08a1714fa0511fe13c862fc2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -769,7 +776,7 @@
     },
     {
       "path": "config/launcher-skill/settings.json",
-      "sha256": "2c490e74230475bb8f1df3047f3d778d12af885f2126dc77cf94ec72e4337776",
+      "sha256": "fa1fb0f28881718f7785f8c06787d4dbc50b15d5231c17af0f57d8a46cce8807",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -790,7 +797,7 @@
     },
     {
       "path": "config/log-domains.json",
-      "sha256": "e4815f8789e688c76f6d7c442238efb297e0d096a3eb99e90ac7b22e1242796f",
+      "sha256": "438e2664b703ccb2d010d70eab9779aaceaff0921761b913f2aa4d123434737f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -825,14 +832,14 @@
     },
     {
       "path": "DEPENDENCY_INPUTS.json",
-      "sha256": "d19f97cf3ad7c606ce3b142112d6b154ec4d4a74c911108814df81b361e58a6b",
+      "sha256": "ff7067ff59cf2a5ff1f34b21b7de6b4d8df6580bbef2432519f8018a7fc56e1b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "derived"
     },
     {
       "path": "deps.lock",
-      "sha256": "cfaec5802abbd2b52b4ec7789592dc34b5e2e73e53f53cb1587475cb89c3838b",
+      "sha256": "aa2d573a253085a30fb18ed2c0cbabe69672efcc463e95cf04ce8fe7b7a54e83",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -1651,7 +1658,7 @@
     },
     {
       "path": "entry/hvigorfile.ts",
-      "sha256": "dec696e184c72c6f0cc091d581467750b40490393633a48a3a80901dfe1e904b",
+      "sha256": "8482fa8065e1792fb59541e63055c132c5ff71f8e630f384948e25ef860052d3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -1665,7 +1672,7 @@
     },
     {
       "path": "entry/libs/arm64-v8a/libamcl_sdl_controller.so",
-      "sha256": "0697eeab4722fafe0a3ecf8a256eef255abb4c4051adf0f7127755957664fe6d",
+      "sha256": "7579f80ce05871cf88925c77415b29dfabb790e0319b8e605153c83edf34f6f7",
       "normalization": "none",
       "mode": "100644",
       "owner": "source"
@@ -1889,7 +1896,7 @@
     },
     {
       "path": "entry/libs/arm64-v8a/libSDL3.so",
-      "sha256": "afd25814862415830e56a401557a70662e52f2c02beed2696c48648ff4d98a3b",
+      "sha256": "cd5c5f69f381618a29d7b258183f3429a58aa4f2b054a55ac6b9399fec727c91",
       "normalization": "none",
       "mode": "100644",
       "owner": "source"
@@ -1917,7 +1924,7 @@
     },
     {
       "path": "entry/obfuscation-rules.txt",
-      "sha256": "a856b9a5d9be16734c3efc56e75231bc6c83095ef2c411b1810ce7c424496bf5",
+      "sha256": "620f891c0b2e5fd9e54d17cc1e81224bbe3bc8335f067fdf312f5ad6ff1cab1b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2036,7 +2043,7 @@
     },
     {
       "path": "entry/skills/amcl-launcher/references/settings-3.md",
-      "sha256": "62d752b9e6045dc54951dd53555e0488bb1396ddcf6f4a457c3c89c31cf0d9b8",
+      "sha256": "d0c632b98483294b8bee0531e3a2da958dbd22a80c95a253764bd024dfdbff66",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2106,7 +2113,7 @@
     },
     {
       "path": "entry/src/desktop/ProductGameControlSurface.ets",
-      "sha256": "b87f0ad677dd6175b436049ecfe426351e08c1169ff52ac53f25e310e2701d10",
+      "sha256": "fcc63cd2d134193fe1cae58c48a14031ca9c9d47c2f2abf8208e220130acc3ee",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2358,7 +2365,7 @@
     },
     {
       "path": "entry/src/main/cpp/CMakeLists.txt",
-      "sha256": "9bca916ab2bea63c71a21dd76c16d55b3ffd0cd40268a9ced21c4b22b3a9af9c",
+      "sha256": "13147e491ccc95dbd61ec7c52a95258b1a6d76de059daaa18b25547dce564b51",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2708,7 +2715,7 @@
     },
     {
       "path": "entry/src/main/cpp/glfw/amcl_native_window_lease_broker_abi.h",
-      "sha256": "79e5ff7dd7344a526a17c17ed7e41b7d12ae2aab593e1daa62cfb7a914d948dd",
+      "sha256": "35a632e2b68476343fc83e5d5e8ece7b1f9a6fd22b942f8789d1209bdd95907e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2722,7 +2729,7 @@
     },
     {
       "path": "entry/src/main/cpp/glfw/amcl_presentation_owner.h",
-      "sha256": "1da7ad226a47038cc5d58cf5feb075333c8d67d5a83050b5f7de8f8c2b8e757e",
+      "sha256": "694c7b3d6508e9bafd82d183f8ae1296c78e5dc76a6d9e945fb602390c800a86",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2743,7 +2750,7 @@
     },
     {
       "path": "entry/src/main/cpp/glfw/glfw_callbacks.cpp",
-      "sha256": "a7e3ab5f3eb1d0209d383dc8fb051efe2efb9cf456ffeafe3ca2dfbdf4524432",
+      "sha256": "a8f229a110a8e53ee11559abd048c5c703e90b9dae82118e5993570881002c6c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2757,7 +2764,7 @@
     },
     {
       "path": "entry/src/main/cpp/glfw/glfw_compat.cpp",
-      "sha256": "52785cc2c1a70768ac415aeb22487f62601cc0b92e6209b8b1abb64d23e5d45b",
+      "sha256": "d7fbf578bfe955dcf6d695427e803bc055f71f92bc360543cffd032c23b6a449",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2785,7 +2792,7 @@
     },
     {
       "path": "entry/src/main/cpp/glfw/glfw_internal.h",
-      "sha256": "b5485e30136bf9c9628f2e4355dd307bfa10f253ea9f5e5e3e93251f1faf83b9",
+      "sha256": "2ab213b38b6c949141e76dda5dfd7b4eb1fc3e484c24ff94d308d46002108a0a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2834,7 +2841,7 @@
     },
     {
       "path": "entry/src/main/cpp/glfw/input_bridge_ohos.c",
-      "sha256": "3318b776a859d2782b1007beb4faef820d42318e8433113d127f94121e1db02c",
+      "sha256": "3bc612496eea79ee6798e2f596191680eaeed40c60320051cb9b928a0c3c7578",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2897,14 +2904,14 @@
     },
     {
       "path": "entry/src/main/cpp/hdc/core/Cargo.lock",
-      "sha256": "657dc93e94270594c4ee8f0fc7604f39de06c265f8c8893e5a7201a78bc88845",
+      "sha256": "f51e78990775274493950c2a8af414b8b9ec694fc926215198913ea22404b2ae",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/hdc/core/Cargo.toml",
-      "sha256": "b4d12105c6fb42af2e62775009cb3a573c2a6cded1a4a845c2820f5f5dd92336",
+      "sha256": "83d87c6c997506451fdf3ac4bbc21ac7782138e0776a2e64a61f2f57d21321a0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2925,7 +2932,7 @@
     },
     {
       "path": "entry/src/main/cpp/hdc/core/src/lib.rs",
-      "sha256": "315b962de1ca3ea6286ef8a8b365689c044b83f85cc548d9a19d6daf53b629f9",
+      "sha256": "fbf0fe699b58157cf669b783b22407856c302f4db63e95f0a78193354bf816d2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2939,7 +2946,7 @@
     },
     {
       "path": "entry/src/main/cpp/hdc/core/src/output.rs",
-      "sha256": "3bc3ec81c918f294509420be8fdf5999fc507b6b2338bd8745e46478cb844910",
+      "sha256": "f692c87820e55e94db3028dc4c1d5cfafef43c3c07f2756a3036686dd1136ec2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -2960,14 +2967,14 @@
     },
     {
       "path": "entry/src/main/cpp/hdc/core/src/upstream/client.rs",
-      "sha256": "dee9c7e1073b1389907c4001757ff160e07467099c7597ca6dfdfd3e9dbeecb6",
+      "sha256": "78a73573b93febea981bef34419b3080a7822c9c06e4533884e0c2ea6e02256f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/hdc/core/src/upstream/server.rs",
-      "sha256": "c1fd8598ef809ac396b952ba5a839c830212ab8c4c66289b6db53bfb01ace849",
+      "sha256": "5a038462527661583397cde62ed1faae7690b9f8e2e3805c6c8245a991fce1b2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -3660,7 +3667,7 @@
     },
     {
       "path": "entry/src/main/cpp/jvm/game_gui_bridge.cpp",
-      "sha256": "497c211a383074597a50e559e38ca78da61e9a9155b3b9c178847fe7ddda9e5b",
+      "sha256": "068e2103ba0cb8c8ee9b3b263b863a86688da57a48b4e90cf23f73e6260bebe2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -3674,14 +3681,14 @@
     },
     {
       "path": "entry/src/main/cpp/jvm/game_gui_observation.cpp",
-      "sha256": "ad880b3b3f52e18f29c7d1d9957c52ba4204cac72b50309bbbc4eb69d6ec6d0d",
+      "sha256": "981aa325d49db49bee7cda6bdfe81d768c93d296787da2d985d92e4b2e2d0b19",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/jvm/game_gui_observation.h",
-      "sha256": "2d947e0efb031ce46f677994be3fcbc4e4e690d3837b13b8e6cf3d244da1037c",
+      "sha256": "4349643a44f9382a8888ad6084819326b542621a07f42cc8c23effa97c07d3dd",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -3961,7 +3968,7 @@
     },
     {
       "path": "entry/src/main/cpp/jvm/mc_launcher.cpp",
-      "sha256": "716e5629b8d28b5886becd07ef8ef7432f664ce576e93d85d67a5c7881295ef1",
+      "sha256": "af275f15c4654699c89eb177d0aa47ac3f8d7266315ed535d87897b1a7d8e9c6",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4283,7 +4290,7 @@
     },
     {
       "path": "entry/src/main/cpp/napi/napi_input.cpp",
-      "sha256": "48a9c779dd04257cc7002f32eec19530db151918af523e245f35e98f7be2c539",
+      "sha256": "7554acb4f650e690447f3062f2cfa1979bfdebc79199d2a345670e9fda17ba55",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4353,7 +4360,7 @@
     },
     {
       "path": "entry/src/main/cpp/napi/napi_mc.cpp",
-      "sha256": "0850996e083bf1e5e2fa1219b7a38dda1cf363cd270e5b82fab767445a12a2e6",
+      "sha256": "8c71cff8a536870c2abfb534b77a16c906f84b70138cc7cfe48f7d3fe56b6999",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4367,7 +4374,7 @@
     },
     {
       "path": "entry/src/main/cpp/napi/napi_sideload_update.cpp",
-      "sha256": "940039fa7d74e3fa959616fceacd5a7e28adb72ab53c371fcf6513007a3e1989",
+      "sha256": "539375b1d3b2d9971534ffd229011a728ffc3a229c5606d8e9340f848507d99e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4507,7 +4514,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/desktop_command_queue.h",
-      "sha256": "52d80ac97fda9c70086b33716d759bfc157ba1322b8f17d1a7aaa3f2378de5b8",
+      "sha256": "937552f92394da6fd11968fd08d92be069c7853ab7e938e55d4f1a58a0021640",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4556,7 +4563,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/desktop_host_api.h",
-      "sha256": "b098eb39179d9f84815a3c738e59be1aa7933103515afb51250eb43c9b0079d3",
+      "sha256": "f38e4993bf8a41b92535b559917d446a91156b2bb8c5efc226a35590056eff9f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4578,6 +4585,20 @@
     {
       "path": "entry/src/main/cpp/platform/desktop_window_observation.h",
       "sha256": "8f33ef38bda45216031d9d53365a2c4272ba82abc26eea3416073a543a956995",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/platform/drawable_review_abi.h",
+      "sha256": "cfa4bde66218ce29abeb964eb45694721a77d2903cca7eec83445609dd7e7d3e",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/platform/drawable_review.h",
+      "sha256": "d9d695c554dddb5ab5cdd2eb7261047dbfb9c51ce1cb87659504023f4315a050",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4850,7 +4871,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/graphics_observation_abi.h",
-      "sha256": "f95b14596afa08e48da1d418b161bb4ba9c6ccc9091d34db112497a702b38f42",
+      "sha256": "350de6dac9af31bbcbb79d5acc3e4175db09082b7c4f2c894fb22a799d5898e2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4864,7 +4885,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/graphics_observation.cpp",
-      "sha256": "c37d1d00034e74d7863d32ce75eb95992645c0f3558528c478adb91242464a67",
+      "sha256": "1c9a31057838e4d81861b4c4a54134b3ae1a75de60bd9c0201f998bf0d126c19",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -4906,7 +4927,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/graphics_runtime_binding.cpp",
-      "sha256": "7aa4cd15a1ba651ba38429bb0c52bf8a01e93361dd2c552941c5c590f91b2dd3",
+      "sha256": "bfccaaa7236dc1e23700054d92c4d2768524cc4031efa0abe56ea7d30a67fb1a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5291,7 +5312,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/native_mouse_route_policy.h",
-      "sha256": "c9aab052fe5dc81c18651f4db178fccc41f6dfb75293354bf4e17a2416b94594",
+      "sha256": "587e86fe624accfe8b911c8be637b1eb8f621a6f828c10c6244a74ce5465fa6b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5375,7 +5396,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/render_resolution_state.h",
-      "sha256": "df768e9ab4690b34f37a9684774b92d33d15bcd007273c42e9e808db14cf250d",
+      "sha256": "77ba306b448d70c8da714c258f285fca461a0138dfaa0a0241827e1ef95ddcdb",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5402,15 +5423,22 @@
       "owner": "source"
     },
     {
+      "path": "entry/src/main/cpp/platform/resolution_delivery.h",
+      "sha256": "90a710295bc8f64a40e0abb0d0cc85c4d1c30a158311a63e458ea666a6028599",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "entry/src/main/cpp/platform/runtime_slot_store.cpp",
-      "sha256": "7fdbdff481c09a71b3d27f889e495daa89f845d0c9a5de61a550017137f8c0be",
+      "sha256": "9e0bae6aeb2d9f87af8954c74be403f0cf1069edc9d4e3e72a4b8d29b191a39b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/platform/runtime_slot_store.h",
-      "sha256": "1168512985d653cd6369fd4b8dab090d8ca1269dba9daafd72ac55fc74086ce7",
+      "sha256": "0abac25a9df84226e805b753088f29f88f044e54d23f87638eec7c11b58e5985",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5487,7 +5515,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/surface_input_gate_state.h",
-      "sha256": "a5e696cd6acd955b7380b33173734fb94c0bdb712c6e66c0d8997d39edb535be",
+      "sha256": "1ed697fde546e110543e81af345926f7d04cc78680cd7b17c69d87739780c629",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5536,14 +5564,14 @@
     },
     {
       "path": "entry/src/main/cpp/platform/touch_input.cpp",
-      "sha256": "39897a700b47fda71d36a59f1cea8f415607fa175e1f4f5a39965937f435db2c",
+      "sha256": "c173e5909d8f9a86520ef4a55409b237367b0dea6683a965a44f710acb4e4570",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/platform/touch_input.h",
-      "sha256": "c0b4cf09e91212787b951c5aa4581347ba107d7f579bc30e10ff030a60df4105",
+      "sha256": "ec0be0af15e01e6a5ec0567a0a98cb2e06381026bd4c1f8fd2a8f36246d6f8a2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5627,7 +5655,7 @@
     },
     {
       "path": "entry/src/main/cpp/platform/vulkan_wsi.cpp",
-      "sha256": "680ab185ac7350527b836d0ac4adc5c7cc58a6c4fbd77d127c1c0211bf125b7e",
+      "sha256": "4f374c311c7ac0a99394bcd62c4b27f3a28fa5b38ab251c827dd81f8ff6603f3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5635,6 +5663,13 @@
     {
       "path": "entry/src/main/cpp/platform/vulkan_wsi.h",
       "sha256": "4a43d84c62ea608fefe369c51be49a74fb72466bfcad7347df86bc923d9fc3a2",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/platform/window_adoption.h",
+      "sha256": "dd9542d4cff2265d5cc8614d3fe4a9e07aa93f4546e664c346736371d42170e4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5655,42 +5690,42 @@
     },
     {
       "path": "entry/src/main/cpp/platform/window_host_core.cpp",
-      "sha256": "ee199d93fe97f6369f8e4f03021d214ed9b07ce37a4d0c31bea5a247232cf9b1",
+      "sha256": "fe15bb2d8038cf5ae5d5076af6872023ea203a17b7d4e739e76c6dfd102531d0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/platform/window_host_core.h",
-      "sha256": "181bf489cc84d213be94bb51d5eb77b5a820fa35fbab78081d56c99dc51e9255",
+      "sha256": "6c5d8c8f7136780be1229fe576cccdde71fe2485d9e725bcf7b58e95e2abc581",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/platform/window_host.cpp",
-      "sha256": "de4e8a29341590f6a2eae5130a168c6b3878f7a1b21f339f9285ce8f66738d9f",
+      "sha256": "e83fb80745112df933cf99bca902fccd3c20b9047aa0ab0d64f7d4b0825385b5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/platform/window_host.h",
-      "sha256": "edc5fdadc4556c22ec0c60b2ad5b6ff8d2ef121be37106ce674e5c41d5331801",
+      "sha256": "e8a7d9a459e391909a92e83288933b7d8c84afb589aa79e8dac245d3fa0c24c5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/platform/xcomponent.cpp",
-      "sha256": "327eceaf1ccdf6ab8530dd40060b04c7c107fa1962ba61134754fbd84ff0b650",
+      "sha256": "a2287dacb0d3448d237920379aa6ae35dfaad70982a92e101a58a396cec7738a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/platform/xcomponent.h",
-      "sha256": "f6231ab39b88a5ea2e9114f26baea1ee319b4f8f9043adefc309931a9729f100",
+      "sha256": "9833cc5732699608c36a8ce0822ea91d19214044737edee1abb891b31fa737d8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5754,6 +5789,62 @@
     {
       "path": "entry/src/main/cpp/shore/shore_window.cpp",
       "sha256": "bb6b7e2827021e72eb47eda69bfc004706038807236aba759c68e5478ae540c6",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/Cargo.lock",
+      "sha256": "604fc7fa648c62ca28d325f56d80063c450f0f9a92dc1409e2bd245c5c541e1a",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/Cargo.toml",
+      "sha256": "ff5cd1d234649d9d3b103f2850f29edeb5398446424679e588fbf44d7d784c21",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/examples/verify.rs",
+      "sha256": "58676825f802f139522f7f9036b019bc072b7bf82f4b3c4eef1978584d0d2c7c",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/src/identity.rs",
+      "sha256": "48729524d5d8fc4255a6b64bccb595e3e733dc2105c1cdcf6fa7d6c0d4cb0cab",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/src/interop.rs",
+      "sha256": "05a0909369adc3774348e65a7b6526433e1e6f3f12f49707aadc42218ed17282",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/src/lib.rs",
+      "sha256": "5205416e37c1afe8f1fe3a6c37a4dd449467399056451723ad034839f33173be",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/src/package.rs",
+      "sha256": "ad47b481d05bb19837820c0b587f7d72315ec3049e1a5edd150636d659679f84",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/sideload-signer/src/sign.rs",
+      "sha256": "c85fbaa5771788a87e8ae57ba3720cbb9847438b16f25c943fe63e22db4736ed",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5900,7 +5991,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/CMakeLists.txt",
-      "sha256": "dac3593b64401b53ca89d48d1b28aa40c234d2b60ab39ca8e0b5b209d43ba323",
+      "sha256": "c80c42bae5f4c00f6507afc9d94d504d78716b31dc634ef4232e54762b0187fc",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5970,7 +6061,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/desktop_command_queue_test.cpp",
-      "sha256": "7edee2d6cc9f537f16cbc2433ba210008698702fde19f90ffb568e82ae357153",
+      "sha256": "ffca04a7a82edea7e38e33323b7aa039cd9759fd2cdb7f9090b852de6e4980e9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -5998,35 +6089,42 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/desktop_review/glfw_context.cpp.in",
-      "sha256": "e854b463005d11b6ade5c38fcb5939474a012e637f5cf31264d6ca5978d2dda2",
+      "sha256": "469b82eb448c1e171820fabb098fff0bd19b36ab472c51b273413adb804bdf17",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/tests/host/desktop_review/glfw_monitor.cpp.in",
-      "sha256": "654120d57f7fad2be5e7054bb4b47ea13e80c542cf8382e1a8db5a9d55e9a43c",
+      "sha256": "ea77b655bfe8c3534dc487e0e8d3d2f48f5a1ed6dc5972e8dd5cc0ac09ab127c",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/tests/host/desktop_review/glfw_physical.cpp.in",
+      "sha256": "657293217ae0be4e771f7ad57780d2e3886c2cf1c617c3a65ee3066fe2a14a2e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/tests/host/desktop_review/sdl_fullscreen.cpp.in",
-      "sha256": "10a6cf1f55c0b8ad897e814d569ce7c24a42c50e1394d3077d3a71ef9250a003",
+      "sha256": "a34ec8d26149fcc4f23883e33c2c214b68e491eba1bb50298e6d5c47bfd7c2a0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/tests/host/desktop_review/sdl_hide.cpp.in",
-      "sha256": "239ebd9b6ba7c55b6875647bac083272ae1a780b4cb2ab1d7ee2cee2b96708fe",
+      "sha256": "388146719d58001e6657cc74ab4554a3eab5e61e6a0a4906b20d4c18ae2e8499",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/tests/host/desktop_review/sdl_owner.cpp.in",
-      "sha256": "69a5d46f79ffee0fd888456c9aba1a4d039c12d7e55795795c4ed36902328f25",
+      "sha256": "be6fcced4213e927ce911e7be7f3f13f32b7041df484ca348662d18e9f35cec9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6180,7 +6278,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/glfw_cursor_lifecycle_test.cpp",
-      "sha256": "fba8f2e5d6e9e458b30175bf87381a331686544e48dff0305a61ff2b2bf2b795",
+      "sha256": "3a6c8ff926dada4813dd99ab5c4cd695072659fe852e63c9a30f5dbb0cd2e465",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6208,7 +6306,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/glfw_runtime_input_bridge_test.cpp",
-      "sha256": "9a21129cbb5e4023e76f0b0f5106d55e5e23bae8e2087dfb85d2898fed92db44",
+      "sha256": "5a416a35b0f505a9630185cf41d15d3c517e880b108863a3ad4f64e826093f06",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6327,7 +6425,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/graphics_runtime_binding_test.cpp",
-      "sha256": "e89eb4d1640aa4e1dec4f9b7f623b9e76fb6e4eab9618261bf2d76f70ec6b7b8",
+      "sha256": "d3126491112205d3b72c95de0a63e5060da0add35fd36cab055a87e32581456a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6418,7 +6516,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/input_slim_boundaries.cpp.in",
-      "sha256": "c55e50f4771155b8627c1d86462aef311d930a6bf3b7751c7cdbb43862783aeb",
+      "sha256": "c7a11c3b05884f23845a098a595501ae92c6d490e5c8ae91fcaa83a30b753bc1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6523,14 +6621,14 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/jvm_heap_backing_test.cpp",
-      "sha256": "d01fcdf7ca5a8f27ed505fd7ddccf45e7b3e5f17f51d22a74a28afd7c787a125",
+      "sha256": "304b9fdacb64b1914a9e6453204d79305793e5ea26f0330f685b8f55b51b366f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/tests/host/jvm_heap_backing_vm_test.cpp",
-      "sha256": "e4e4bcd89dd7b015e9af4eccfab84fddb20720554588d070d2dd82da0132d8c9",
+      "sha256": "a4c991fa5c8b84c01db4ffbdb9b9f6b2faaf930092ec9418288828b45d95c18c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6600,7 +6698,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/logging_writer_test.cpp",
-      "sha256": "54fc41eb3a243f2b042af08618bf385c0f56ecb3e3f645e99e691a4c4a99ebef",
+      "sha256": "a6e054c7e154e50c09ae769b5fc9e27d71bb3ba55d03daea7557a26bcb20f7b9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6789,7 +6887,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/mobilegl_present_result.cpp.in",
-      "sha256": "46a23fcb31b629e4aaaa38b0d15e64b7d8627f93719aa7bf0855c8ffd0f20355",
+      "sha256": "45f184df5705526d747df82e1d62cc7d96d12b199fb8a34e396293c98a3ca21c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6810,7 +6908,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/mobilegl_swapchain_geometry_test.cpp",
-      "sha256": "ef8d9161c274af163cbe010f50dfb8f493a358241d2a831ffd5a2113262e5c92",
+      "sha256": "03a2b9f468e6dd03befc25b4be935ecd8aa538014d03bd710bd80fe2bbcd9567",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -6992,7 +7090,7 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/render_resolution_state_test.cpp",
-      "sha256": "592b21847f2eae192792566ee8fa9ad62c0fb0744e7fc15ae9a73ca2095c1508",
+      "sha256": "1dc7aa6a14196019cb50bb2647f0c4740f645d781fee88c7d068c935d2f5aa27",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7041,14 +7139,14 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/runtime_slot_store_test.cpp",
-      "sha256": "c91164e4caf5dd42d8c96da49ba9f1ed39146a3bd35b925c0d8808fddd14faf5",
+      "sha256": "9b1579b09b8fe14da1e93f0df434ea37c5556c518aed07bed966ff203cad3c57",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/tests/host/sdl_aux_runtime_policy_test.cpp",
-      "sha256": "85f66a1e9dcd642f1c4a835797e62dff5af3786435283d9bb2c03b6669e181d3",
+      "sha256": "c5d01b8fbd615a3385c2ca734360f755c42244d2c614a71110726b14f50b559a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7069,7 +7167,14 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/sdl_context_loss.cpp.in",
-      "sha256": "4bf6571e2d1d7bbf68939fbf235b6fda0820db6d645f29eb5cf4b89fabf0db92",
+      "sha256": "1e8d2b88c1d5d15a41a530b7a75b14e4212896b821c536c57452977c6deb0850",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/tests/host/sdl_frame_delivery.cpp.in",
+      "sha256": "b4d492f60909d7318ea537e9c9b6e6303c4684b3303e2a720bcb447267973a59",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7082,8 +7187,15 @@
       "owner": "source"
     },
     {
+      "path": "entry/src/main/cpp/tests/host/sdl_logical_size.cpp.in",
+      "sha256": "1f76e344e1e0b5ea2ec98a036599ea560cfecf8919a4bf4c3501f9623cd33303",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "entry/src/main/cpp/tests/host/sdl_pbuffer_limits.cpp.in",
-      "sha256": "f1c1a821520eb311ad5569d9ad28677d33c58d62695951e840eb1eabab37f683",
+      "sha256": "076574be42b6ddd576ff2d4fae224644257f9648750e21164a6a4c6f181f8fd3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7119,6 +7231,13 @@
     {
       "path": "entry/src/main/cpp/tests/host/sideload_install_lease_test.cpp",
       "sha256": "8ba0e3fe8857a56706603468282b5be35c8e3c793b0f165b85aee8db715eb209",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/tests/host/slot_launch_napi.cpp.in",
+      "sha256": "f6728b7a11eea967f64369a0a7dc89471df45dd05d50ce6f6f8a89817cc52ccd",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7173,6 +7292,13 @@
       "owner": "source"
     },
     {
+      "path": "entry/src/main/cpp/tests/host/surface_buffer_review.cpp.in",
+      "sha256": "73079c7935464f7bac03d4dff50c49f62cf13c01bba4bfb62c45427cb254e2ab",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "entry/src/main/cpp/tests/host/surface_republish_policy_test.cpp",
       "sha256": "5981882d6c430c47ae4cb3b0b85d584c2078da60b77c14f042f4cde93ac61191",
       "normalization": "lf",
@@ -7210,6 +7336,13 @@
     {
       "path": "entry/src/main/cpp/tests/host/touch_menu_registration.cpp.in",
       "sha256": "382d45a21de4161a2957c9274368245f7c51676dab714fd822e313fb4ac0bf9e",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/cpp/tests/host/touch_resume_dispatch.cpp.in",
+      "sha256": "b98e5137cf41ed818aabd8fb752b964a3cd554b70d0fb4f9665a3b0b460557dc",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7286,14 +7419,14 @@
     },
     {
       "path": "entry/src/main/cpp/tests/host/window_geometry_callback_test.cpp",
-      "sha256": "c2d6a87f5b208068b0ea8fcd3be1fa275a2f721b559be3ca294a1c0fea6a2c24",
+      "sha256": "1ea90bdbb9353e508eb48dd9a579e361744ef2eb3efcb44c930f9c14be80fe95",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/cpp/tests/host/window_host_core_test.cpp",
-      "sha256": "bde768702b39276a01b202ca5a06b951557401f91a81b18de3cab6d2ecb115e5",
+      "sha256": "cfc040e127165cef98d05b2a1e62ef87d5d4ef91b46b331c46bcfa6d3b840172",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7503,7 +7636,7 @@
     },
     {
       "path": "entry/src/main/cpp/types/libentry/index.d.ts",
-      "sha256": "b76479b792a1390914ab3961ec57d5aed16b34ab4f838b5a02f6c5f5a231b7c1",
+      "sha256": "842900ee754e1cf6bc882b440b28d682223aa4f5ccec8679a33480333ae6bdbf",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7608,14 +7741,14 @@
     },
     {
       "path": "entry/src/main/ets/announcements/AnnouncementCard.ets",
-      "sha256": "ad2d670929c9ab1da7f17434dd7ac298eb68ec57a7033923cfff018210fde9ac",
+      "sha256": "2ac242be5ee5af9ae4df7b80adbdc0c4e230005be84d3e30383578f39246f0ce",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/announcements/AnnouncementService.ets",
-      "sha256": "bf081a691767212ad599aed276973bb6684f181d2fe9a04e2868f801145ff9d7",
+      "sha256": "95e89194e99b8acae3401e18d6d71d71273a62810e014b476fd6b9e3d42d82a8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7636,21 +7769,21 @@
     },
     {
       "path": "entry/src/main/ets/announcements/MessageRules.ets",
-      "sha256": "3f77424b21b79dd15eb6e90d02c81e4e35c076cfab06a760e59b7f0b58c63027",
+      "sha256": "5f436cd011a48c7ebc26238a24e378b7e10432e914d5a65f3fa8fe9b3f4f257b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/announcements/UpgradePolicy.ets",
-      "sha256": "1b85e7fe7d2777a6e4019f313cd3e2238b3530415896be4f66d7cf087ff07e93",
+      "sha256": "1359cb6202954769f37c6247bc68aed4ac919df75d1cc2f3546be687c3c074a0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/components/AccountListSheet.ets",
-      "sha256": "e070f2079eac6a32b0bbcd867c7bca81a868685a06fff15eb3ef4615528d8bea",
+      "sha256": "0c325c88794875976745f32ab538275b1ff982af9061f382b1ca46a54609e659",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7748,7 +7881,7 @@
     },
     {
       "path": "entry/src/main/ets/components/AddAccountSheet.ets",
-      "sha256": "5e75831105201fb3f11c37d64d8c0ade5679457676254f2b592a2772891eff83",
+      "sha256": "2a2afccda106722aa2b41ff73833110b9361065b0e38cb459e132b82c47a3925",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -7972,7 +8105,7 @@
     },
     {
       "path": "entry/src/main/ets/components/DownloadTasksSheet.ets",
-      "sha256": "e1d71fce8c62b60737194d2671663aa342f48eef089f3bb743340e2d78670f80",
+      "sha256": "d89d334c4532c76f4fd1466ac57ecc528f7c1e1c3c49ae30fb796a50433d150b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8070,7 +8203,7 @@
     },
     {
       "path": "entry/src/main/ets/components/GameControls.ets",
-      "sha256": "6bb56e43ed7a41cbae30eb4f0f58b193a895052435bc19fb7457b3a09ba00a66",
+      "sha256": "52b73eecc9dcbb41573c5fbf0f8d16e1c8c954a617385fe8e2243bb2d5ff4b37",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8084,14 +8217,14 @@
     },
     {
       "path": "entry/src/main/ets/components/GameResolutionGuard.ets",
-      "sha256": "dcd8e88759fc82fa60dd5c2313d7827129ce04300847e36fd6a6a8b36303c112",
+      "sha256": "a5187de8ae5b568259bd0e6b2603c0c8ef3e414cb83867a687bfde85fde989d7",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/components/GameResolutionPanel.ets",
-      "sha256": "0a39fe41e9011f5bf684bc3975a7d79b5f92cd400c0680fcbe3cc9a41ed4bab1",
+      "sha256": "3ace9ca8b89d71fa426c523429a1d9b12dbe20247c338a689822b47769ea09d9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8315,7 +8448,7 @@
     },
     {
       "path": "entry/src/main/ets/components/MessageCenterContent.ets",
-      "sha256": "53cfb9c4eed7d806f87909d3fac4b4370e4e574aac23f559ca1c80e40bad9e2b",
+      "sha256": "29ecc240ea0e4471dad6b8a713c9ef40faf8be62b299ebbb59fab6c76bd579f1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8525,7 +8658,7 @@
     },
     {
       "path": "entry/src/main/ets/components/SideloadUpdateContent.ets",
-      "sha256": "4ef1f840b78c88db66f24906e92a1c19dfe9183dcbe5ea91f087f4ac4598b24d",
+      "sha256": "53ac268635d234352eb499c8b3aab414246505d1df84b1d4795c26e872c26bf0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8805,7 +8938,7 @@
     },
     {
       "path": "entry/src/main/ets/devtools/PrivateGameWitness.ets",
-      "sha256": "f935d21c540c64e01330e3134fa0d65a34fcac66138f658203a876784694e6bf",
+      "sha256": "ea5af18120bac2b4204484f6675cbef405a88060a3d0e3b021ca66c9cac4fe5a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8826,7 +8959,7 @@
     },
     {
       "path": "entry/src/main/ets/entryability/EntryAbility.ets",
-      "sha256": "bd08dabd55a41bcfd7d8e184c1690cbf7a9bb7c5845623a64d205ca0329bb4ba",
+      "sha256": "bc5eff85670e9ddb57bfaff20c9ccc18aec853ad1549c8efa48d9ece74ef9138",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -8903,7 +9036,7 @@
     },
     {
       "path": "entry/src/main/ets/gameability/GameAbility.ets",
-      "sha256": "9594f2a586f00fe9c6795448b26090476592c87741896741e079650cef21d4f6",
+      "sha256": "6f146a39d774924b4d43f0faf8ebb2446976fe5a04120d8fb461a1db4cf1eac2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9015,7 +9148,7 @@
     },
     {
       "path": "entry/src/main/ets/launcherskill/SkillMethodCatalog.ets",
-      "sha256": "05a89ec55e0c59235326843ace9d05aebce5794e3d9ed921f2828b38537871b7",
+      "sha256": "7a2fb446f4b89953eb2c52ba24c3b5bc58a55159297f2057b6c1ea9cc7312055",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9036,7 +9169,7 @@
     },
     {
       "path": "entry/src/main/ets/launcherskill/TaskPanelSkill.ets",
-      "sha256": "91cb17b5bc38a919d7e79877a1830907fa3ad98d35f66d6f7218be8b59670a1c",
+      "sha256": "a577be635aa08e0dee9af47b5ba581af31ee5b3fe22dd442454838fb35a84cec",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9050,7 +9183,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/AboutPage.ets",
-      "sha256": "0061fbc47c12f7500871cfd2fdbd7c34bb4fde573b033fac2d359ba2f45f2f04",
+      "sha256": "33c4db9562db3cb08da5daae436c991b15e5045b2d4e06768ee94fec5cab1aa8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9064,7 +9197,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/ChangelogPage.ets",
-      "sha256": "a7ea2fe21d49448fa3518497c016f9b64f69c2c3a85f8a01550bb0b9a250b596",
+      "sha256": "7f9648235ba518aebdb96c800e40fa7ec738561d0c86d7003f8f47cb02fa690d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9113,7 +9246,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/Index.ets",
-      "sha256": "1c32e3c6208a2a5727e73730953d49cf6e0c79044229f285c8f9dd08fe29c3a6",
+      "sha256": "1cf7f2faab84e39dfa7c30792a8f88d872d39f07218fbc09aa4cab84a11879bc",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9134,7 +9267,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/LayoutListPage.ets",
-      "sha256": "90d91745b7bd0baaa802afab3452fa2cba2b2cda8cf30e3938ff471a817e8266",
+      "sha256": "718f8a3e48ebb97081d992ed3bc2cd336b1cb81f4843a3a046a9e9d7fcccf292",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9155,7 +9288,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/McGamePage.ets",
-      "sha256": "638b312826b8236cfab8fb4ca656ee7f9a6238a96ca2c58d3590f98273d913c9",
+      "sha256": "ef0b7b36812871e8373f911d08787ed6c13980f494733a8b264ebe60d167d265",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9183,14 +9316,14 @@
     },
     {
       "path": "entry/src/main/ets/pages/SideloadUpdatePage.ets",
-      "sha256": "5e4b385b36b5c91b88907c90cd0871da0bece4b9da525dfeb56fe1d8d0990676",
+      "sha256": "d1ef1e389df1754ef5e852a389e7dc6d398e1beb4e73a6ebd6759cda454fdc8a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/pages/SoftwareUpdatePage.ets",
-      "sha256": "1a22c37b607017c787ed06a2e48bd4bba4de398c1ccd111048dbb3e2a94ac39d",
+      "sha256": "d95fa0b0a8eeaca1a5c62a9f6ac04fcddbb67b31609f61fc1b13ae728570ebcd",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9225,7 +9358,7 @@
     },
     {
       "path": "entry/src/main/ets/pages/tabs/SettingsTab.ets",
-      "sha256": "cbf4da51867ea31bfb51d169585f2d0adbc8165f10d04b4e0e595585eeef58c7",
+      "sha256": "ec96035d0445803a783f9ecfce1ee42542b4873b3acae9ed7b07cf7f88a4d350",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9295,7 +9428,7 @@
     },
     {
       "path": "entry/src/main/ets/runtime/DesktopLaunchSnapshot.ets",
-      "sha256": "057a84dac566465c1dc68ca14782a2307ebcde7e5fa2fc417d8b6fd3da67a165",
+      "sha256": "2849da0e1dadfa018d79c94b426dba0ac41ff5616ef0b92a83ea9ea9b9dd15ef",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9316,7 +9449,14 @@
     },
     {
       "path": "entry/src/main/ets/runtime/GameDialogRuntime.ets",
-      "sha256": "fcb323f31a12ce038848c49d36eae6631c7f5e15a975d5ac392f47a9949d2299",
+      "sha256": "d2419838520bb008324fcba1f94f9406dd3cfd803b4d1f28104400afc3fc9a74",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/ets/runtime/GameGraphicsSession.ets",
+      "sha256": "6e065df5098f49273bbc3eac37699df8f44c670305c09f63535d9cb14962bb40",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9337,14 +9477,14 @@
     },
     {
       "path": "entry/src/main/ets/runtime/GameLayoutTransportV2.ets",
-      "sha256": "aa6c34e6bdbb30032b1bb4961245db23b61288d10c7dba0f73342f899c78682e",
+      "sha256": "e943079acc47a1ee39474968c8d3667466fb62a168cba5ca861364d43dc1d49d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/runtime/GameResolutionState.ets",
-      "sha256": "984267f890688e8b56605b8a71c2790cdf5dcde9de0dbd40fe2ae69bebefee74",
+      "sha256": "720286cf8e20e1ee6f2b1f3879edbb4bafd69d742c210bcdbdfdb25530c0acce",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9358,7 +9498,7 @@
     },
     {
       "path": "entry/src/main/ets/runtime/GameSessionHost.ets",
-      "sha256": "7c4f4d44a00ac9a893a9700eda946772357fa491f7f29cef4b196a5b3eb40fe9",
+      "sha256": "33dd3de3b74297ce696cefe90d6136dc1c403fa100511ce0fe16ec7d4aae34f1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9379,7 +9519,7 @@
     },
     {
       "path": "entry/src/main/ets/runtime/GraphicsCapabilityAdapter.ets",
-      "sha256": "13f3fba01686e6117f394a30bef4a906f96b7a80fc4b60c4b387ddc26f1bce91",
+      "sha256": "97331e2360e946e63e11395d7a77000a37f397351f2da931c7ce7be983021ffd",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9406,15 +9546,22 @@
       "owner": "source"
     },
     {
+      "path": "entry/src/main/ets/runtime/GraphicsRecoveryOwner.ets",
+      "sha256": "c252c6f380d492453f8e6e8571c8593a8efd5492af267cc1b5f0f98655879879",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "entry/src/main/ets/runtime/GraphicsRecoveryPolicy.ets",
-      "sha256": "3b5873832225e4149f3eb4d2dc4363dbf57b0a8e0a9dd8cd78bd3fa5a62f9ddb",
+      "sha256": "c5618a91ee4ac998d05b996b6327e1bb1bd3d8f5dcb719062b38e317176e1c0a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/runtime/GraphicsRecoveryStore.ets",
-      "sha256": "ead44f00ab3899887ad43c0b2b256f13b5082b951f8109fcfe6f3388cb678f9b",
+      "sha256": "80931ece22ba008fc1c12710d9b41b3348d97d509ffb8097b46448c2467b7dde",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9491,7 +9638,14 @@
     },
     {
       "path": "entry/src/main/ets/runtime/ModpackQueue.ets",
-      "sha256": "34b81ade0aab30bcb09dea13d4819e88000a071abeaac5bb85324f9d05b3d883",
+      "sha256": "70956eedfd282ad9705bbc33a27231c6b0b8af2696ba7040caa24fbcaf09597d",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/ets/runtime/NativeLaunchExecutor.ets",
+      "sha256": "45139c60e73d870b3c33bfdffdffc71722932bfe8459af799a70f17604106951",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9512,7 +9666,7 @@
     },
     {
       "path": "entry/src/main/ets/runtime/ProcessRuntime.ets",
-      "sha256": "b94017f03b0296dc2126d45f63f2d00f65c6474d84f9dac757f7c1669a708bba",
+      "sha256": "a01735799f2a70f98a2cb3ecc7e4f5c73e1392b58d06c074344db2893fba4470",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9610,7 +9764,7 @@
     },
     {
       "path": "entry/src/main/ets/sideload/BmTerminalEvidence.ets",
-      "sha256": "c192802ec62ce43063f39457ecf6dd1fcea3f34189ddebc8adb720b1141ebba2",
+      "sha256": "57983b2b730bc234cea8b5307b5916bc08e3972fbbf928c4d923db0c1c416d95",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9624,7 +9778,7 @@
     },
     {
       "path": "entry/src/main/ets/sideload/DeveloperAuthSession.ets",
-      "sha256": "c099319b70036ba3a10266f9ccd1a8d8881fb7ed72e59329f44badc9c08dfbbd",
+      "sha256": "4dc887505f0621faf2ec68dfd7de538912284306e520763516a57592258d6fa1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9638,7 +9792,7 @@
     },
     {
       "path": "entry/src/main/ets/sideload/DeveloperSigningService.ets",
-      "sha256": "a7a7a43c92f1902b4159c2c4b785703021f55d1adc421c1a2dc735c3bb836846",
+      "sha256": "dfca76e9512e8119f000293121a7edd3c28fdd8291f2fe8bfebe46e86610d968",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9651,22 +9805,36 @@
       "owner": "source"
     },
     {
+      "path": "entry/src/main/ets/sideload/NativeSigning.ets",
+      "sha256": "8ed7240277b11b8704e1e964d2505236f0400544b8388524f8283db9ddc09693",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "entry/src/main/ets/sideload/OriginalSigningRecovery.ets",
-      "sha256": "ed11429be8358950256d356c15438c8299a06b79d715909f64324bcb3fa6b02a",
+      "sha256": "910993715c5ab5382e73b6799b23c66e935ad279fd0bb1245411626f4361b917",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/ets/sideload/PrivateUpdateTrial.ets",
+      "sha256": "181f638635426c7580d470f39a1a457b47a20cbcce9e53b1d9be5091536281fa",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadConnection.ets",
-      "sha256": "568b2a149b3d0257796025994ea8874b92eae102aba122407a36233cb254fb8a",
+      "sha256": "6792cc36f633c2e99becbce8c5348f7374e0d4351a2d4f1ca7ea28b1084dd9d5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadDownloadSources.ets",
-      "sha256": "617ffe1d7278ac7ef75bc6cda3ebddbef50beb1401ec00fe26254f6f2b23ab68",
+      "sha256": "45be2fdc9b654fcaf47b43b6f8b87529ed92ac73d3257196ef9ff4d29dc9c0fe",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9687,14 +9855,14 @@
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadInstallExecutor.ets",
-      "sha256": "e06006d5969d000c34c5b6624fa659148aafdc12ebcf4a2bb7043b1f167f29de",
+      "sha256": "5c72b82d7d6443580986c2edef619b6c6badcc12dd497f25a68d6e283cd6540b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadInstallProtocol.ets",
-      "sha256": "e36f2f6ae5fc29657fadf98444a5f905c4ad59f73e3002692d02baffd93db311",
+      "sha256": "f881c0ef0756b95b32116577bcaad203c919946385fc6a6fa8d249e64026766f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9722,14 +9890,14 @@
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadUpdateActivity.ets",
-      "sha256": "b4105b68718f8a7bc45a251c12939d98d4c0319223f6204e8c5a8e96f014bef4",
+      "sha256": "456041729b708e22e0169d00f2dd4de7ba9e109fd2f7e83310d49286c13d8762",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadUpdateCoordinator.ets",
-      "sha256": "fd2f2bb347ef85d3d867e987a03d7acfe4f862bc7896ff12454fd0b7855e94cf",
+      "sha256": "a9dd65518cfe40c97d904468a0e3c152a5a585385efcbfb1afb39e8101e65577",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9750,28 +9918,35 @@
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadUpdateSnapshot.ets",
-      "sha256": "07daa9592d1aa99c22ab62bbd90a955637dbb63aba021206ddb0deca9ca46294",
+      "sha256": "f37e02f6cdc1a441b8813ca3f6bd153ccb365f3f3db4f2f41c88077bdc6b613d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/sideload/SideloadUpdateViewModel.ets",
-      "sha256": "d10a8b2cc0e429918e7f3ea9d2af14dce6dde40a3b1fb080058d927e509f9513",
+      "sha256": "31313b77caf8218513f2032fb4796a0ac04786956ebd4fe0a9f4fee7e9605b63",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/sideload/SigningPreparationError.ets",
-      "sha256": "6deeba6390b613ef460da8e90f7bc8989533fdfac2f8432237bbe64333ad4c78",
+      "sha256": "f67f39facd3dc78b25b377ba3f5dc4e6896686a7de74b2f2c19f0cdfbfaad5c0",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/ets/sideload/SigningServiceResponse.ets",
+      "sha256": "c424d1c14cea0bcb5666e646abc4725860d47504194164a5bc5d8d1eb35cbed5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/sideload/SigningVault.ets",
-      "sha256": "444e8a9e01c5b26cc119130201e618e33dffd0dc1070af3557ba96e1ab11ba2c",
+      "sha256": "5f95d9f72671b13e9a3e2d606cddd3bd6e4efc18b88c311743c0326ab5d224c4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9785,14 +9960,14 @@
     },
     {
       "path": "entry/src/main/ets/window/DesktopGameWindowCoordinator.ets",
-      "sha256": "64779c0db8ca98805ff5a76aee5401ac76f8acf26c9d2b0467f7619ef79d0ff3",
+      "sha256": "739a05b3a6cbf8cea88c49cd8634f5e1bace9e0d462d27378d4423a1d8f464ce",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ets/window/DesktopSystemBridge.ets",
-      "sha256": "1f0c607dd1bb686dab20b288af20a539238b4829c69124389dabe593d361e7b6",
+      "sha256": "60f22dae7f49415a2c4e169b7de8bfdb2cec26a04de0b4905b4dbbaab1fefa1c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9800,6 +9975,13 @@
     {
       "path": "entry/src/main/ets/window/DownloadFabLayoutPolicy.ets",
       "sha256": "76a2bf141da33177291bdc6129ee6d70b05df2484882c3bc803447c83140c71c",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/ets/window/GameContentWindow.ets",
+      "sha256": "988648bbdf126f9e8f0f114c97f8d353b4bddde371245e1c19356097ba7e85d5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9813,7 +9995,7 @@
     },
     {
       "path": "entry/src/main/ets/window/GameWindowSnapshot.ets",
-      "sha256": "1c6a290e33d11c5226e35ab7bd4d41a3c55c91a7575bf6dc34526e7fbc098ef3",
+      "sha256": "c8ac69bed261714116deb971127c054f1f592feb21133befb92de660ebc5af5b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9827,7 +10009,7 @@
     },
     {
       "path": "entry/src/main/ets/window/MobileGameWindowCoordinator.ets",
-      "sha256": "62418658baf3c423299e2eaa4b4f1e11893abb831301c2658006fac1b49735f5",
+      "sha256": "87fe2de449444db9df77ceb92fee6c24c5c652bbb700668d93519c053df6c1c1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -9855,14 +10037,14 @@
     },
     {
       "path": "entry/src/main/ProductGameControlSurface.ets",
-      "sha256": "aa39345916f10a078748e45a1aabda10fb0fda73e9c1a91544acc6f1534bc578",
+      "sha256": "36d6a04c8855ad376f54d89b64306b0fe7b57fce5617c9be8a6ea45063297c7f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "entry/src/main/ProductGameWindowCoordinator.ets",
-      "sha256": "bba6e6fba83e95bd1050f67378a8421c1df8600b56aa8487914fdf6845c1e2c5",
+      "sha256": "00f96648e84e274f2704a959fe9b9b2fb21daf7c77161818c3abc76ec2634de0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10275,7 +10457,7 @@
     },
     {
       "path": "entry/src/main/resources/rawfile/changelog.json",
-      "sha256": "a12278034c805490fcaaf5b366b0dde8b1b930204cf447aa19554922410bad39",
+      "sha256": "58de083b67d662422ab76a3d9964dae4fe22406f2c3401bb19c6fc61407369e4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10421,15 +10603,15 @@
       "owner": "source"
     },
     {
-      "path": "entry/src/main/resources/rawfile/sideload/amcl-signing-runner.jar",
-      "sha256": "659ce82d85c87f1d437d26c52f9b33821d4d28d0ebf295cf1f587c26d6300b86",
-      "normalization": "none",
+      "path": "entry/src/main/resources/rawfile/sideload/HAP-SIGNER-LICENSE.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
-      "path": "entry/src/main/resources/rawfile/sideload/HAP-SIGNER-LICENSE.txt",
-      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "path": "entry/src/main/resources/rawfile/sideload/HAPSIGNER-RS-LICENSE.txt",
+      "sha256": "8429d1f2b861d6f7d27f9cb9364af836f234d927f11da0c01455cea828a921c3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -10536,6 +10718,13 @@
       "path": "entry/src/main/resources/rawfile/third-party-notices/openssl.txt",
       "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
       "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "entry/src/main/sideload/amcl-signing-runner.jar",
+      "sha256": "659ce82d85c87f1d437d26c52f9b33821d4d28d0ebf295cf1f587c26d6300b86",
+      "normalization": "none",
       "mode": "100644",
       "owner": "source"
     },
@@ -11017,7 +11206,7 @@
     },
     {
       "path": "entry/src/test/ModTypes.test.ets",
-      "sha256": "ba940c25b3330f638ff409af746890ed7fabf26a5ef5b60ad1afe024b7be1c27",
+      "sha256": "bac6d4cadb41eb9d8afa9793da85aa858a9a56b3c7a7ee2c606aaa16eeae9273",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -11332,7 +11521,7 @@
     },
     {
       "path": "feature_core/src/main/ets/download/ProcessActivityCoordinator.ets",
-      "sha256": "110a6e187ab277ed55fd22f68e87926538c9e71561386e749d6cdeb40c25a5c0",
+      "sha256": "cbd6b17f4a8f6879e670d53f96b82decae18bd9d0ddcf2ce8c18c301cf218787",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -11374,7 +11563,7 @@
     },
     {
       "path": "feature_core/src/main/ets/download/TaskActivityOwner.ets",
-      "sha256": "a908280268250130af4e76e0d4604b53af137f1ecc2d7593e3753eecc542d4dc",
+      "sha256": "7029415f5a5f2291422879ef7dc49c11bb60bf11e1ae1ca17411eacdd37418f1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -11738,7 +11927,7 @@
     },
     {
       "path": "feature_system/src/main/ets/GameStorage.ets",
-      "sha256": "349604b80f8cd86ab8f9f50909b62e6e9d3520ed4655fb1dea5e39bd91dde539",
+      "sha256": "5d59466e21e29b22f74cfa50ab27e2288baeef6532c7301771a28c7d67d91994",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -11759,7 +11948,7 @@
     },
     {
       "path": "feature_system/src/main/ets/PreferenceManager.ets",
-      "sha256": "25780911c42ddd9265776be7eea8c53592be3367a9d19e280b18794d4069f50b",
+      "sha256": "96cc0a7af2facdbd239e418cb54ca00938977198eaee98968499d7616659b5ea",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12410,7 +12599,7 @@
     },
     {
       "path": "JavaApp/src/com/amcl/launcher/GameGuiBridge.java",
-      "sha256": "3c0b99440da62b490c75186e19b5b54628aa1cf1d1611e316c621be958cce2ca",
+      "sha256": "aa953aaf7ff9aa5881b236ddc03ab441663843fce088027a44fe4076b1b36e91",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12431,7 +12620,7 @@
     },
     {
       "path": "JavaApp/src/com/amcl/launcher/LaunchConfig.java",
-      "sha256": "84d34c0b243d38c05b0fa2d10b46a4f5219a3eff9094972ce2185a3ee5eb6772",
+      "sha256": "6053b1f9e0745b81b77fff41b547291cfa1f10c2cec1b17452c86d3abb0ac5e3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12627,7 +12816,7 @@
     },
     {
       "path": "JavaApp/test/com/amcl/launcher/LaunchConfigTest.java",
-      "sha256": "6ca45b331fdca4cdba2667eb7a00faf08f99a3e30a1155d9bd156d4af472490a",
+      "sha256": "cdb2a52970e8f0ba0fe5e0e0082365b529de0bc66b392954f1fb429aac53b2b9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12759,8 +12948,50 @@
       "owner": "source"
     },
     {
+      "path": "JavaApp/test/com/mojang/blaze3d/platform/Window.java",
+      "sha256": "d3146c957f80e28f1f5db8e36301329e75bb1a8d61692e96fdae4cdb7290ab2a",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "JavaApp/test/net/minecraft/client/Minecraft.java",
-      "sha256": "3f64216d494bf9afe7eee0a6eae6b58187406806ea3bce345c1f9e4f120d80bb",
+      "sha256": "b960e5eedc5a61d810b8dfe36b1e1ba2c209530bf35ec2e8207ea43d84fc2f9d",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaApp/test/org/lwjgl/sdl/SDL_Event.java",
+      "sha256": "e43eb5f351a0c3e5df74f83ad93784c6f15bc8162f439be3374a46c374f4b607",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaApp/test/org/lwjgl/sdl/SDLEvents.java",
+      "sha256": "6d766d9eb482be2f721b90eafdc8f31d6df7090f3a30ca67b35ae464d68f16be",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaApp/test/org/lwjgl/sdl/SDLInit.java",
+      "sha256": "a912dc802e500c9263ba0b7ffff6eb525608da649303021fabacb5f168af1f5b",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaApp/test/org/lwjgl/sdl/SDLProperties.java",
+      "sha256": "17e3afed9d204d54eddf8380cc2986b992ce5d021bed0cd20752fea3837a3ea6",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaApp/test/org/lwjgl/sdl/SDLVideo.java",
+      "sha256": "cb6ccb65277c47b5c0c9f35522d08f50d66542acb579b1f8adb8f16c804ef228",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12809,7 +13040,7 @@
     },
     {
       "path": "JavaCpuAgent/artifact.json",
-      "sha256": "e6c8656b8836a9b893ee07ae84b7776db341679fe8e9ba637bac098619edf6bb",
+      "sha256": "6ac266f26fec6439cdc9e07d6e83a80bd6f5bf06f929ca792a12b6831c97bd97",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12830,7 +13061,7 @@
     },
     {
       "path": "JavaCpuAgent/src/com/amcl/cpu/CpuAgent.java",
-      "sha256": "dad313124b9344ef192e6c6b2dccf20871c472b4722dfba8d4f921f073bb82bc",
+      "sha256": "a02ce72074c42691b2c9376c46eead25c8baa546e1a2925f527b7fc35da198d5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12838,6 +13069,34 @@
     {
       "path": "JavaCpuAgent/src/com/amcl/gamepad/Sdl2NativeLoader.java",
       "sha256": "926f01599f26a04a8447e58d00b2be21916f3e040f31e518ed1e7aabefa1e539",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/FrameBinding.java",
+      "sha256": "871ca93b4e2aa2cfca5e0cb33b4868230a6f824038ffeac41ef4faff11fd839a",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/FrameContext.java",
+      "sha256": "c4cb7a4fa4b3a49daa6215e96de29077e50ee43c6629c4013e3583a98a7417f0",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/NativeGlFrameGuard.java",
+      "sha256": "da1396739090b4b7b44dc728c2ff6efee993a6298f1141adb6ef8ab0db5f8ddc",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/NativeGlFrameProbe.java",
+      "sha256": "a53a18b60359dbeba501024e195d78a42342d6daed1899eae3aea5c1de0cb8a5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12878,6 +13137,139 @@
       "owner": "source"
     },
     {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/ARBDirectStateAccess.java",
+      "sha256": "bf8df96f7724bf34d5657131050c529edc62c10480d2624bec7026db4120a477",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/ByteList.java",
+      "sha256": "d6bdd8652aaa10b1b6478291ea8b114e0c48793f81e460fd1c864b9d69a92911",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/GL33C.java",
+      "sha256": "36c948d8d343ee544d91a642d65ba82a35177c760d1e3e4c2fd7e4e193cd31d9",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/GpuBuffer.java",
+      "sha256": "6ab2ce2ac35c1d79de6852f0498e3b448f35d8b4dbe00f460753a8c385b9feb3",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/GpuFormat.java",
+      "sha256": "6490e8129650982ee8f145badf5900a50403e7e0d6e75cd2ac42e6d3d2eb2735",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/GpuTexture.java",
+      "sha256": "6afbb1f7010e28fc2b422fbdc91407dc7fefc009f238b90f89bfe2974ba7ab82",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/GpuTextureView.java",
+      "sha256": "27daea5f2f45266ca56d58aaf799189e8a3333e963967acafd94cf8294ac5a64",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/PlatformUtil.java",
+      "sha256": "e5822f208497967e481f74894ae35f1b08e5a1c9db0af1cb65837261a2f144e1",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/ReferenceArrayList.java",
+      "sha256": "bf0df45320e60926f125a82cfbfd8e6d9e7f144cce88dced6d673a5e12a077fa",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/RenderPass.java",
+      "sha256": "591da5f98618a658ce8b23f933bdd7f1f4a6bf80fc07a73e281a5df5821fab1c",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/RenderPassBackend.java",
+      "sha256": "458b381b20b937c96d9ced36e287ca4f521448e67a17ba2683532a218d4e193a",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/RenderPassDescriptor.java",
+      "sha256": "7db5c050c0540df567df05aebe2151e40ffb955a0f5ff1ed1620feec31f94277",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/RenderPassLayout.java",
+      "sha256": "9dde3b617f00a10f28729b9c77c397e0ed2c9fb2a826bc3eeba555e5a7f87e94",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/ScissorState.java",
+      "sha256": "12ed87cdbf510b89cfa6bc1ed560dbd6f51b0957fb3fdbb466729cdf9b97cfc2",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/SDLHints.java",
+      "sha256": "2605cb63bd11852da093cd5ebb0a58c5cf4f845dc86f7aae1ab476a4f069e1bb",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/SDLVideo.java",
+      "sha256": "43adba44694e5e6a869295a6f25ecbc9358a6b46d8c2d2e3de30b2cab80a30a8",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/Vector4fc.java",
+      "sha256": "35d115f9adf9bb7d6c6cca26bda5c10d3bf4932ca575edfbef516013ec56588c",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/fixtures/WindowFixture.java",
+      "sha256": "aff6a1a26f1cfafb2e3899cc4ae4d3a452d1af112ba9f5cb791852073b691205",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "JavaCpuAgent/test/com/amcl/graphics/NativeGlFrameGuardTest.java",
+      "sha256": "bda29d36077f3cbf52a42440a2e20a277d46e39f29d4c2756d693cdc13a62c42",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "launch/build-profile.json5",
       "sha256": "9cc8488309410089fc6b3b76472699f9ceaeb7e859214fb5952a2db9128cfa6b",
       "normalization": "lf",
@@ -12900,7 +13292,7 @@
     },
     {
       "path": "launch/Index.ets",
-      "sha256": "602f1bf1c9d242ce6ac39c08e98682f758c023b27a72376a414c8d708003ff07",
+      "sha256": "1607cc890c603b39a0b9c3264dc9e14edbe6ef13f1fe5cb95c8a8eca33d6746e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -12956,7 +13348,7 @@
     },
     {
       "path": "launch/src/main/ets/CpuCompatibilityArtifact.ets",
-      "sha256": "10ab186a6fc7acc2b7536dce92096981945b9b943e741d7e9f04cd1ed402e9e2",
+      "sha256": "308ca8d73b0edc031bab8b120ddc7c029f34118ac4393b5f39bc12c033333a67",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13004,6 +13396,13 @@
       "owner": "source"
     },
     {
+      "path": "launch/src/main/ets/GraphicsInstallation.ets",
+      "sha256": "c25fdd3cc9e0c8adf5470d128018a4dc51e5c96a66a78f9df2d9628b5a202a36",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "launch/src/main/ets/GraphicsProfileRegistry.ets",
       "sha256": "f5ee84245c090dddaba6aee1e4453d3c6e1a5231c93d7dd727317614f1877241",
       "normalization": "lf",
@@ -13012,7 +13411,14 @@
     },
     {
       "path": "launch/src/main/ets/GraphicsProfileResolver.ets",
-      "sha256": "e2548c4189d496bda526e859a7f3155896bc4164483e20976bcbcd63ae73d597",
+      "sha256": "f7be09eedbb75f0f8595e95b09716f920fa967aedb368fb6ff7fde65e2f138af",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "launch/src/main/ets/GraphicsRuntimeFailure.ets",
+      "sha256": "afbbd59d7095b2d584e143b06667d7bc3772b2883df0cfb53c79ccea28920e35",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13033,7 +13439,7 @@
     },
     {
       "path": "launch/src/main/ets/JdkDownloadRouting.ets",
-      "sha256": "5b9f9e0fbff8d23cec86b081dea3aca53f82f1a57610539966b1720171be3761",
+      "sha256": "4c727603d0183d0640c8bf0ff1edbaf58c91579e12a2f0ebf34ab2f2e2594ef2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13075,7 +13481,7 @@
     },
     {
       "path": "launch/src/main/ets/JdkManager.ets",
-      "sha256": "ad54e6a3e7267f4fd1608079d8f7cff2c1620340bff8901627ddcf87f415b68d",
+      "sha256": "5764cd4d2489d3b8d2307879885d26b1da9521c72c74491f2b8ce98b804c993d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13138,7 +13544,7 @@
     },
     {
       "path": "launch/src/main/ets/LaunchProfileBuilder.ets",
-      "sha256": "1df99f126b05d0c2402454ad63bcdf150d25b923a34ba07b67fbbdd15787b397",
+      "sha256": "22260dac0558873e9c5d1720e97dd839f5390b52e94841d270512262f1a674d8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13243,7 +13649,7 @@
     },
     {
       "path": "launch/src/main/ets/RuntimeCatalogRepository.ets",
-      "sha256": "eb299e8ae5421ad000cf3783584cbbac1817eb9f5f463eab60ea12b96f7dcc13",
+      "sha256": "5613b390427e03885b45272137136c5143160ea012fdaf69d0bbf66147385eb8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13348,14 +13754,14 @@
     },
     {
       "path": "launch/src/main/ets/SessionOutcomeResolver.ets",
-      "sha256": "c549289305ab71a1cd1975e3ab736f5c2996251ae790f57f2003199beef6cd8f",
+      "sha256": "dd98d78188c63ad0db349ff909ebe8214a0fa4d76937f38f862ec35e5c65e4d2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "launch/src/main/ets/SessionRecoveryCoordinator.ets",
-      "sha256": "db9376348900c1d2ecedbeed36c95008b19229924f005eaaa8f5a287c0d0ae6d",
+      "sha256": "0c6026dc1c020e45fee13c5598177519d4688b8fa5fa96ded67599e37bb63558",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13453,7 +13859,7 @@
     },
     {
       "path": "mods/src/main/ets/CurseForgeRepository.ets",
-      "sha256": "473dd97434f77033a5b11dbdda1bc6ed1e2c97db5ca257f8ce848023eb168d81",
+      "sha256": "20e7298bf6c10cc96f5798a408ae420efd06a5a971a43fe2bd0d035bdeef04d2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13467,7 +13873,7 @@
     },
     {
       "path": "mods/src/main/ets/InstalledLoaderResolver.ets",
-      "sha256": "2637933f7d9b184c586c9922fab196c353ebc5a88493805db1c0a6b4f1b55351",
+      "sha256": "0cd281c5ee66f261b5ef39ae5e6a5f7a1bc1de49dd32237482cc4e465e99a69b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13656,7 +14062,7 @@
     },
     {
       "path": "mods/src/main/ets/ModrinthRepository.ets",
-      "sha256": "21c4124e0261250fabb70db289e5aab1ebc8af20338837b99e31cd3095c14f7e",
+      "sha256": "0c7e600f698b777c0a827f2ca3d82737bec45fcace9e36e097b5fc8af7d2bf22",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13677,7 +14083,7 @@
     },
     {
       "path": "mods/src/main/ets/ModSearchController.ets",
-      "sha256": "0d5d407ff0a41d5d0287c99a48c8f5092525cec709c545b90611b03f677c8b87",
+      "sha256": "4143dfd991d43f2c1261384687cb34b69a2ca664241680e493c1cedcddf09e65",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13691,7 +14097,7 @@
     },
     {
       "path": "mods/src/main/ets/ModSourceRouter.ets",
-      "sha256": "42c4cc6425c94b8cd874e683f906683341e7150e9374d1eee1549d26e56a0078",
+      "sha256": "4203c94d15a79bfc0aac0a3f51f5c6bd73bd77970fd3dc0431f7618f004043b8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13705,7 +14111,7 @@
     },
     {
       "path": "mods/src/main/ets/ModTypes.ets",
-      "sha256": "d5efc81eb45ae661a3d6380b350a66d7b778bff040b013483b9f1062e1b6c6c6",
+      "sha256": "8779c5b4fc91044cb1888c48d348ac5d3f9042acab09083200109a3f4ff6a849",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -13719,7 +14125,7 @@
     },
     {
       "path": "mods/src/main/ets/RemoteModRepository.ets",
-      "sha256": "17fe38d6226296a6ffbf47a91f772c990bbab26a0f101a3f938578729c6f51c5",
+      "sha256": "49098326df0cd413fa50e81cbe4f75f73f9c8370d80a1dc5b9dfd816107d86e8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -14055,7 +14461,7 @@
     },
     {
       "path": "prebuilt/hdc/README.md",
-      "sha256": "91b7012abbfd84df2d39a15bf3d3914a2a776a9997e75715397a1d820775b7ee",
+      "sha256": "2be765460594297e0bf4b4dfcf5fe85aa7f29267ee5356b32771136e5793e097",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -15231,7 +15637,7 @@
     },
     {
       "path": "prebuilt/lwjgl3/legacy-slots.manifest.json",
-      "sha256": "0536b183f2da4de217e616b675597ade57bc87f4b4f3a50ddc35b3dd083494ee",
+      "sha256": "7761e83819b60dde037f98f9afc49285257986c449a1024d75a95c69554c7008",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -15490,21 +15896,21 @@
     },
     {
       "path": "prebuilt/mobilegl/dist/build-provenance.json",
-      "sha256": "9a3f916d67e0147e946ee485f929f2d6535f86ec773816f55a7a99cad1a244a5",
+      "sha256": "61dae48e0ca8b70652e51137a456aea21b7e950f30809a932856cd4217e18b0e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "prebuilt/mobilegl/dist/libmobilegl.so",
-      "sha256": "16dc384cfd1f1a1f683daa5c9cab4f4d68a1515fe5bf98727abdc92ff3afc76f",
+      "sha256": "53c5f9711358104d8d084fc0977ede6a153869c2eaa6bbe94dfc2cfef100114a",
       "normalization": "none",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "prebuilt/mobilegl/dist/libmobilegl.unstripped.so",
-      "sha256": "ad86043feb76ad603135e355e9e697ab5abac0c8d523321594b44d2806b47b18",
+      "sha256": "ef411a4308ec97de91cbb94d4a96cb6d5413a5853d16d37eee02c27f05d00102",
       "normalization": "none",
       "mode": "100644",
       "owner": "source"
@@ -17618,21 +18024,21 @@
     },
     {
       "path": "prebuilt/sdl3/build-provenance.json",
-      "sha256": "a2d3e3dcee112a4e707ae484b7268973dcb3e55432a5ebd94203e2aa19f22d77",
+      "sha256": "8c7621dd19b5240c6ce87882bf8d2fbb7588e9423e9e166201d97c6f0a3a27a6",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "prebuilt/sdl3/controller-build-provenance.json",
-      "sha256": "068230faa970c662bd4146f32878b73f855f8b2ac2994a249d9f80f12a74ff7e",
+      "sha256": "110eb77ef0237a1f351cfaf397e9def1c817772f829c4f147a621bff0428e437",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "prebuilt/sdl3/runtime-manifest.json",
-      "sha256": "7f48c6d8c48e5c9962c9ac64e4c64ea984c5094a325a9678f0d61b2a9d216b94",
+      "sha256": "cfce8754ea69f7d0d4262e2ce2ecf91af05643807cd5832ea9bfe39b1843f3d4",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17715,8 +18121,29 @@
       "owner": "source"
     },
     {
+      "path": "prebuilt/sdl3/upstream/0003-nativegl-frame-recovery.patch",
+      "sha256": "8ca9a691c8ccd883748d76df4835117c88137fb6f25be015e2a77d22a93921e7",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "prebuilt/sdl3/upstream/0004-window-review.patch",
+      "sha256": "58d561fa06f89f683043f01c59763fe557b6594c145c74bfe82de18f0465bce9",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "prebuilt/sdl3/upstream/0005-logical-window-notification.patch",
+      "sha256": "ab8cb3856fbfebb3a1a16eeaab2dcc9b3c8e357304de1493ebe0182bfb9f5d4e",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "prebuilt/sdl3/upstream/series",
-      "sha256": "76c69dc1e93149d7731c11ea266d387992f1864ab96de9820235d8900a858b28",
+      "sha256": "57318de405473f826d1984126155b01f3e48d10fb83bad84db41e9673379c66d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17751,14 +18178,14 @@
     },
     {
       "path": "prebuilt/sdl3/upstream/source-headers.json",
-      "sha256": "67526021a35627e840c5b23c590d333b00f11d93124a50c67f3f3f4fc4505bb9",
+      "sha256": "730300e454ce19cfbd6a91d278f7fe28128cd563777ba0f69fde84902eb11742",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c",
-      "sha256": "6abfde5e5377768ee768403f8a3b931adb553d14ec79e8ea7bba8a01191179e9",
+      "sha256": "029110e50fde1084d050f340de8a51be0e02f289d6d867bc17712503f99bd2fd",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17898,7 +18325,7 @@
     },
     {
       "path": "qa/device/picker-session-cases.mjs",
-      "sha256": "19c8904c8640769b9987a77788d6263283d23c5d4bb06e711248e0f89ffbd028",
+      "sha256": "b69f532bd52179dfb8dcf13e50a845ade60f00b736197cb0de56160df0725e86",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17912,7 +18339,7 @@
     },
     {
       "path": "qa/device/test-accounts.mjs",
-      "sha256": "fc730d8b6b2487a654c39603a61a58bf70cbcbd15211bdc069e35d93a642b3ea",
+      "sha256": "9280411420f8a171f2c3198618e0194723e0bc20ec551937e98ee4128f5ec65f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17933,7 +18360,7 @@
     },
     {
       "path": "qa/device/test-launcher-skill-surfaces.mjs",
-      "sha256": "73bc4a18bd82c07a419bda6ad29d091f62c38047029e6a2ab32ee91450d3787f",
+      "sha256": "fbc055fc071d1210012987aeca317dafb5f937fe0004fcd8dfeba7db416e3449",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -17983,6 +18410,13 @@
     {
       "path": "scripts/app-product-contract.mjs",
       "sha256": "16563ae6cc1fb194352ab83a21fa9c628fb2692a2de0368a0724c8deec092d91",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "scripts/app-release-version.mjs",
+      "sha256": "0b133763e0d8641ebc1e70712b7952725ddc18a47bd124865edd7a925263bde0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18038,7 +18472,7 @@
     },
     {
       "path": "scripts/build-hdc-core.mjs",
-      "sha256": "d6d140f142331cc3de9666166affb474aa5e3a04e5ebdf3781fc5439f4731b9c",
+      "sha256": "198ff84af9b93bc1f01963b8928e6f08ed197e63a8d452de0f7224b0aabbd007",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18080,7 +18514,7 @@
     },
     {
       "path": "scripts/build-menu-signing.mjs",
-      "sha256": "8dfeb62b54156293b6518399094f19e737ff1f1c8e8cbd868be3a9e7bb2b6d78",
+      "sha256": "4112a821bcd90b3035a399f609c76d8687cc3366582eba9684d9b9b091a78e52",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18122,7 +18556,7 @@
     },
     {
       "path": "scripts/build-sideload-signer.mjs",
-      "sha256": "3d5d93bb1f3bf6bbf44063f159d5c9a1f00579bfbc01219166aaec78c3cdc07d",
+      "sha256": "05e0917edb14aab2f1a60ad5ef5432b7cddb88aaa6dbb86168e4d533bb681741",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18206,14 +18640,14 @@
     },
     {
       "path": "scripts/check-comment-identifiers.mjs",
-      "sha256": "fa3c3b99b92591bea28ff8b712499582730603cf1161e32dc18d7ee33ff4d456",
+      "sha256": "d58831bb3e30eac2d4af4a5d61c31a14a6337aae955cbb23bb4220213a5126f1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/check-comment-layering.mjs",
-      "sha256": "3dddbdc85c9ec7c7bb0fa8382354d520af50d2ac0695af67cf2277a3664e3789",
+      "sha256": "68ab680479dcc2f6f5c14e46e74a93621f923a4d51b03bdc1f29ab072d5c0949",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18269,7 +18703,7 @@
     },
     {
       "path": "scripts/check-dev-changelog.mjs",
-      "sha256": "121871d2cc71cd504ca5f2ca71a2997564cbfac33d37d11055258b6485a075d0",
+      "sha256": "a0b754abf52ef70cac026e3df448b4dc3c0924875c263b2acd36413f2c70fc72",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18290,7 +18724,7 @@
     },
     {
       "path": "scripts/check-empty-catch-napi.mjs",
-      "sha256": "81aed97bbc7eda7c491b644f2da8544546cb4424628971f98835507e4f782883",
+      "sha256": "e5969c0cc67e2ed1e8a64b57b71d4573a412f5b0d9e913e21942fd8e1bfd0d55",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18339,14 +18773,14 @@
     },
     {
       "path": "scripts/check-glfw-surface.mjs",
-      "sha256": "9f35312e5313ba657a5492d75be36d74c933568484c9e40b5a13995d13ba2549",
+      "sha256": "ef6e8c64bbdf75d40292544b3e9f4c919df75d5030f65b9b0517a9a6f071bdfe",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/check-graphics-runtime-artifact.mjs",
-      "sha256": "99189e4426cc53b94f96fd8f7b0c0f31b95c31ca6772e4992ec102ffc12cdf0b",
+      "sha256": "339bdff0d1daf2407e955be53c5f1b49746e3487f805a1deba4b513d4bce40a9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18444,14 +18878,14 @@
     },
     {
       "path": "scripts/check-ledger-products.py",
-      "sha256": "f2aef731aee7d19dc6b9ebe1e67a37e580ca474d03ae168e94dc56c07f763992",
+      "sha256": "92ed58268d2bf250047b07d681aacdc0d2176d67af1801c82200836a071962b7",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/check-line-refs.mjs",
-      "sha256": "e23fe57ae205f1ed2c4ba6318a844cd34a5459950c9f1d3e7c2dd1c47304e8c2",
+      "sha256": "4bacbd2e23518277d16eebb652ebba641a2b56999e7303340751077f57db8bef",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18577,7 +19011,7 @@
     },
     {
       "path": "scripts/check-mobilegl-device-evidence.mjs",
-      "sha256": "2b863bbd5303d4dec5191eabda2b0c5224798a0d83f8e072527957900ebfda84",
+      "sha256": "d0cc9dffeb5487537f2bf3350d92fa9338aff9ef247efd5fb31ac02268a8b8b1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18661,7 +19095,7 @@
     },
     {
       "path": "scripts/check-product-contract.mjs",
-      "sha256": "41aef7e3f560c3f66ddf0bdd2ec6fdf46eb1c62b2a45e1ddf2763bfbba14632b",
+      "sha256": "855c8f7b53fc7441e7dc57bae94cdceb6ad04f7857403a0b9793e4dc5b4df549",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18682,7 +19116,7 @@
     },
     {
       "path": "scripts/check-quick-hap.mjs",
-      "sha256": "ffd2e8a889cef611944bbcd91b4824dfc776261b15ff4dd474b343e61ac2ede9",
+      "sha256": "8e8e1e87b5c49f3940b1ffca87bce03f21ab12e608e8a623ddcb3839a1b8fd7a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18738,7 +19172,7 @@
     },
     {
       "path": "scripts/check-sdl3-multiwindow-contract.mjs",
-      "sha256": "ff53d960fb5ba67b22cac046e397588b8d29399d0e6a906c45e7ca239aad2e60",
+      "sha256": "c7a8b8363b48e1afd6ef7faecc40efe67fafa9b1ce3b382c769a9aee281707d6",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -18830,13 +19264,6 @@
     {
       "path": "scripts/comment-identifier-allowlist.json",
       "sha256": "e91ea2e9e2be89604bae7f18a2b8bfed1e30cc6154f93e6ff284ea40ac374164",
-      "normalization": "lf",
-      "mode": "100644",
-      "owner": "source"
-    },
-    {
-      "path": "scripts/comment-layering-baseline.json",
-      "sha256": "e1414de13a1e066f2a6a93ba525f07b48964af9c1003b59b53a02c54a0c356db",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19165,7 +19592,7 @@
     },
     {
       "path": "scripts/fixtures/input-consumer/sdl_control_production.c.in",
-      "sha256": "450a7421495d8e4476d2524fab82a1394201161d4fa24d574d695e7557d9d02d",
+      "sha256": "7aaa76b20b8329b1f9d533428056fb75df9bdada8b9ebd4f1fa09ecad0075833",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19662,7 +20089,7 @@
     },
     {
       "path": "scripts/generate-desktop-review-tests.py",
-      "sha256": "5e2ad4dcadbad36c81472761fbc0a7ecda69c5abb3b891c8a466d31c60b9cf7a",
+      "sha256": "3e5513659feafd47a125a3639ac0f77f5fd4c89a0204bb4d272be51840437bc1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19732,7 +20159,7 @@
     },
     {
       "path": "scripts/invoke-build-menu.ps1",
-      "sha256": "ac6706a30794860f1519d5d0f6ee5cfadabe37969602ab535054bd8df99b9ad1",
+      "sha256": "c0dcd19c8a285d0ea70c80f1c156cd524708e47f94dfb7bc97ef26d0f1b30881",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19788,7 +20215,14 @@
     },
     {
       "path": "scripts/lib/compact-editor-fixture.mjs",
-      "sha256": "ddfddd0e0202267500a2ca6b0a43a04c3e96549422e8f89599fe24ed5f08ff03",
+      "sha256": "f217cb46c1aae5c7f8877cca57318659dc235b44e9603bed10c233b4b80c1c61",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "scripts/lib/desktop-installer.mjs",
+      "sha256": "1e60e22af95164358b6f2daf26cb1148ac0d3954a68663f5ee4159c8870be334",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19851,21 +20285,28 @@
     },
     {
       "path": "scripts/lib/game-gui-observation-host.cpp",
-      "sha256": "c6a39b88f94cd2af69e699957584ad6524d1eaa4af08691b8f5edc1a9261147b",
+      "sha256": "02617cd4474591e02e8cb8693fdf24409648fe8c8cd5f40d03e61af60652de23",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/lib/game-gui-observation-test-io.h",
-      "sha256": "78f9b9b0accacfd1f69935d5dbc1fff67a26872138127993849e4439bfad12d6",
+      "sha256": "8a25113a9f8b928286fac93c75bbedc108c4b0e22e2c8c56fc53a7a3ae7ada2a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/lib/game-layout-fixture.mjs",
-      "sha256": "e4c9ae254d7eaad6f8ef4714794358850a6be4cbb4c64f0b601d5a693156c8cb",
+      "sha256": "a8d63e24888e96f6ec7407901d46abc8c3391f6b16090a94c0724e368e66b2c0",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "scripts/lib/glfw_physical.py",
+      "sha256": "fe667fddbeba5ed31d38a44a62bc0ba1abf9e3ab5b7b55b662fe860ab66ff37f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -19977,7 +20418,7 @@
     },
     {
       "path": "scripts/lib/sdl_host_cache.py",
-      "sha256": "55e554bae3124852d5031eb33aef99b9cc5404ef4af4780d5386ffbc34e5dd80",
+      "sha256": "46ae3b9c79991594b72d1c44d535db17a945b9e1302a41fef47f9db76845d3e7",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20012,7 +20453,7 @@
     },
     {
       "path": "scripts/lib/sideload-coordinator-fixture.mjs",
-      "sha256": "1e9fe90037c77ef60cc6866a36006c9372cc7218c7a078424d44802ad9a94468",
+      "sha256": "b2e2633b8750d27f9159ab5d75abf7ae78324177f6b41435428391bd32516772",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20040,7 +20481,7 @@
     },
     {
       "path": "scripts/lib/unified-actions-fixture.mjs",
-      "sha256": "0495aa7d8bb3eb49545a5c899449267791077570a0ccbce71e569565d91ed944",
+      "sha256": "751401ceb41a3d3e9656750029d96db718b82b116b61c73a7ff74bdef79de120",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20200,6 +20641,13 @@
       "owner": "source"
     },
     {
+      "path": "scripts/package-desktop-installer.mjs",
+      "sha256": "0577207907e85ebc3a766cf8e43d588d5463c08ce10dc1106a5b5b763dd890c0",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
       "path": "scripts/parse-input-latency.py",
       "sha256": "f6b0f4befa01449013ff29770d75941c4e70c59f37bb31be05ac85d750b52a78",
       "normalization": "lf",
@@ -20229,7 +20677,7 @@
     },
     {
       "path": "scripts/preflight.mjs",
-      "sha256": "d98b29dc195795fa017442f99c97f50fadad63ddbdeb2450b108fe018ee0c216",
+      "sha256": "3968f6dc7d4015ab151d4abfeb91dcf17d91fad8db59c2d1bb750e6e81813727",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20264,7 +20712,7 @@
     },
     {
       "path": "scripts/prepare-product-artifact.mjs",
-      "sha256": "27a2ac993ae365526d1fa70b51db3ba59ba3c4f10b6d438eb810ae299aa822dd",
+      "sha256": "03a4b7f60ffca249a97777e58640a0b725b7f66b41884418a2dcbe7bfa22468e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20285,7 +20733,7 @@
     },
     {
       "path": "scripts/prepare-sideload-host-inputs.mjs",
-      "sha256": "21b61e36b5561f7a06c46e5ddacc9eb67b91c934d5fd6237c8257b838ee265d0",
+      "sha256": "9ac1ca18e5b0fb15ba843adaa21f201a617e2352a5f2217e3ae97bc4199cb712",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20369,7 +20817,7 @@
     },
     {
       "path": "scripts/runtime-catalog-contract/lib/catalog-v2.mjs",
-      "sha256": "844519d540bb584965c2723e2a91f4cda3af117ca26e5ab49336743ef528daee",
+      "sha256": "a921825ce96f28b052d0b60b16c68a30c279baff228618a7a16d3b015e9a06d5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20383,7 +20831,7 @@
     },
     {
       "path": "scripts/runtime-catalog-contract/source.json",
-      "sha256": "34f5f08456447939edf07174d926202a57dc6243c22506d19a55b4ecd579d180",
+      "sha256": "e496ef895f9bdff2a5550768ed8c223a751c3efa4669fd7bb8937ec589680629",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20397,7 +20845,7 @@
     },
     {
       "path": "scripts/runtime-host-contract.mjs",
-      "sha256": "ae853f53261697fa853ee7634a26054a8d66cf7f31723b61d2f6bfa248219102",
+      "sha256": "3bd9d2f4e496571629f7796fa8f13fbb983c4d996db42b51bf9a545f66b05fb8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20439,14 +20887,14 @@
     },
     {
       "path": "scripts/test-account-activity-summary.mjs",
-      "sha256": "b34db6d35e006c399106c8281e745b585a51c3736f7b817de73bcf7ec22fd377",
+      "sha256": "c6df09582e289ab4d9abea716e92ede0b54d9e073108a4ac7db562550c1b3336",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-account-list-ui.mjs",
-      "sha256": "b56c73f644833bcdd0324a759c2eefd83e856f9c135f8e5f24bded6f21690420",
+      "sha256": "ec6cc39e829892ea535822bd17f0b3608331d18ea522d5061fb16579b36003b9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20565,7 +21013,7 @@
     },
     {
       "path": "scripts/test-app-subscription-handoff.mjs",
-      "sha256": "5f642f27f2e8b02884d080983adbc31c242850faeddc30e1522864835f3b771e",
+      "sha256": "87f4a18c6f607e5541c37580ee961aedfa8e8b4706a418d8a67b017caa719e0c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20586,28 +21034,28 @@
     },
     {
       "path": "scripts/test-app-update-cache-identity.mjs",
-      "sha256": "8c5d47a1a06fecaff3033209b424bd867aa9752666c137d17f8f23589b972db8",
+      "sha256": "38f59abe8adef30441faf103a3f236d80c444b9a38f633e3948d002bf98ed3ad",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-app-update-channels.mjs",
-      "sha256": "fe1a3f3d290ab6850cab57e4f7b9673ea6b3464552385e319e38505477c8fe79",
+      "sha256": "f8704730111f2890381fd7612ae9d7b7a46634713d82896b131c3126db6af46e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-app-update-release-kinds.mjs",
-      "sha256": "c88fc6b798dfdc8b225c89ab6df2c7a569c99f123f743ea34a9b10cdfc463890",
+      "sha256": "4b6bb070dc6894ca13e370553fa3fdfec9fd14c59843fdbbe787bb16f7b470ea",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-app-update-source-freshness.mjs",
-      "sha256": "7031d67f9fe7fc4caeeb239f5c92afac06d251c7cf1614fec0d58c02b9556828",
+      "sha256": "77598ac14d05b398fa66b7cb860918989a18526deaef634285f645951037722b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20649,7 +21097,7 @@
     },
     {
       "path": "scripts/test-bm-terminal-evidence.mjs",
-      "sha256": "f9700fd5d9476132f57fae2e67d1b909ea358b6d195483ad26594a481be50694",
+      "sha256": "3131ff0ed6965de793e3c01c7b9947b255b692b51350bd0e691bdeaddffe0408",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20677,7 +21125,7 @@
     },
     {
       "path": "scripts/test-build-gate-inventory.mjs",
-      "sha256": "9029347362fa0b11fb825b273a72ab47bb09b039136798987bfa4fbff3e4cc20",
+      "sha256": "f9221920cd463b1927430401b03e70d484418e5c642230d844dfbbab7ac32d28",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20698,7 +21146,7 @@
     },
     {
       "path": "scripts/test-build-menu-signing.mjs",
-      "sha256": "f64aa1d4db2d721bc793b282e77b24ee87589911dfa2976cb6c20b130eb0ae82",
+      "sha256": "b2b81df9de4f060c7122086a1ee97836c50cec36ddcdef1556253b04a139263c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20796,7 +21244,7 @@
     },
     {
       "path": "scripts/test-check-comment-layering.mjs",
-      "sha256": "e453780c0857e1f0e69f566527ca92d00d96589724e12a95971b9d1e47d63412",
+      "sha256": "52e4450bf73e33bd51ce85874115f8af83abde2d1db1615a927f25831815a669",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -20817,21 +21265,21 @@
     },
     {
       "path": "scripts/test-check-desktop-runtime.mjs",
-      "sha256": "47e30235f14f056b97b8a66eaf6763431e2736bf08c9e78c3d88174b65c637d3",
+      "sha256": "44ac0dbe6b08317ecf591dd1109acd0aa32e2cd4051f081bf82709f27c3b7b75",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-check-empty-catch-napi.mjs",
-      "sha256": "097e8f30da0a88bdaa94ae2174617f794eb849b2ae13536665cf0ac5c47e258d",
+      "sha256": "aca0acc60cb2473e1d7fc78427d2f1c5947a7a4f2819818aed18bd46f85c86f2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-check-env-mutation.mjs",
-      "sha256": "fd88e56493fbb173c381cdf12a7b8412a1fdbc1e1a8b6dc43e7524b1fa21c2b3",
+      "sha256": "c7159df10f57e5cf966dbe3805d585c308e34d2f9e2b47e029c5718562b8f175",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21013,7 +21461,7 @@
     },
     {
       "path": "scripts/test-check-mobilegl-device-evidence.mjs",
-      "sha256": "4f8daa9256a5cdc561f3182b41aba11a09b0873796221bec72b8c5589faa2ac5",
+      "sha256": "2d0e1c94a602d45d209b836f6c8f79ceba5d714b8baa51a131ba2ec668de2a5a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21118,7 +21566,7 @@
     },
     {
       "path": "scripts/test-check-sdl3-multiwindow-contract.mjs",
-      "sha256": "9e2e8665a574f62d175a6c9b6e6f7c38661b0a458a10540545011046a59f2eff",
+      "sha256": "e583bc2cbd8fcd0a886e04b6684ff56057f05d8b96161e17063a4103e5b53f00",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21223,14 +21671,14 @@
     },
     {
       "path": "scripts/test-cpu-agent.py",
-      "sha256": "be5e9bd24bcb28d869e6cef9a92db446842d0682d2ae39601c45dc553111b82b",
+      "sha256": "3f521b2c0bc49f6f2677ba2dbf101c6e1195ebad5c86de852051bed2ffeff700",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-cpu-launch.mjs",
-      "sha256": "8d2521fd53009734b8b71716112a40197b3bae5c631dea5c2d7340532c230673",
+      "sha256": "442309c1701f31a2b9deb1e078acb30493152b1d57a74c880fa6d0d3481c3f2e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21244,7 +21692,14 @@
     },
     {
       "path": "scripts/test-desktop-arkts-seams.mjs",
-      "sha256": "437c2083e578248c59aa0bba008c9ec5e299b16dc745f70e46cba89a8a7ab322",
+      "sha256": "a518d7f13fb70f58540d0dcdafc3e8d76ae6f1000ef07a0c316e077f8ef55c19",
+      "normalization": "lf",
+      "mode": "100644",
+      "owner": "source"
+    },
+    {
+      "path": "scripts/test-desktop-installer.mjs",
+      "sha256": "d15a5f1e3def8f136e665fba77579cc2bafda07bd75774cea01980d84a2ac4a2",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21258,14 +21713,14 @@
     },
     {
       "path": "scripts/test-desktop-review-generator.py",
-      "sha256": "7c12b1d3f15825e59bd56c0ee245489f1f59bdad698646438d7c9dba2ff2d03a",
+      "sha256": "8cb55a5980527b6ee809ba7bab970ddd3c9c683b5dc3dc569741c2edc5256d01",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-dev-changelog.mjs",
-      "sha256": "0cfdeb4d7c9b77c16596cc7e8475d532699674bb773b824d3951fed15d6b4961",
+      "sha256": "ce5283f8b0f2a8d08359dbe8353f329d5026dce858760e72e4bb66553cd82738",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21349,7 +21804,7 @@
     },
     {
       "path": "scripts/test-download-system.mjs",
-      "sha256": "501577c2ccfa63f30abf66563b781f5eac661bcc90a07b1a32231925ced5a8ee",
+      "sha256": "c578efa28793c12959c94708688f840c12a333a5acf71e675cd626e5406da819",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21370,7 +21825,7 @@
     },
     {
       "path": "scripts/test-egl-lifecycle.py",
-      "sha256": "aff19b515f349bf812b22876fea2120895aeae276f2660bb76ba3f579ee9e80b",
+      "sha256": "4c4c0c058e076d8aba59a3cdd7dff11206748fe50ad953fdeab71bcfd33b7f90",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21398,7 +21853,7 @@
     },
     {
       "path": "scripts/test-ets-compiler.mjs",
-      "sha256": "b10e3472738c3b9626a1be18f00f39438eaf7c239cc7a941aa3165a15f1c3080",
+      "sha256": "ec8fcf90c916bf18e0dd95e606c3224fe6b112f30cd31cbc5d605a61ec7d02f1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21517,7 +21972,7 @@
     },
     {
       "path": "scripts/test-frozen-settings-save.mjs",
-      "sha256": "32e919f12945de53671209cb35aef79b1597fd7f4ad96f628a9911fc8c8ddca6",
+      "sha256": "55cf99bc52c8bbebbff6622120d8b96af3b1bafb1bb57d6ed777db8ae7d3ca3d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21545,7 +22000,7 @@
     },
     {
       "path": "scripts/test-game-dialog-runtime.mjs",
-      "sha256": "92ab8303e8e14152ddd623f084cd0ef1cdcc2c633a50e31e97380befd0b76e7a",
+      "sha256": "03041c5076970e4fc7c4ca0a5c15189a08393069882650b733b53f5eab0c20e5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21559,7 +22014,7 @@
     },
     {
       "path": "scripts/test-game-export-lifecycle.mjs",
-      "sha256": "7e1a07dcb64cca5034b2789f3ecc4696241b4febb3dda125dff1001e4134f113",
+      "sha256": "554f42a5933be013c910f038edcf91b5be7b8d86bcceeb2598980c6fece0cd79",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21573,7 +22028,7 @@
     },
     {
       "path": "scripts/test-game-file-access.mjs",
-      "sha256": "82f96389c0ae9a0833b3b9fc195e890915dc40640147701fa961161e3ad22d6c",
+      "sha256": "96ebd94d4ef8200432b5197f0c357bebfc6a4cbd324f971f15cee0c5caf07a0e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21587,7 +22042,7 @@
     },
     {
       "path": "scripts/test-game-gui-observation.py",
-      "sha256": "05020214eb0cc4d46fe4be597ce44574ae1a29f860f62030d7ddafc5bc6df7fd",
+      "sha256": "c48cd4574be3a4f08a9f7c55e0a219b438cc72a9db36c5c3a9cdc0b831b96dbd",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21615,7 +22070,7 @@
     },
     {
       "path": "scripts/test-game-layout-transport.mjs",
-      "sha256": "55112be77ba39f1d759345d80c42d9ae3844e838b98f14d9c4f73b3fc0c795ee",
+      "sha256": "28dc0500b197adb0b5c1ea0dd2488df157b52b85a96b285363756b651f9384fc",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21629,21 +22084,21 @@
     },
     {
       "path": "scripts/test-game-page-exit.mjs",
-      "sha256": "a1b74876ac20953bb7daf8fcdc35075cef6e583b46b018c1e0d316289b137169",
+      "sha256": "f5d01146c42b84f0751dba4270ed28066bd104fb1a84d69dfa4c1ef5f89be5b8",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-game-page-input-lease.mjs",
-      "sha256": "39c2bc567bb3c994d7e00b6e34696b9377bef8c13bc9a24ecb1ef9e84a4b3d69",
+      "sha256": "77040015985b05c18af95eec8d97f0a9526a2ec8786651ee9ba475af85391d8e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-game-page-session-facts.mjs",
-      "sha256": "9871e463b1dd222dba3459a08d9625d306aa1ec4c51f5ca3cb472dd50091e036",
+      "sha256": "b645dcf1092e75d343f8407521fdce870b8c7bab908ba6f34f0ecdf9beb450d1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21671,7 +22126,7 @@
     },
     {
       "path": "scripts/test-game-resolution-state.mjs",
-      "sha256": "f309ebaa84896a5b1ef54983d7f4b10c0330695de676878921319c88c962c51c",
+      "sha256": "c5c0afedc547d9c387a1f6be572ada318856722cea78249516ed81535818b1ee",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21685,14 +22140,14 @@
     },
     {
       "path": "scripts/test-game-session-host.mjs",
-      "sha256": "5acbcc5633adde62c1366220e12cb851acf5754faf3c641737ff71edc75abb90",
+      "sha256": "d14c30827610558a64a16fb91dd5079214eaf06c28fe9afca8067c63d8dff352",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-game-startup.mjs",
-      "sha256": "2187cbc046284fe9fa4f9a94e66fb660c89f329d9cfa2e813cad90a103e007b6",
+      "sha256": "b7b10ec0102517d6c703a456871da8cbffcca0a991b75b7bfd5f21e0414b2b63",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21734,14 +22189,14 @@
     },
     {
       "path": "scripts/test-glfw-auxiliary-input.py",
-      "sha256": "468464dac9de337ea84d5c7db2fa417752a1bb265fb4c1263ac202c0738dcd6c",
+      "sha256": "5b1b40ad6fe584e1f43186600adbe314dfe9200cdba12a5cea8b88f22fe46359",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-glfw-cursors.py",
-      "sha256": "346d2ef347005dc934e6f6d088b3aa27b9cb718526970b0ebab5f39b8014f528",
+      "sha256": "51077cd634c4e5d0c5d8cd7adab49dc32cf4813ed4f66a58d7ab36216983d427",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21783,7 +22238,7 @@
     },
     {
       "path": "scripts/test-graphics-availability.mjs",
-      "sha256": "b6cdfff279536a8e1cdefc1dddc09d55466a546a9a50d888a79918f94aac7241",
+      "sha256": "f31284f5c9beb91a5f1c28c86c191c22af2189e0394b131bdcd03e59d66b7d3c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21797,14 +22252,14 @@
     },
     {
       "path": "scripts/test-graphics-builder-history.mjs",
-      "sha256": "86bba69be3693df0485ccc0c07c5bde5656d62ba776f8b4e52d00c12fe65644b",
+      "sha256": "c794760565bbb348c1d95b6f8e84abd315bd98c73cd62290a09d013bfd8317cf",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-graphics-capability-adapter.mjs",
-      "sha256": "bb8c106c7cd71007326f0774514ee585ff56aba7fc30fb268efc1607463b60c5",
+      "sha256": "1003aa351e91ac63b40e4b8ed5fdbe209de2ec3bca5ffd45b14b5be9f633a020",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21818,7 +22273,7 @@
     },
     {
       "path": "scripts/test-graphics-history.mjs",
-      "sha256": "416e728baa079d6f1476c25c5388b01c67c6b1c1fb3b1678d480c1b2d0901ddd",
+      "sha256": "d7b80559d79457cbf2fcee6b345543c1c45438ad5f847a427bf7f670be8e404d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21832,7 +22287,7 @@
     },
     {
       "path": "scripts/test-graphics-launch-failure.py",
-      "sha256": "abf102a49ba213dfaaa26845b66287fe58d161abab47cce27fac0d83e50024ba",
+      "sha256": "dfeca67c0475539f73cb35c459cebc6c7684158c18876aa101fd736bf74bd6f9",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21888,21 +22343,21 @@
     },
     {
       "path": "scripts/test-graphics-recovery-handoff.mjs",
-      "sha256": "81d0f6c93c17572923eafe8b95c5c4dc437bddaeb58581701ebd7ce20ed5ce03",
+      "sha256": "88996dc8b8f284be17c75b0cd06342bef2d1d9c9b8b76d86292ef85607409aae",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-graphics-recovery.mjs",
-      "sha256": "5d2c6f00ed1ca906e3d545996c0b1cc4e2bf57fdf898d2f4309c10d09410be47",
+      "sha256": "f1b58fbdff4cb83768c8b1ef16b721635a319332effda8adff30df80af24887c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-graphics-runtime-artifact.mjs",
-      "sha256": "0fe95da17aa7fd76258e4bc348f5ac68b7ae027776b05ab8e13f35f7f4199c10",
+      "sha256": "a83b9fd1c2a387d385b14891ddbc48d83cf704a6e8c9ace540a24d2cbe862559",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21916,7 +22371,7 @@
     },
     {
       "path": "scripts/test-graphics-runtime-images.py",
-      "sha256": "dbb7233feb68d662b23cd432c20b6a4ddd080e666a5c57e5ea535e6ebfad0790",
+      "sha256": "8aa0bcad2ca8530dd3a91a19458c42feb28471a420c7015cc7930f63c7ca385e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -21972,7 +22427,7 @@
     },
     {
       "path": "scripts/test-home-version-state.mjs",
-      "sha256": "93e8bcefcf4e5e46b1d747b07dc175dbe5cf534065b718adbccf11394e05c53d",
+      "sha256": "e47b2ca0da7ea10a980e3567cb3b5a4a3665c225ea7639365fd3b8b998fe11cb",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22049,7 +22504,7 @@
     },
     {
       "path": "scripts/test-input-launch-plan.mjs",
-      "sha256": "e21a3e6c1a190f0176a59722e4dfe67d056e561d42626c5be72afa9e466dacb6",
+      "sha256": "c82f4c6cc4fd5c371722c261bb443af50d46ebf3c1a00adfb8df7ae7b3a4b216",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22091,7 +22546,7 @@
     },
     {
       "path": "scripts/test-input-slim-boundaries.py",
-      "sha256": "810635824fe3a51ff46b0c164aefa7fb43a72853621ee47bae4b6981bb5a8bbc",
+      "sha256": "612c51ae6f9a402d914c0513d6ac3bff04d316eaf99dc1f7208c31aae38a5b72",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22154,7 +22609,7 @@
     },
     {
       "path": "scripts/test-jdk-download-routing.mjs",
-      "sha256": "18b382d151aeacfe39ebedc1ae97407759b0bfc1d546772b0600d8aab8c62ae1",
+      "sha256": "a7d9688fc71f21bfd21f4b02e54239ab2d6f088541f6cb60a33c0ccf0fdfe7af",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22245,7 +22700,7 @@
     },
     {
       "path": "scripts/test-jvm-exit-recovery.mjs",
-      "sha256": "f6e7d5ec6548ef33dd4ab00056b969ac1a4ef432d19454c2decc603cd42d064b",
+      "sha256": "1d7ab810e8e98752b210553e45adea011f0bad7efd3355dc594273b4ddd772ca",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22266,21 +22721,21 @@
     },
     {
       "path": "scripts/test-landscape-rotation.mjs",
-      "sha256": "5acf7b0cbeb3c937c563a42c19d1e5048f5cb208bc364a02c0a373e903739820",
+      "sha256": "f91f77f7b35f8e73e1d25c5fa2583df5c33a5b147c10820f42a3eefdd81347ae",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-launcher-idle-work.mjs",
-      "sha256": "faafe2bf9ea495b5fd8c90b1e1604c853177325fbc7ad9f70c244c62909b69a5",
+      "sha256": "e44f33d7d99a5aa40ea47f7f130114af28acb921092c8fc178aaff2f25e4ef4a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-launcher-runtime-skills.mjs",
-      "sha256": "6b991290b72bc2cf940a0275fff7731eedb54adb7c8fb25fdf2f79e2cc548297",
+      "sha256": "122406eab1a70760362e375a67b8fb716068c8c1ed91b71dbe654090bd879518",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22301,7 +22756,7 @@
     },
     {
       "path": "scripts/test-launcher-skill-support.mjs",
-      "sha256": "c2186224911b347e30f811a373f66c6c13795188e9d59580ec861c27f6315189",
+      "sha256": "2bda314b821627b356ed107675f23c69bb6a7014e6e1f19ee7d735a0a952beec",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22315,7 +22770,7 @@
     },
     {
       "path": "scripts/test-launcher-startup-ready.mjs",
-      "sha256": "72347197e10dbc118a242da58c4164505179d6035c8b94804d3030c37d929674",
+      "sha256": "995c0fa5dc8dd4bf262f00e63f654520c2a7962f5770ece4a3d73cd208f61988",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22329,7 +22784,7 @@
     },
     {
       "path": "scripts/test-layout-budget-baseline.mjs",
-      "sha256": "b6a03b1641022825775bffd34086f60c864314f4a4dfc6c23abd9946c939d58f",
+      "sha256": "88619f9ed35543df3112e6fdd4fc0d98f5b1d927dfbe9455510edcd488e1fcb0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22343,7 +22798,7 @@
     },
     {
       "path": "scripts/test-layout-editor-failures.mjs",
-      "sha256": "345f976c77dda4397ecd9d23fef500065c1fb9adcd978b713ee18917a5f5ba8e",
+      "sha256": "47e2411736340dc415d921b0af2128e0a909db000b56971ec643cab31f10a361",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22364,7 +22819,7 @@
     },
     {
       "path": "scripts/test-layout-store-transactions.mjs",
-      "sha256": "e8e2324afa3e3fb5a21caeb242c568600822a95d34b0b2c36a3569162a71470c",
+      "sha256": "a13c3a5f46318e00d6c85d47e7681b42bb5d179b986cf915634a7632d9eec49c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22553,7 +23008,7 @@
     },
     {
       "path": "scripts/test-menu-mouse-production.py",
-      "sha256": "88b5e62f91db127d00c96941e3ccaee5cda85c07ec05378c9f7e167d2c48f808",
+      "sha256": "1078d93daa4b85ebca97399da7816831a3574ef93912e64dbdc8028bfaa8c8e3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22623,7 +23078,7 @@
     },
     {
       "path": "scripts/test-mobilegl-present-result.py",
-      "sha256": "e57a5de5ba7a04fa036da8784841f5cb63803d0a311fb73b62eb8aab5f2c93ae",
+      "sha256": "e7787989b2618b26f1e3ca8e1b4dc708120f7b463e33ea7c38b146ec826a4df5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22735,14 +23190,14 @@
     },
     {
       "path": "scripts/test-modpack-install.mjs",
-      "sha256": "e50994bb4991f04a74b1ec3ef65e4ec31ba0aeb548ca626cf6b1ab1c73930c05",
+      "sha256": "11bb490314a81a0a8141a8961125508440077b1c9e3f621326a96cc484231221",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-modpack-instance.mjs",
-      "sha256": "a3d2b6c05b25cd872218541fc8eb5a6002c4017bfd5b65c8fa9a062345c7ecb6",
+      "sha256": "3f28cb751df6e889b3373ef50cc74887b799acff216e5ac7ac75bdb642fad7c5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22784,7 +23239,7 @@
     },
     {
       "path": "scripts/test-msa-ownership.mjs",
-      "sha256": "7574e804c15219956e836dbe6c1e0d5e50ccdfaa2fe574b5c4072ba1a4b9c681",
+      "sha256": "078411eab23db1420e00bd0bf9c9345d8bdbdd3f717f23d94fa3d752f8905c3c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22805,7 +23260,7 @@
     },
     {
       "path": "scripts/test-official-messages.mjs",
-      "sha256": "f77899f26dcf67eb5b9173752ce02e6b08807f59ca39c8e56e02556cc8ef5922",
+      "sha256": "a915c851d08cbb7dcd0f4a10d3385b1a352aac40c3a0fc6204775ef18a0fb714",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22847,7 +23302,7 @@
     },
     {
       "path": "scripts/test-owned-text-key-scope.py",
-      "sha256": "5284f7042d3659a58141c3fb1cfb1706ed0949cbee8e4dc14697afcef4a707a1",
+      "sha256": "637e3772f37b05ffd0f07e529c2d0cc7efd90b5df9f5c49645be5516221f438d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22896,14 +23351,14 @@
     },
     {
       "path": "scripts/test-player-skill-accounts-layout.mjs",
-      "sha256": "766fc6b6f95001279fe505889e1d12627df47bd77bfa142b138029624bf1bac0",
+      "sha256": "73815901442c0a677620776c3d9b319f6526fe62b592e3f19da1b0acd9fdc64d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-preflight-cli.mjs",
-      "sha256": "90d8ffb7d8c977d24c44060c00f0fb34537aa97beeb1cbdf0fe928bff7fe0069",
+      "sha256": "021e1ddd62aa5f3979a9cc6e52f015ce29d33a39233436c66d5184eb066ed24c",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -22945,7 +23400,7 @@
     },
     {
       "path": "scripts/test-process-activity-coordinator.mjs",
-      "sha256": "a8c6243498ecddbed1f8d71b4c49054ea3e943e0943a83327de7af7d8c222ddb",
+      "sha256": "bad2c88dd8734c984caef6accf2d0e5d45bd2b17e4109fe7d085d79426e89528",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23022,7 +23477,7 @@
     },
     {
       "path": "scripts/test-relay-status-ui.mjs",
-      "sha256": "ecdb899c6b46d77ef0ef8fbcc93e4009e2e00bf242d68e3bf2e696c871dd5455",
+      "sha256": "285123eb844be5186d48c23c0ef91acdb1c4b9a7663f33f3b297b11b0324daea",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23064,14 +23519,14 @@
     },
     {
       "path": "scripts/test-runtime-catalog-install.mjs",
-      "sha256": "e852fa7d28b85a6c0b5389c0c58877ccebc1ef4b3f6967907181c3876a204915",
+      "sha256": "b2a42f6746c751c70f4b741b491d639cad1316c7cd32dabbeff9fe6a19728fa3",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-runtime-catalog.mjs",
-      "sha256": "076fe39953aa049ace4c15ec44bde1cdbf8104e877cb792187508682be462d91",
+      "sha256": "8bcfb480014fcc3459585a790d84d7ff68d7c04537b8a449c939a786209374d0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23085,7 +23540,7 @@
     },
     {
       "path": "scripts/test-runtime-host-contract.mjs",
-      "sha256": "0d4a0275834d67ac3604923a8c31d84d7edb49a264a71fd60044ddb22bcbd8da",
+      "sha256": "e1c7b637ee56b4fa41279a94370c5220cf3db7c5712a99998973b3e89952f11e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23141,7 +23596,7 @@
     },
     {
       "path": "scripts/test-runtime-slot-store.py",
-      "sha256": "7781e2ab389bc17bda00867695b218ac581d952e0cac65bd60f17e51f14ca31c",
+      "sha256": "a68b2db65e7af105baeb992f0cb6a255fd0c6a7d762b534440f408b40e94b8e5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23197,7 +23652,7 @@
     },
     {
       "path": "scripts/test-sdl-control-delivery.py",
-      "sha256": "70adade1abd58ecce49705a497cb830009103b1c8f82ca9443f2a16119b30abd",
+      "sha256": "6a796cbbdb079b4deb145bde34193e8aca317fbdeaf463a0e9f56aa91792b168",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23225,7 +23680,7 @@
     },
     {
       "path": "scripts/test-sdl-host-cache.py",
-      "sha256": "d4fca6df1d5120fdc2180dbf007809e5d424774c1fbd8856f907e9abb44cf3c5",
+      "sha256": "6ec6576badfcc790a2384ffe32ee4cc9a28c09d442661532b9c44f49f99a3f3e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23288,21 +23743,21 @@
     },
     {
       "path": "scripts/test-sdl3-context-loss.py",
-      "sha256": "d239cf336d38cf87723423e9ef8e0318f8b7ee8d086b6d91226c3ae383dbbc87",
+      "sha256": "34b1372132d5d5182bfa9c7cb014e2e08ad40e252669aa35c4d5e27ff82e2a12",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sdl3-graphics-context.py",
-      "sha256": "efddd24313e72f9c5c89de18a2ee5ceb4272a75abaa55c379785b8d005a60cc0",
+      "sha256": "654e23ae4d4d22a53476cda0acb4d078933c1320ebe748d3d2a96221107311de",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sdl3-host-runtime.mjs",
-      "sha256": "271169d68e7bba82863233de02a8d5c76f6ff3fce53b98d3656e98849ad646de",
+      "sha256": "d39f3e442f2cf9d607d7cf6b807727c389d073e9ea867de2ccba5ea51d11d275",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23337,7 +23792,7 @@
     },
     {
       "path": "scripts/test-sdl3-vulkan-input-resume.py",
-      "sha256": "db74754efe684e62d8e6eecac06098f14a9cd446887ad72f8b1b07bf8bab6ddf",
+      "sha256": "9f90d2865db9b7cac88355e99866d568393ed7849c8336dd55c77d72317a584d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23386,7 +23841,7 @@
     },
     {
       "path": "scripts/test-session-recovery-owner.mjs",
-      "sha256": "3865610bd3e8af182499a12a1d21158cccc16ed4917fa6416127818f7e3061de",
+      "sha256": "29b442bab4e305a03984ef1e82c2f3bff57fdf9194f77db734bbf1c15c1343f0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23442,28 +23897,28 @@
     },
     {
       "path": "scripts/test-sideload-authorization.mjs",
-      "sha256": "38081bbe0e6bf6bff3218d7ece2955f76bf1e0e28f2d4a854dcaff3be4e577d6",
+      "sha256": "f3dc68142e951757dc07fcee97a9d43991a39f5f507b850db6d7ff20b10d8eeb",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-coordinator.mjs",
-      "sha256": "34e1a8398cb32ff1e4011c8ecb321041e1089affaff3c171206a7e8f553cd5aa",
+      "sha256": "e79a35bcdd5e149942871881d1e6b277f7b2eb93e31bf1a04a3c0770a341bd92",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-install-fence.mjs",
-      "sha256": "059d2ea2cf4483fec1b7b79f0ff132565b26b5bd81c4d4a1edbc9eb4310eecf9",
+      "sha256": "ad370d12a3a6a6d7fa46e710962eb7fe16b50b824b0bded6f5886226bef1c9fb",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-install-protocol.mjs",
-      "sha256": "da5469bac19ac38299aeaf099a0962647f5d47a0adc6592624897f39faf3d5f3",
+      "sha256": "5bfdc9932e2902cae052a7071f8a648992f0860afebcf876d317bb2a184c92a0",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23484,7 +23939,7 @@
     },
     {
       "path": "scripts/test-sideload-prompt-source.mjs",
-      "sha256": "6d3d94ab73753a23fd0641ebb17523088b8ba69a78a918a3b2b558fdec86f07d",
+      "sha256": "a5a1ccb702d357ecb072ba985a58bad5cab9995e3e43e6c4faa2594605e48b22",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23498,42 +23953,42 @@
     },
     {
       "path": "scripts/test-sideload-signer-host.mjs",
-      "sha256": "7f80b912dee4c7c6f38e3c085627e804a08dda19486b4fe1fa80c5e644ee0daa",
+      "sha256": "973956c2cd7943703673eba030881d51bbba0b72b22daec8f6d0e7586a03edf6",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-signing-recovery.mjs",
-      "sha256": "beeee4bdd337717e73d61eba2c447502c4258ead5795ff9f10a865b0f0c28cd2",
+      "sha256": "fefb2a6836944779c0b72903fb56c33e22cf3c2da5b646a04cdefc902db837d5",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-signing-service.mjs",
-      "sha256": "bc40bb0b8061a2bbdd62d899c44c63aef577c20e7988206a9c229ed981ba421e",
+      "sha256": "456a8ec9ef756230121d1ae59d2d442a61e9bd36b5cb455a727f971506f9e213",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-storage.mjs",
-      "sha256": "212c73bd118c1bf8b63397f43556de2a18501134b8d65a49ed25c3ac6da56f37",
+      "sha256": "681ea1ed4a7df6aaf1d7bc54a0cc2d5901d57db6ceb38cdd0ab9e3ff516927e1",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-update-presentation.mjs",
-      "sha256": "8237c014db6f92e3f9062c0d8d8b7ce2f5b7e422cc6d67cb3ba9812d4fadc7d5",
+      "sha256": "af55feca772c38284fe758d72e87bff0108d6c842587eec091973d1a46bf8a4a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-sideload-update.mjs",
-      "sha256": "b0e39c33036a0012cd7b53cd3e8576ef78bbe973bf857789566b2c45f03d6a1b",
+      "sha256": "fa57c2bf3c2462444e9eca31578bc9985a62f41f85e4277df6fd7a8f3ea1844f",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23589,14 +24044,14 @@
     },
     {
       "path": "scripts/test-store-channel-policy.mjs",
-      "sha256": "4463b133fcd0f923606c39c79d7faa0bf14420ff340e31f9df2d5b9943d4077b",
+      "sha256": "080d2dfe933a7b3ec5f074ee0fe935215b9e81a6ad0c51d5963d30624bdbf9be",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-store-manager-ui.mjs",
-      "sha256": "70d3b7726e1ffea2d41711a9fb1f93065cfcc95b162323153c8b7139ab8e1ff0",
+      "sha256": "c7b1ccd94cc9e12606a3f372b3256b6827fe9386d938130f740fc79be0b58c5d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23610,14 +24065,14 @@
     },
     {
       "path": "scripts/test-tablet-game-return.mjs",
-      "sha256": "d28f422671e86d37232a4808ee3bc67eed723f415732099649be40f48735f679",
+      "sha256": "4c72b424b321c35df4c1ed50369d9357ee4812c75e300bffe7d9b4fa9656ce4a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "scripts/test-tablet-process-policy.mjs",
-      "sha256": "5a055ac618e9a1a336e8c8b3179246cf0fd33c395c03069cc4ca300628ab25ca",
+      "sha256": "0b136da7d22ae24c5daee10008de7bb60d3a95e484ff93b8e7099c184ef020ba",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23743,7 +24198,7 @@
     },
     {
       "path": "scripts/test-touch-production.py",
-      "sha256": "14cfe9f319ba52599bfdcda11c541e2fca8d08d85f6d58c000c4a7b349620c75",
+      "sha256": "71a7220f26f819d8ff34632182e7ff0929d448fadc132dfa7fad535d35789d55",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23820,7 +24275,7 @@
     },
     {
       "path": "scripts/test-update-delivery.mjs",
-      "sha256": "f472ff8edd661d5d4492fb082d2fc4bf565a7f18140fb55946fbc0d79535e1cc",
+      "sha256": "4f3727180829b8e2e4ae0b1adb0627b8ac7808cd64d9a5258fc929a606712b2e",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23834,7 +24289,7 @@
     },
     {
       "path": "scripts/test-update-dialog-sdk-runtime.mjs",
-      "sha256": "9a7019f7d1a209d04815dd5239db4ba97e5b1605676189f56a4d552f4c94e4fa",
+      "sha256": "84d4e1c83c2242439fe0a4bffbeec1e78acf56ffbc4f6c78efc23d5a00f4f80b",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23946,7 +24401,7 @@
     },
     {
       "path": "scripts/test-vulkan-presentation-bridge.py",
-      "sha256": "2a02296b4d32ea711f8e65e686e77a338c996eb056df988916aaba2265e72c7c",
+      "sha256": "2bb02cceff24adb40fde4b3c7c8f7b5c0daaf3fc575c7bb0d865094fafdaa339",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -23960,7 +24415,7 @@
     },
     {
       "path": "scripts/test-window-resource-epochs.py",
-      "sha256": "c63069af5cd77fa0dcfa3bcde5d6f123ab518ba10206be4d0006a4da9542f042",
+      "sha256": "2c411acf144a770ef34b7d1597e27a0664a85a22a7072413bb8fe4f48d5e8546",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -24058,7 +24513,7 @@
     },
     {
       "path": "tests/account-storage/run.mjs",
-      "sha256": "aa4dcc2072388d35190212c8766eebbad6e1cf51fb46622fd1a62a091792fd11",
+      "sha256": "3b8719069afe694decf75c6cf71c1ffed11946b218277ecadf893fade307031d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -27138,7 +27593,7 @@
     },
     {
       "path": "tests/runtime-jit/README.md",
-      "sha256": "fbdc914ad319edff16ad4f6fb495120477e52b8babc617d78c82f3fe6b7309a3",
+      "sha256": "c4c998b27a4197e8594985d2be7c2bc0ea28138c3b8014e03436066e3e10bccb",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -27761,14 +28216,14 @@
     },
     {
       "path": "update/src/main/ets/AppArtifactReceiptResolver.ets",
-      "sha256": "3fa5ab4a4612d1b2a30acfbf8eed5b25c166c3aa271c738c07e77398260ed1cb",
+      "sha256": "b9ebc8631daefa539a68c580c9ffdfc05b19f89400d7d72428e8cc254025c823",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "update/src/main/ets/AppUpdatePolicy.ets",
-      "sha256": "167b26c22b6a7f021c668aa4c7c96be41ce74d11d885898ca93463c89e5630c2",
+      "sha256": "fdbfc76558b626da069786a3b61068ccce55791b667e0e8c1b33601cef4c5b6a",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -27789,28 +28244,28 @@
     },
     {
       "path": "update/src/main/ets/GitHubUpdateAssetResolver.ets",
-      "sha256": "52da2c16cc41f16c2c08361d3456a654c2b420962b8f1c47885b46b32cb230b2",
+      "sha256": "993043bc252b79a9e5bf6646b675757210b06028c528bc3a160fdd49b195d092",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "update/src/main/ets/SideloadTransactionPolicy.ets",
-      "sha256": "2a34ac16364cf43f6049ba2fd8077ee0c7ff01615e7e58001add84f058197e18",
+      "sha256": "267889b232152f15a726a01c854243ae4d8d15c3d24d55da2cec8fe2dac3b302",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "update/src/main/ets/SideloadUpdateModels.ets",
-      "sha256": "30fd823d2de366f2a5d753b76b41849623df1a2c4d1ac59633a80b4e5311ea0e",
+      "sha256": "edbe019b6367cbc2a171e90879396b638e8e5691962ed2a7dffc7bc50c9e0a7d",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
     },
     {
       "path": "update/src/main/ets/UpdateChecker.ets",
-      "sha256": "84d6d2efe948ec2b829a5e872397fc10715f619dc83b46ec4f8f61e3a31e0108",
+      "sha256": "9733499855c5c81d71ba100a50f1f135e3ef87bce98456123aa2f388bf8f8c66",
       "normalization": "lf",
       "mode": "100644",
       "owner": "source"
@@ -27834,8 +28289,8 @@
     "derived": 1,
     "excluded": 79,
     "generated": 2,
-    "private": 835,
+    "private": 837,
     "public-owned": 37,
-    "source": 3967
+    "source": 4032
   }
 }

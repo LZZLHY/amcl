@@ -35,7 +35,16 @@ export enum SortBy {
 //  搜索参数 / 结果
 // ============================================================
 
+/** 单次查询各数据源的原始消费位置。仅随请求传递，不在共享 Router 或磁盘保留。 */
+export interface SearchSourcePage {
+  source: ModSource;
+  offset: number;
+  total: number;
+  done: boolean;
+}
+
 export interface SearchOptions {
+  sourcePages?: SearchSourcePage[];
   /** 用户输入的关键字，可空（"" 表示按 sortBy 浏览全部） */
   query: string;
   kind: ResourceKind;
@@ -53,6 +62,9 @@ export interface SearchOptions {
 }
 
 export interface SearchResult {
+  /** 单源记录映射前的消耗量，双源返回各自下一位置。显示条数不能替代任何一个值。 */
+  rawCount?: number;
+  sourcePages?: SearchSourcePage[];
   /** 本页命中（已映射成跨源统一结构 RemoteProject） */
   hits: RemoteProject[];
   /** 总命中数（用于分页 UI 计算"还有多少页"；CurseForge 上限 10000） */

@@ -219,7 +219,8 @@ mutate('platform font setup moved after thread probes', 'entry/src/main/cpp/napi
   mutations++;
 }
 mutate('real OnSurfaceChanged republishes identical geometry again', 'entry/src/main/cpp/platform/xcomponent.cpp',
-  '    if (amcl::ohos::SurfacePublicationUnchanged(current, next)) {', '    if (false) {', ['order-pin']);
+  // 同值通知必须短路。保留显式换面的条件，只撤销同值保护来验证真实锚点。
+  'amcl::ohos::SurfacePublicationUnchanged(current, next)', 'false', ['order-pin']);
 mutate('module init no longer publishes first', 'entry/src/main/cpp/napi/napi_entry.cpp',
   '    amcl::ohos::PublishEarlyProcessEnvironment("module-init");', '', ['order-pin']);
 // 新登记仍须绑定原一次发布分支；去掉真实调用或guard不能因名在白名单中就通过。

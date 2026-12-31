@@ -8,7 +8,7 @@ import { BusinessError } from '@kit.BasicServicesKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import testNapi from 'libentry.so'
 import { LaunchPreferenceSnapshot, ProcessPreferences, ensureDirSync, writeEvidenceTextAtomic,
-  evidenceTextDigest, evidenceFileDigestSync } from 'commons'
+  evidenceTextDigest, evidenceFileDigestSync, AppLogger, LOG_DOMAIN_LAUNCH } from 'commons'
 import { LayoutProfile, cloneLayout, validateAndNormalizeLayout, utf8ByteLength, getLayoutStore,
   SessionLayoutCatalogEntry, SessionLayoutChange, SessionLayoutCommit, SessionLayoutTransport,
   GameSessionLayoutRepository, installGameSessionLayoutRepository, MAX_LAYOUT_LIBRARY_BYTES,
@@ -288,6 +288,7 @@ class V2SessionTransport implements SessionLayoutTransport {
 }
 
 export class GameLayoutTransportV2 {
+  private static retirementWarning: boolean = false
   /** owner 持久库已在 mutation 队列捕获；先写载荷/目录，再原子发布 root，ticket最后发布。 */
   static prepare(context: common.Context, id: string, activityId: number, parentPid: number, snapshot: LaunchPreferenceSnapshot,
     source: LayoutLaunchSource | null = null): string {
@@ -434,7 +435,14 @@ export class GameLayoutTransportV2 {
       if (!names.includes('retired.json')) writeText(dir + '/retired.json', JSON.stringify(proof), ROOT_BYTES)
       fs.renameSync(dir, retired)
       GameLayoutTransportV2.finishRetired_(retired, id)
-    } catch (_) { /* 维护故障不撤销已有布局的持久化结果，也不触碰身份未知的原件。 */ }
+      GameLayoutTransportV2.retirementWarning = false
+    } catch (_) {
+      // 退休失败保留原件。持续故障合并提示，下一次成功退休后才能再次记录。
+      if (GameLayoutTransportV2.retirementWarning) return
+      GameLayoutTransportV2.retirementWarning = true
+      try { AppLogger.warn('GameSession', '布局交接清理未确认，保留待核记录', undefined, LOG_DOMAIN_LAUNCH) }
+      catch (_) { return }
+    }
   }
 
   private static retirableFiles_(dir: string, names: string[]): boolean {

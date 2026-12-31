@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { probeEvidence, launchEvidence, exitEvidence, swapchainEvidence } from './check-mobilegl-device-evidence.mjs';
+import { probeEvidence, launchEvidence, exitEvidence, swapchainEvidence, recoveryEvidence } from './check-mobilegl-device-evidence.mjs';
 const commit = 'a'.repeat(40);
 const probe = `MobileGL DirectVulkan 出帧探针
 GIT@aaaaaaa
@@ -43,3 +43,43 @@ swapchainEvidence(once + mismatch.replace('phase=6', 'phase=1') +
   '09-06 17:00 42 43 I LOG [AMCL-RESOLUTION] observed generation=3 source=1 actual=2688x1216 phase=3\n');
 assert.throws(() => swapchainEvidence(''));
 console.log('MobileGL device evidence negative controls: PASS');
+
+// 删去失败终局后仍能单独看到逻辑宽高被反转。只检查交换链不具备确认恢复的证据。
+const cut = once + '09-06 17:01 42 43 I LOG DirectVulkan: swapchain rebuilt at 1216x2688 (was 2688x1216)\n';
+assert.throws(() => swapchainEvidence(cut), /unconfirmed swapchain extent reversal/);
+assert.equal(swapchainEvidence(once).recovery, 'insufficient');
+assert.throws(() => swapchainEvidence(cut + mismatch.replace('phase=6','phase=3 logical=2688x1216')), /reversal/);
+const recovered = cut + mismatch.replace('phase=6','phase=3 logical=1216x2688');
+assert.equal(swapchainEvidence(recovered).scope, 'swapchain-only');
+
+const image = { commit, hapSha256:'b'.repeat(64), loadedSha256:'c'.repeat(64) };
+const common = { activity:16300, window:66, pid:42, session:'d'.repeat(32) };
+function marked(copy,order,review) {
+  const id={...common,copy,review,generation:12};
+  const pattern={topLeft:0x11532a,topRight:0x436627,bottomLeft:0x15111c,bottomRight:0x824145,
+    scene:0x114000 + copy,hud:0x734000 + 3*copy,center:0x662114};
+  const sample=stage=>({...id,stage,marks:{...pattern}});
+  return {...id, order,pattern,role:'main',sequence:copy+20,result:'presented',logicalWidth:600,logicalHeight:360,
+    actualWidth:600,actualHeight:360,orientation:90,expectedOrientation:90,
+    source:sample('source'),back:sample('back'),screen:sample('screen')};
+}
+const receipt = {...image,...common,schema:1,provider:'mobilegl',before:marked(1,10,2),
+  boundary:{...common,order:11,kind:'resume'},after:marked(5,12,3),
+  input:{...common,order:15,review:3,generation:12,action:'menu-click',accepted:true,clickCount:1,expectedTarget:'options',actualTarget:'options'}};
+assert.equal(recoveryEvidence(receipt,image).scope,'recovery');
+// 在阶段间分别制造矛盾，避免最后一个可见标记或成功输入单独洗掉其它位置的错误。
+const faults=[r=>delete r.boundary,r=>r.boundary.pid++,r=>r.after.pid++,r=>r.after.role='auxiliary',
+  r=>r.after.copy=1,r=>r.after.sequence=1,r=>r.after.actualHeight=600,r=>r.after.review=2,
+  r=>r.after.source.marks.hud--,r=>r.after.screen.marks.topLeft=0,r=>r.after.screen.marks.topRight=0,
+  r=>r.after.screen.marks.bottomLeft=0,r=>r.after.screen.marks.bottomRight=0,r=>r.after.orientation=270,
+  r=>r.after.back.marks.scene--,r=>r.after.screen=r.before.screen,r=>r.after.screen.stage='source',
+  r=>r.before.screen.generation++,r=>r.before.source.review++,r=>r.after.screen.copy++,
+  r=>r.input.accepted=false,r=>r.input.actualTarget='outside',r=>r.input.order=11,r=>r.input.clickCount++,
+  r=>r.input.session='a'.repeat(32),r=>r.loadedSha256=r.hapSha256,r=>r.commit='f'.repeat(40),
+  r=>r.after.result='deferred',r=>delete r.after.screen,r=>r.after.source=undefined,
+  r=>{for(const v of [r.after.pattern,r.after.screen.marks,r.after.back.marks,r.after.source.marks])v.hud=r.before.pattern.hud;}];
+for(const mutate of faults){
+  const altered=structuredClone(receipt);mutate(altered);
+  assert.throws(()=>recoveryEvidence(altered,image),Error,String(mutate));
+}
+console.log('PASS controlled recovery record and '+faults.length+' independent rejection checks');

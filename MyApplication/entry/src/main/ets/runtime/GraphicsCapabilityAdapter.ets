@@ -1,8 +1,7 @@
 import { VersionParser, ParsedVersion } from 'feature_core';
 import { CapabilityEvidence, CapabilityResult, GraphicsGameApi, VulkanEvidence, GraphicsProfileInput,
-  createDeviceGraphicsFacts, GraphicsGameFacts, graphicsGameFacts } from 'launch';
+  createDeviceGraphicsFacts, GraphicsGameFacts, graphicsGameFacts, graphicsInstallation, verifyGraphicsInstallation } from 'launch';
 import deviceInfo from '@ohos.deviceInfo';
-import { resolveInstalledMcVersion } from 'mods';
 import { AppLogger, VULKAN_264_REFERENCE_VERSION, VULKAN_264_REQUIREMENT_ID } from 'commons';
 import { computeFileSha1 } from 'feature_core';
 import testNapi from 'libentry.so';
@@ -176,10 +175,11 @@ export async function prepareGraphicsProfileInput(context: common.UIAbilityConte
   preferenceExplicit: boolean = true): Promise<GraphicsProfileInput> {
   const manifestPath: string = mcDir + '/versions/' + versionId + '/' + versionId + '.json';
   const manifest: ParsedVersion | null = VersionParser.parse(manifestPath);
-  const game: GraphicsGameFacts = graphicsGameFacts(manifest === null ? [] : manifest.libraries,
-    manifest === null ? '' : resolveInstalledMcVersion(mcDir, versionId));
+  // 能力必须绑定完整实例的游戏标识。供资源搜索使用的基础版本会抹去 pre/rc，无法与 Builder 对账。
+  const installed = graphicsInstallation(mcDir, versionId, manifest);
+  const game: GraphicsGameFacts = graphicsGameFacts(manifest === null ? [] : manifest.libraries, installed.gameId);
   const input: GraphicsProfileInput = {
-    realMcVersion: game.realMcVersion, lwjglVersion: game.lwjglVersion,
+    realMcVersion: game.realMcVersion, lwjglVersion: game.lwjglVersion, installationRevision: installed.revision,
     needsLwjgl322Slot: game.needsLwjgl322Slot, usesSdl3: game.usesSdl3,
     manifestProviderVerified: !game.providerConflict,
     gameApi: manifest === null || manifest.inheritsFrom.length > 0 || game.providerConflict
@@ -202,7 +202,7 @@ export async function prepareGraphicsProfileInput(context: common.UIAbilityConte
     for (const id of ['mobilegl', 'minecraft-vulkan']) {
       if (input.availableProfileIds === undefined || input.availableProfileIds.indexOf(id) < 0) continue;
       try {
-        const evidence: GraphicsLaunchCapability = await prepareGraphicsLaunchCapability(mcDir, versionId, id);
+        const evidence: GraphicsLaunchCapability = await prepareGraphicsLaunchCapability(mcDir, versionId, id, manifest, installed.gameId);
         if (evidence.capability !== undefined) {
           evidence.capability.gameVersion = game.realMcVersion;
           results.push(evidence.capability);
@@ -215,6 +215,8 @@ export async function prepareGraphicsProfileInput(context: common.UIAbilityConte
       }
     }
   }
+  // 等待系统 API 和客户端校验时，可能已经替换了同名实例。先核对再读写当前历史。
+  if (installed.revision) verifyGraphicsInstallation(mcDir, versionId, installed.revision);
   input.capabilityResults = results;
   attachGraphicsHistory(context, input, manifestPath, versionId);
   return input;
@@ -259,11 +261,12 @@ const MC_263_SDL_REQUIREMENT_ID: string = 'minecraft-26.3-sdl-vulkan-conservativ
 const MC_264_CLIENT_SHA1: string = '99dea8ec5ae3c5adc7d246061a90960e7d8441c3';
 
 export async function prepareGraphicsLaunchCapability(mcDir: string, versionId: string,
-  profileId: string): Promise<GraphicsLaunchCapability> {
+  profileId: string, prepared?: ParsedVersion, installedId?: string): Promise<GraphicsLaunchCapability> {
   const result: GraphicsLaunchCapability = new GraphicsLaunchCapability();
   if (profileId !== 'minecraft-vulkan' && profileId !== 'mobilegl') return result;
   const manifestPath: string = mcDir + '/versions/' + versionId + '/' + versionId + '.json';
-  const manifest: ParsedVersion | null = VersionParser.parse(manifestPath);
+  // 同一轮候选共用初始清单，结束后再统一复核修订。独立探测仍能自行读取。
+  const manifest: ParsedVersion | null = prepared ?? VersionParser.parse(manifestPath);
   const realVersion: string | null = VersionParser.detectVanillaVersion(manifestPath);
   if (manifest === null || realVersion === null || manifest.inheritsFrom.length > 0) return result;
   let declaresVulkan: boolean = false;
@@ -288,6 +291,9 @@ export async function prepareGraphicsLaunchCapability(mcDir: string, versionId: 
   }
   // 只给已经核实的 26.4 客户端生成准入身份。元数据和实际 JAR 双重校验，任何读取失败
   // 都保持未准入；默认策略可以继续评估 OpenGL，而显式 Vulkan 请求会按原契约拒绝。
+  // 绑定到精确客户端的 Vulkan 资格不能从另一个同名清单借用。整合包名称可异于基础版本。
+  if (installedId !== undefined && installedId !== realVersion && realVersion === VULKAN_264_REFERENCE_VERSION)
+    return result;
   if (realVersion === VULKAN_264_REFERENCE_VERSION) {
     if (!declaresVulkan || !declaresSdl || declaresGlfw || manifest.clientSha1.toLowerCase() !== MC_264_CLIENT_SHA1) return result;
     let actualClientSha1: string = '';

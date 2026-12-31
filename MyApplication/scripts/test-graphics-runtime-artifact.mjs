@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { graphicsRuntimeIssues } from './check-graphics-runtime-artifact.mjs';
 const fixture = () => ({
-  'libmobilegl.so': { soname: 'libMobileGL.so', machine: 183, runpath: [], needed: ['libvulkan.so'], exports: ['mobileglGetPresentedSequenceV1'] },
+  'libmobilegl.so': { soname: 'libMobileGL.so', machine: 183, runpath: [], needed: ['libvulkan.so'], exports: ['mobileglGetPresentedSequenceV1', 'mobileglBindWindowTargetV2'] },
   'libamcl_vulkan_wsi.so': { soname: 'libamcl_vulkan_wsi.so', machine: 183, runpath: ['$ORIGIN'], needed: ['libc.so', 'libhilog_ndk.z.so'],
     exports: ['vkGetInstanceProcAddr', 'amclVulkanSetAdmission', 'amclVulkanAdmissionGranted',
       'vkGetDeviceProcAddr', 'amclVulkanCreateSurface', 'amclVulkanWindowHasLiveSurface',
@@ -15,7 +15,7 @@ const fixture = () => ({
       'amclGlHostGetProcAddressV1', 'amclGlHostGetEglProcAddressV1', 'amclGlHostSourceIdentityV1'], undefined: [] },
   'libamcl_graphics_runtime.so': { soname: 'libamcl_graphics_runtime.so', machine: 183, runpath: ['$ORIGIN'], needed: ['libamcl_window_host.so', 'libc.so'],
     exports: ['amclGraphicsBindRuntimeV1', 'amclGraphicsGlProcV1', 'amclGraphicsEglProcV1', 'amclGraphicsBoundProfileV1',
-      'amclGraphicsReadPresentSequenceV1', 'amclGraphicsDispatchPresentV1', 'amclGraphicsRegisterPresentSinkV1',
+      'amclGraphicsReadPresentSequenceV1', 'amclGraphicsDispatchPresentV1', 'amclGraphicsRegisterPresentSinkV1', 'amclGraphicsRegisterCheckedPresentSinkV2',
       'amclGraphicsBoundApiV1', 'amclGraphicsRuntimeOwnerV1', 'amclGraphicsPublishObserverV1', 'amclGraphicsPresentedV1',
       'amclGraphicsSwapV1', 'amclGraphicsFatalV1', 'amclGraphicsForegroundV1', 'amclGraphicsRuntimeJsonV1', 'amclGraphicsFailureJsonV1', 'amclGraphicsObservationEnabledV1', 'amclGraphicsInspectContextV1', 'glXGetProcAddress', 'glXGetProcAddressARB'] },
   'libglfw.so': { soname: 'libglfw.so', machine: 183, runpath: ['$ORIGIN'], needed: ['libamcl_vulkan_wsi.so', 'libamcl_window_host.so', 'libamcl_graphics_runtime.so'],
@@ -67,3 +67,8 @@ const reverseRuntime = fixture(); reverseRuntime['libamcl_graphics_runtime.so'].
 assert.match(graphicsRuntimeIssues(reverseRuntime).join(), /frontend\/translator dependency/);
 const duplicateRuntime = fixture(); duplicateRuntime['libglfw.so'].exports.push('amclGraphicsBindRuntimeV1');
 assert.match(graphicsRuntimeIssues(duplicateRuntime).join(), /Runtime implementation duplicated/);
+
+// 不能把只有旧窗口接口的真实旧库当作本次受管换链实现。
+const staleTarget = fixture();
+staleTarget['libmobilegl.so'].exports = ['mobileglGetPresentedSequenceV1', 'mobileglBindWindowTargetV1'];
+assert.match(graphicsRuntimeIssues(staleTarget).join(), /managed-window rebuild ABI/);

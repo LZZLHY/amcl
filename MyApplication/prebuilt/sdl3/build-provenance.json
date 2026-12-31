@@ -3,13 +3,13 @@
   "source": {
     "repository": "https://github.com/libsdl-org/SDL.git",
     "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
-    "abiBase": "f87239e71e42da91ca317a12eefb82cfbf3393eb",
+    "abiBase": "147a8ee32dbf9ac02f3794964490687b6bbda1bc",
     "headersSha256": "67291995df4fb3676b1fe80cd838b6e76276d7571636a1aa6b104cca6e0cbf30"
   },
   "recipe": {
-    "frozenCommit": "6e6683b3b50272d3c1c2bdcf71e25635584096f0",
-    "patchsetSha256": "b3b7160ca24ae0fef0409899e2a53590110418598c97419927995ca1a1fbabad",
-    "revision": "SDL-d4593c2c-amcl-window-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+    "frozenCommit": "84cb81de34b69dae18796d94ff8c28cd7c901765",
+    "patchsetSha256": "b10eeab8c512a3b940b201839f2a5df8f7fc9bc2ee318701c453ca4326611e8c",
+    "revision": "SDL-d4593c2c-amcl-window-84cb81de34b69dae18796d94ff8c28cd7c901765",
     "orderedInputs": [
       {
         "name": "0001-presented-window.patch",
@@ -20,6 +20,21 @@
         "name": "0002-vulkan-recovery.patch",
         "size": 8292,
         "sha256": "f9692ca67ae51a117e44a9f380e1f714a19f4584cde6cdf3c6a278bda225c83b"
+      },
+      {
+        "name": "0003-nativegl-frame-recovery.patch",
+        "size": 28424,
+        "sha256": "8ca9a691c8ccd883748d76df4835117c88137fb6f25be015e2a77d22a93921e7"
+      },
+      {
+        "name": "0004-window-review.patch",
+        "size": 8291,
+        "sha256": "58d561fa06f89f683043f01c59763fe557b6594c145c74bfe82de18f0465bce9"
+      },
+      {
+        "name": "0005-logical-window-notification.patch",
+        "size": 4142,
+        "sha256": "ab8cb3856fbfebb3a1a16eeaab2dcc9b3c8e357304de1493ebe0182bfb9f5d4e"
       }
     ],
     "sourceCopies": [
@@ -41,7 +56,7 @@
       {
         "file": "prebuilt/sdl3/upstream/window/SDL_openharmonyamcl.c",
         "destination": "src/video/openharmony/SDL_openharmonyamcl.c",
-        "sha256": "6abfde5e5377768ee768403f8a3b931adb553d14ec79e8ea7bba8a01191179e9"
+        "sha256": "029110e50fde1084d050f340de8a51be0e02f289d6d867bc17712503f99bd2fd"
       },
       {
         "file": "entry/src/main/cpp/input/delivery/control_delivery.h",
@@ -61,7 +76,12 @@
       {
         "file": "entry/src/main/cpp/platform/desktop_host_api.h",
         "destination": "src/video/openharmony/desktop_host_api.h",
-        "sha256": "b098eb39179d9f84815a3c738e59be1aa7933103515afb51250eb43c9b0079d3"
+        "sha256": "f38e4993bf8a41b92535b559917d446a91156b2bb8c5efc226a35590056eff9f"
+      },
+      {
+        "file": "entry/src/main/cpp/platform/drawable_review_abi.h",
+        "destination": "src/video/openharmony/drawable_review_abi.h",
+        "sha256": "cfa4bde66218ce29abeb964eb45694721a77d2903cca7eec83445609dd7e7d3e"
       },
       {
         "file": "entry/src/main/cpp/platform/env_slot_wire.h",
@@ -126,19 +146,19 @@
       "-DSDL_STATIC=OFF",
       "-DSDL_SHARED=ON",
       "-DCMAKE_PLATFORM_NO_VERSIONED_SONAME:BOOL=ON",
-      "-DSDL_REVISION:STRING=SDL-d4593c2c-amcl-window-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+      "-DSDL_REVISION:STRING=SDL-d4593c2c-amcl-window-84cb81de34b69dae18796d94ff8c28cd7c901765",
       "-DSDL_GPU:BOOL=ON",
       "-DSDL_AMCL_DESKTOP_HOST:BOOL=ON"
     ]
   },
   "artifacts": {
     "raw": {
-      "size": 2394464,
-      "sha256": "afd25814862415830e56a401557a70662e52f2c02beed2696c48648ff4d98a3b"
+      "size": 2408880,
+      "sha256": "cd5c5f69f381618a29d7b258183f3429a58aa4f2b054a55ac6b9399fec727c91"
     },
     "sdkStripAll": {
-      "size": 1971968,
-      "sha256": "07a199cccb5beef135f5d8c73385f03e1781ff76f70ef918c419971af9e1d8d6"
+      "size": 1978696,
+      "sha256": "00d955f44aaf77f1045fc8d79e44f4b9f7e76279cf78800eebe312dcfcfb2190"
     }
   },
   "toolSha256": {

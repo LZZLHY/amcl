@@ -84,4 +84,60 @@ assert.equal(P.parse(identity,P.record(identity,'revoked',false,4)).safeToReleas
 assert.equal(P.parse({...identity,nonce:'f'.repeat(32)},P.record(identity,'revoked',false,4)).safeToRelease,false);
 assert.equal(B.clockAligned(identity,JSON.stringify(proof().process),begin+'\n'+end+'\n'),true);
 assert.equal(B.clockAligned(identity,JSON.stringify(proof().process),log+begin+'\n'),false);
+// 双时钟和系统格式差异必须同时覆盖校准与真实安装终态。只有本次 CLAIM 绑定的独立读数能修正时钟域。
+{
+ const process=JSON.stringify(proof().process),help=begin+'\n'+end+'\n';
+ const adjust=(base,target)=>base.replaceAll('10.',target+'.');
+ const startLate=adjust(help,'13');
+ assert(!B.checkClock(identity,process,startLate).passed);
+ assert(B.checkClock(identity,process,startLate,{activeBefore:9990,startupBefore:9990,startupAfter:13500,activeAfter:13501}).passed);
+ for(const tail of [help.replaceAll('/bm/BMSTool','/BMSTool'),help.replaceAll('\n','\r\n'),help.replaceAll('.020 ','.020123456 '),
+  help.replaceAll('[main.cpp','[ABCD 9 0] [main.cpp'),help.replaceAll(']bm exec','] bm exec')]) {
+  assert.equal(B.checkClock(identity,process,tail).passed,true,tail);
+ }
+ for(const changed of ['',begin+'\n',end+'\n',help.slice(0,-1),help+begin+'\n',help+end+'\n',
+  help.replace('C01123','C01125'),help.replace('/bm/','/other/'),help.replace('I C01123','E C01123'),
+  help.replace('main:21','other:21'),help.replace('.020 ','.02 '),help.replace('main.cpp','unsafe.cpp'),help+finished+'\n']) {
+  const result=B.checkClock(identity,process,changed);assert(!result.passed && result.reason.length>0 && result.basis==='');
+ }
+ const window={activeBefore:9900,startupBefore:109901,startupAfter:110391,activeAfter:10392};
+ const shifted=JSON.stringify({...proof().process,startTicks:11000});
+ assert.equal(B.checkClock(identity,shifted,help).passed,false,'没有测量依据不猜偏移');
+ const ok=B.checkClock(identity,shifted,help,window);
+ assert(ok.passed && ok.basis.length>0);assert.equal(P.workerScript(identity,'/tmp/fixture',100,'link',ok.basis).includes(ok.basis),true);
+ const stable={...identity,versionCode:1001272,targetVersionName:'1.0.9'};
+ assert.equal(B.targetCanRead(stable,'',help),true);
+ assert.equal(B.targetCanRead(stable,ok.basis,help),false,'已发行目标无法接手异轴 v2');
+ assert.equal(B.targetCanRead({...stable,targetVersionName:'1.0.10-pre1'},ok.basis,help),true);
+ assert.equal(B.targetCanRead({...stable,versionCode:1001273,targetVersionName:'1.0.10'},ok.basis,help),true);
+ for(const other of [{...window,activeBefore:10301},{...window,startupAfter:109990},{...window,activeAfter:12000},
+ { ...window,activeBefore:0},{...window,startupBefore:102000},{...window,startupBefore:111000}]) {
+  assert.equal(B.checkClock(identity,shifted,help,other).passed,false);
+ }
+ const mapped=()=> {
+  const f=proof('',adjust(log,'14'),{startTicks:11400});
+  for(const rec of [f.claim,f.process,f.receipt])Object.assign(rec,{bmEvidenceVersion:2,clockBasis:ok.basis});
+  f.authority=P.evidenceAuthority(identity,JSON.stringify(f.claim),'link');
+  return f;
+ };
+ assert.equal(classify(mapped()).kind,'bms-success');
+ const f=mapped();assert(P.observeEvidenceScript(identity,f.authority,JSON.stringify(f.claim)).includes(ok.basis));
+ for(const field of ['process','receipt']){
+  const sample=mapped();delete sample[field].clockBasis;assert.equal(classify(sample),undefined);
+  const other=mapped();other[field].clockBasis+='0';assert.equal(classify(other),undefined);
+ }
+ for(const bad of ['','1,2,3',' '+ok.basis,ok.basis+'\n',ok.basis+';echo test',ok.basis.replace(',100,',',0,')]){
+  const item=mapped();item.claim.clockBasis=bad;
+  assert.equal(P.evidenceAuthority(identity,JSON.stringify(item.claim),'link'),undefined);
+ }
+ const early=mapped();early.process.startTicks=10900;assert.equal(classify(early),undefined);
+ const wrongRate=mapped();wrongRate.process.clockTicks=1000;assert.equal(classify(wrongRate),undefined);
+ const downgrade=mapped();downgrade.claim.bmEvidenceVersion=1;assert.equal(P.evidenceAuthority(identity,JSON.stringify(downgrade.claim),'link'),undefined);
+ assert.equal(classify(proof('',log.replaceAll('C01123/bm/BMSTool','C01123/BMSTool'))).kind,'bms-success');
+ assert.equal(classify(proof('',log.replaceAll('\n','\r\n'))).kind,'bms-success');
+ for(const conflict of [finished.replace('I C01123','E C01123'),finished.replace('/bm/','/other/'),finished.replace('/bm/','/'),finished.replace('is 0','is 6')]){
+  assert.equal(classify(proof('',log+conflict+'\n')),undefined,'不忽略冲突终态');
+ }
+ console.log('PASS clock: official and device layouts, bounded slow start, measured elapsed-clock difference, receipt binding and conflicting events');
+}
 console.log('PASS production BMS evidence: UTF8/SHA complete baseline prefix/suffix, empty vs missing, old/future PID reuse guards, hybrid monotonic fractions, strict HiTrace, legacy unknown');

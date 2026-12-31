@@ -104,6 +104,8 @@ static int g_touchTotalCount = 0;
 GLFWwindow* g_currentWindow = nullptr;
 static std::atomic<uint64_t> g_desktopPolledEpoch{0};
 static std::atomic<uint64_t> g_windowLifetime{0};
+// 只在 g_contextLifecycleMutex 内使用。首次主窗建立失败后禁止重入创建，才可声明无在途呈现。
+static bool g_initialWindowClosed = false;
 // GLFW current-context state is per-thread.  g_currentWindow remains the one
 // application window used by the input bridge; it must not be cleared merely
 // because one render thread logically releases its context.
@@ -2036,7 +2038,8 @@ static bool isBackendSurfaceReady(const GLFWwindow* window) {
 // Consume the UI-thread publication on the render thread. All EGL calls stay
 // here; XComponent callbacks only publish immutable pointer/size epochs.
 static bool consumePublishedSurfaceState(GLFWwindow* window, const char* checkpoint,
-                                         bool presentationCheckpoint) {
+                                         bool presentationCheckpoint, bool* replaced = nullptr) {
+    if (replaced) *replaced = false;
     if (!window) return false;
     // 其他窗口报告终局后，PollEvents/MakeCurrent 也不能借 surface 消费重建 EGL 资源。
     if (glfwGraphicsRestartRequired()) return false;
@@ -2163,6 +2166,11 @@ static bool consumePublishedSurfaceState(GLFWwindow* window, const char* checkpo
         }
         window->contextOwnerTid = currentTid;
         g_threadCurrentContext = window;
+        // poll 既可能发生在绘制之前，也可能发生在复制后、交换前。即使新旧 EGL 句柄
+        // 数值相同，也要把这次换面传到交换边界。显式绑定后的新绘制不受此限制。
+        window->redrawAfterPoll = !presentationCheckpoint;
+        // EGL 可以立即复用刚销毁的句柄。直接回报本次实际重新挂接，不从句柄数值或可选 ABI 猜测。
+        if (replaced) *replaced = true;
         amcl::ohos::EnterInteractiveRenderQoS("egl-surface");
     }
     if (!resizeGraphicsBackendSession(window, publishedWidth, publishedHeight, publishedGeneration)) {
@@ -2335,7 +2343,7 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title,
     std::lock_guard<std::recursive_mutex> lifecycle(g_contextLifecycleMutex);
     // 必须早于窗口对象、context 资格、NativeWindow 引用和呈现 token 的任何分配。
     // 即使游戏已销毁旧窗口，也不能在同一终局进程中新建空对象域继续运行。
-    if (glfwGraphicsRestartRequired()) {
+    if (g_initialWindowClosed || glfwGraphicsRestartRequired()) {
         if (g_errorCallback) g_errorCallback(GLFW_PLATFORM_ERROR, "Graphics runtime requires a new game process");
         return nullptr;
     }
@@ -2452,7 +2460,7 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title,
             initialized = false;
         }
         if (!initialized) {
-            amclGraphicsFatalV1("window-create-failed", 0, 0);
+            amclGraphicsFatalV1("auxiliary-window-create-failed", 0, 0);
             glfwDestroyWindow(win); (void)restorePrevious();
             if (g_errorCallback) g_errorCallback(GLFW_PLATFORM_ERROR, "Auxiliary EGL context initialization or release failed");
             return nullptr;
@@ -2554,7 +2562,11 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title,
         }
     }
     if (!backendReady) {
-        amclGraphicsFatalV1("window-create-failed", 0, win->nativeWindowGeneration);
+        const bool initial = g_windowLifetime.load(std::memory_order_acquire) == 0 && !g_currentWindow &&
+            !win->auxiliary && !share && g_windows.size() == 1 && g_windows.front() == win;
+        if (initial) g_initialWindowClosed = true;
+        amclGraphicsFatalV1(initial ? "initial-window-create-failed" : "window-create-failed",
+                            0, win->nativeWindowGeneration);
         if (destroyGraphicsBackendSession(win, false)) {
             releaseWindowNativeWindowLease(win);
             free(const_cast<char*>(win->title));
@@ -2833,6 +2845,12 @@ void glfwSwapBuffers(GLFWwindow* window) {
         window->surfaceRecoveryFailures = 0;
         window->nextSurfaceRecoveryAttemptMs = 0;
     }
+    // 游戏可能在上一次 poll 之前就已经完成最终复制。不能把安全点之后的新面作为原写入的证明。
+    const auto* review = amclWindowReviewFor(
+        static_cast<const AmclNativeWindowLeaseBrokerV2*>(window->nativeWindowLeaseBroker));
+    const uint64_t drawing = review ? review->read() : 0;
+    const uint64_t drawnGeneration = window->nativeWindowGeneration;
+    const auto drawnSurface = window->surface;
     // 真实current已核验，且此时没有驱动调用在途。仅呈现窗口的session能申请尺寸事务；
     // 完成后仍走原consume/resize通知，不能在宿主回调中调用游戏或替换游戏GL资源。
     if (window->graphicsBackendSession) {
@@ -2843,7 +2861,8 @@ void glfwSwapBuffers(GLFWwindow* window) {
     // epoch here before touching either EGLSurface or OHNativeWindow, so a
     // frame can never be presented through a destroyed/replaced pointer even
     // when Minecraft skipped glfwPollEvents for this iteration.
-    if (!consumePublishedSurfaceState(window, "swap", true)) {
+    bool replacedInSwap = false;
+    if (!consumePublishedSurfaceState(window, "swap", true, &replacedInSwap)) {
         // 内部 session 事务已经返回，才允许回调销毁窗口；回调后不得再读取 window。
         if (window->contextLostFatal && g_errorCallback)
             g_errorCallback(GLFW_PLATFORM_ERROR, "EGL context was lost while updating the presentation surface");
@@ -2855,6 +2874,12 @@ void glfwSwapBuffers(GLFWwindow* window) {
         if (g_errorCallback) g_errorCallback(GLFW_NO_CURRENT_CONTEXT,"OpenGL swap requires this window's current context and surface");
         return;
     }
+    // poll 完成了换面时，进入 swap 后读取的两个快照都可能已是新值。先消费这次交接，
+    // 等游戏有机会重新绘制再交换。只刷新同一资源的几何仍保留驱动需要的过渡提交。
+    const bool replacedDuringPoll = window->redrawAfterPoll;
+    window->redrawAfterPoll = false;
+    if (replacedInSwap || replacedDuringPoll || window->surface != drawnSurface ||
+        (drawing && (window->nativeWindowGeneration != drawnGeneration || review->read() != drawing))) return;
     // ⚰️ zink 曾在此 lock/flush 租来的 OHNativeWindow producer buffer 并直接返回，
     //    不走下面的 eglSwapBuffers。zink 已退役，见 §S7。
     if (window && window->display != EGL_NO_DISPLAY && window->surface != EGL_NO_SURFACE) {
@@ -2874,12 +2899,19 @@ void glfwSwapBuffers(GLFWwindow* window) {
         // 再记录失败，避免首帧之后的致命错误被误当成可冷重试的首帧前故障。
         if (actualPresent && swapped != EGL_TRUE) {
             recordGraphicsBackendSessionPresent(window);
-            inputBridge_notifyFramePresentedForTargetV1(
-                reinterpret_cast<uint64_t>(window), window->nativeWindowGeneration);
-            observePresentedFrame();
+            // 旧图已呈现、下一目标不可用，两件事不能合并成新目标的成功。
+            if (drawing) {
+                amclGraphicsPresentedV1("GLFW");
+                review->invalidate(drawing);
+            } else {
+                inputBridge_notifyFramePresentedForTargetV1(
+                    reinterpret_cast<uint64_t>(window), window->nativeWindowGeneration);
+                observePresentedFrame();
+            }
         }
         if (swapped != EGL_TRUE) {
             const EGLint error = swapError;
+            if (drawing) review->invalidate(drawing);
             amclGraphicsSwapV1("GLFW", swapNs, 0, static_cast<uint32_t>(error));
             if (recordGlfwEglFailure(window, "presented-swap", error)) {
                 // 新 context 不含 Minecraft 的纹理、buffer、程序与同步对象，不能冒充
@@ -2918,23 +2950,34 @@ void glfwSwapBuffers(GLFWwindow* window) {
         // 学习历史或累计游戏帧。普通EGL后端继续采用其原有成功语义。
         if (!actualPresent) return;
         recordGraphicsBackendSessionPresent(window);
-        // 只在创建/调整后的有限确认期查询实际EGL尺寸，稳定帧保持原呈现路径。
-        // 查询失败不使用请求值补证；它留下未确认状态，由运行界面如实显示。
+        // 主路径只在变化时查询。确认占用真实的窗口、token 及当次资格，不借用最新值。
+        bool interactive = !drawing || (amclReviewOpen(drawing) && review->read() == drawing);
         if (window->graphicsBackendSession) {
             auto* geometryOwner = static_cast<BackendSessionHandle*>(window->graphicsBackendSession);
-            if (geometryOwner->session->geometryWorkFlags() & 2u) {
+            if (drawing ? amclReviewWaiting(drawing) : (geometryOwner->session->geometryWorkFlags() & 2u) != 0) {
                 EGLint actualWidth = 0, actualHeight = 0;
-                if (eglQuerySurface(window->display, window->surface, EGL_WIDTH, &actualWidth) == EGL_TRUE &&
-                    eglQuerySurface(window->display, window->surface, EGL_HEIGHT, &actualHeight) == EGL_TRUE) {
-                    geometryOwner->session->observeDrawable(actualWidth, actualHeight, 1u);
+                const bool measured =
+                    eglQuerySurface(window->display, window->surface, EGL_WIDTH, &actualWidth) == EGL_TRUE &&
+                    eglQuerySurface(window->display, window->surface, EGL_HEIGHT, &actualHeight) == EGL_TRUE;
+                const EGLint queryError = measured ? EGL_SUCCESS : eglGetError();
+                const bool valid = measured && actualWidth > 0 && actualHeight > 0;
+                if (!valid) actualWidth = actualHeight = 0;
+                if (drawing) {
+                    uint64_t token = 0;
+                    interactive = geometryOwner->session->presentationIdentity(token) &&
+                        review->report(window->nativeWindow, drawnGeneration, token, drawing,
+                                       actualWidth, actualHeight, valid ? 1u : 0u) == 1;
                 } else {
-                    const EGLint queryError = eglGetError();
-                    geometryOwner->session->observeDrawable(0, 0, 0u);
-                    recordGlfwEglFailure(window, "resolution-query", queryError);
+                    geometryOwner->session->observeDrawable(actualWidth, actualHeight, valid ? 1u : 0u);
                 }
+                if (!measured) recordGlfwEglFailure(window, "resolution-query", queryError);
             }
         }
         amclGraphicsSwapV1("GLFW", swapNs, 1, 0);
+        if (!interactive) {
+            amclGraphicsPresentedV1("GLFW");
+            return;
+        }
         inputBridge_notifyFramePresentedForTargetV1(
             reinterpret_cast<uint64_t>(window), window->nativeWindowGeneration);
         observePresentedFrame();
@@ -3180,7 +3223,7 @@ bool glfwOHOS_PromoteWindow(GLFWwindow* window) {
     window->width = width; window->height = height;
     if (!attachGraphicsBackendSession(window)) {
         window->contextLostFatal = true; window->shouldClose = 1;
-        amclGraphicsFatalV1("window-create-failed", 0, generation);
+        amclGraphicsFatalV1("hidden-window-promotion-failed", 0, generation);
         if (g_errorCallback) g_errorCallback(GLFW_PLATFORM_ERROR, "Hidden context promotion failed; resources retained for teardown");
         return false;
     }
@@ -3392,13 +3435,20 @@ void glfwGetVersion(int* major, int* minor, int* rev) {
     if (rev) *rev = GLFW_VERSION_REVISION;
 }
 
+// 版本前缀来自本兼容层的 glfwGetVersion。LWJGL 的 JAR 版本独立维护，不代表实现了新能力。
+#define AMCL_GLFW_TEXT_INNER(n) #n
+#define AMCL_GLFW_TEXT(n) AMCL_GLFW_TEXT_INNER(n)
+#define AMCL_GLFW_VERSION_TEXT AMCL_GLFW_TEXT(GLFW_VERSION_MAJOR) "." AMCL_GLFW_TEXT(GLFW_VERSION_MINOR) "." AMCL_GLFW_TEXT(GLFW_VERSION_REVISION)
 const char* glfwGetVersionString(void) {
 #if AMCL_NATIVE_DESKTOP_ONLY
-    return "3.4.2 OHOS-Desktop AMCL_DESKTOP_EGL_V2_PARKED";
+    return AMCL_GLFW_VERSION_TEXT " OHOS-Desktop AMCL_DESKTOP_EGL_V2_PARKED";
 #else
-    return "3.4.2 OHOS-Compat AMCL_UNIFIED_EGL_V1";
+    return AMCL_GLFW_VERSION_TEXT " OHOS-Compat AMCL_UNIFIED_EGL_V1";
 #endif
 }
+#undef AMCL_GLFW_VERSION_TEXT
+#undef AMCL_GLFW_TEXT
+#undef AMCL_GLFW_TEXT_INNER
 
 void glfwDefaultWindowHints(void) {
     g_hintVisible = true;

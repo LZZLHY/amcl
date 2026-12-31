@@ -5,6 +5,7 @@
 #include "@CPP@/platform/cursor_lock.h"
 #include "@CPP@/platform/cursor_capture_context.h"
 #include "@CPP@/platform/native_mouse_route_policy.h"
+#include "@CPP@/platform/render_scale.cpp"
 #include "@CPP@/input/platform_input_ingress.h"
 #include "@CPP@/platform/desktop_host_api.h"
 #include "@CPP@/platform/desktop_gamepad_mapping.h"
@@ -41,6 +42,59 @@ AmclLegacyPhysicalOutcome PlatformInputPhysicalRelativeTransaction(double,double
     PlatformInputRelativeEnqueue,const PlatformInputPointerIdentity&){return raw;}
 PlatformInputRelativeFallbackResult PlatformInputUnverifiedRelativeFallbackTransaction(
     double,double,bool,PlatformInputRelativeFallbackEnqueue){return fallback;}
+}
+namespace amcl::input {
+struct AuthoritativeGrabInputTransaction {
+    bool locked=false;
+    explicit operator bool() const {return true;}
+    bool grabbed() const {return locked;}
+};
+bool typedPosition=false;
+bool PlatformInputNativeAbsoluteRouteUsesTyped(){return typedPosition;}
+void PlatformInputTraceUnverifiedAbsolute(){}
+}
+namespace pointer_fixture {
+double density=1.0, outX=0, outY=0;
+bool desktop=true;
+int commits=0;
+double ohos_display_density(){return density;}
+bool useDesktopPhysicalButtonPolicy(){return desktop;}
+bool ohos_send_cursor_pos_checked(double x,double y) {
+    ++commits;
+    return amcl::renderscale::MapWindowPoint(x,y,&outX,&outY);
+}
+@BUTTON_POSITION@
+void check(){
+    // 每个来源各试一次先按下再松开。使用系统样本的单位，不能从被测生产换算倒推样本。
+    for(double rho:{1.,1.5,2.,2.125,3.25})for(int percent:{50,67,75,85,100}){
+        density=rho;
+        const int w=amcl::renderscale::ScaledDimension(3120,percent),h=amcl::renderscale::ScaledDimension(2080,percent);
+        amcl::renderscale::PublishSnapshot(3120,2080,w,h);
+        const double px=1248.,py=780.,localVpX=px/rho,localVpY=py/rho;
+        const struct{double x,y;}ev{px,py};
+        amcl::input::AuthoritativeGrabInputTransaction grabTransaction;
+        amcl::input::ArktsPhysicalMotionDecision decision{amcl::input::ArktsPhysicalMotionRoute::LegacyMenuAbsolute,localVpX,localVpY};
+        const auto aligned=[&](){return std::abs(outX-w*.4)<1e-6 && std::abs(outY-h*.375)<1e-6;};
+        commits=0;
+        switch(decision.route){@MENU_MOVE@ default:CHECK(false);}
+        CHECK(commits==1 && aligned());
+        for(int pass=0;pass<2;++pass){
+            @NATIVE_BUTTON@
+            CHECK(commits==2+3*pass && aligned());
+            @ARK_BUTTON@
+            CHECK(commits==3+3*pass && aligned());
+            @MIRROR_BUTTON@
+            CHECK(commits==4+3*pass && aligned());
+        }
+        grabTransaction.locked=true;
+        @NATIVE_BUTTON@
+        grabTransaction.locked=false;amcl::input::typedPosition=true;
+        @ARK_BUTTON@
+        amcl::input::typedPosition=false;
+        CHECK(commits==7);
+    }
+    amcl::renderscale::ResetSnapshot();
+}
 }
 namespace capture_fixture {
 std::mutex g_mutex;
@@ -370,6 +424,6 @@ int main(){
  CHECK(amcl_input_policy_button_end(AMCL_INPUT_CHANNEL_NATIVE_MOUSE,0,1,0));
  amcl_input_policy_note_wheel_channel(AMCL_INPUT_CHANNEL_AXIS_PAN);
  CHECK(amcl_input_policy_wheel_accepts(AMCL_INPUT_CHANNEL_AXIS_PAN));
- capture_fixture::check();gamepad_fixture::check();gamepad_fixture::checkSamples();reader_fixture::check();reader_fixture::checkTopology();reader_fixture::checkPublicGamepadQueries();
+ pointer_fixture::check();capture_fixture::check();gamepad_fixture::check();gamepad_fixture::checkSamples();reader_fixture::check();reader_fixture::checkTopology();reader_fixture::checkPublicGamepadQueries();
  std::puts("SLIM BOUNDARY PASS: input lifetime, gamepad effective edges, focus reset, unlocked wake, topology cache and legacy reader");
 }

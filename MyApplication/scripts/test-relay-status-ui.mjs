@@ -22,7 +22,9 @@ const source = fs.readFileSync(pagePath, 'utf8'), clientSource = fs.readFileSync
 const ast = compiler.createSourceFile('Index.ets', source, compiler.ScriptTarget.Latest, true);
 const component = ast.statements.find(node => node.name?.getText(ast) === 'Index');
 const names = ['relayPageVisible_', 'applyRelayStatus_', 'syncRelayObservation_', 'stopRelayObservation_',
-  'onHomeTabVisibilityChanged_', 'onPageShow', 'onPageHide', 'aboutToDisappear', 'unbindSettingsSkill_'];
+  // 真实 onPageShow 同时检查登录意图，空记录应直接返回，不干扰加速订阅。
+  'onHomeTabVisibilityChanged_', 'onPageShow', 'onPageHide', 'aboutToDisappear', 'unbindSettingsSkill_',
+  'consumeLoginNotice_'];
 const methods = names.map(name => { const node = component.members.find(item => item.name?.getText(ast) === name);
   assert.ok(node, '必须执行真实组件方法：' + name); return node.getText(ast); });
 const clientAst = compiler.createSourceFile('RelayClient.ets', clientSource, compiler.ScriptTarget.Latest, true);

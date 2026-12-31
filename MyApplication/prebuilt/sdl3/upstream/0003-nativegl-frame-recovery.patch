@@ -1,0 +1,533 @@
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -5975,8 +5975,12 @@
+         return SDL_UninitializedVideo();
+     }
+ 
+ #if defined(SDL_VIDEO_DRIVER_OPENHARMONY) && defined(SDL_VIDEO_OPENGL_EGL)
++    /* 新的显式选择包括解绑与缓存命中。此后旧窗口没有自动取回上下文的权限。 */
++    if (_this->GL_MakeCurrent == OPENHARMONY_GLES_MakeCurrent) {
++        OPENHARMONY_GLES_ClearDeferredBind();
++    }
+     /* AMCL：同一绑定的快速返回不能绕过 OpenHarmony 的进程终局。只核对实际驱动，
+      * 不影响 dummy/offscreen 等其他后端，也不阻止 null context 的真实释放。 */
+     if (context && _this->GL_MakeCurrent == OPENHARMONY_GLES_MakeCurrent &&
+         !OPENHARMONY_GLES_ContextBindingAllowed(_this)) {
+@@ -5984,10 +5988,20 @@
+     }
+ #endif
+     if (window == SDL_GL_GetCurrentWindow() &&
+         context == SDL_GL_GetCurrentContext()) {
+-        // We're already current.
++#if defined(SDL_VIDEO_DRIVER_OPENHARMONY) && defined(SDL_VIDEO_OPENGL_EGL)
++        /* 系统 EGL 在 SDL 之外也能改变本线程绑定。只有实际目标相符才沿用缓存。 */
++        if (!context || !window || _this->GL_MakeCurrent != OPENHARMONY_GLES_MakeCurrent) {
++            return true;
++        }
++        CHECK_WINDOW_MAGIC(window, false);
++        if (OPENHARMONY_GLES_ConfirmCachedBinding(_this, window, context)) {
++            return true;
++        }
++#else
+         return true;
++#endif
+     }
+ 
+     if (!context) {
+         window = NULL;
+@@ -6126,8 +6140,16 @@
+         return SDL_SetError(NOT_AN_OPENGL_WINDOW);
+     }
+ 
+     if (SDL_GL_GetCurrentWindow() != window) {
++#if defined(SDL_VIDEO_DRIVER_OPENHARMONY) && defined(SDL_VIDEO_OPENGL_EGL)
++        /* RenderPearl 可能忽略延迟绑定的 false 并缓存主窗口。只恢复原线程的未完成请求，
++         * 此帧画在辅助面，绑定成功后仍必须等调用者再次绘制。 */
++        if (_this->GL_MakeCurrent == OPENHARMONY_GLES_MakeCurrent &&
++            OPENHARMONY_GLES_RetryDeferredBind(_this, window)) {
++            return false;
++        }
++#endif
+         return SDL_SetError("The specified window has not been made current");
+     }
+ 
+     return _this->GL_SwapWindow(_this, window);
+--- a/src/video/openharmony/SDL_openharmonyopengl.c
++++ b/src/video/openharmony/SDL_openharmonyopengl.c
+@@ -61,12 +61,14 @@
+             SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "AMCL resolution drawable query failed: 0x%x", _this->egl_data->eglGetError());
+             AMCL_PresentationObserveDrawable(&data->presentation, 0, 0, 0u);
+         }
+     }
++    /* 通知可同步触发窗口销毁，回调之后不再读原窗口数据。 */
++    const bool presented = data->role == OPENHARMONY_WINDOW_PRESENTED && data->amcl_last_swap_presented;
+     if (observer) observer->swapped("SDL3", sample ? SDL_GetTicksNS() - before : 0, result ? 1 : 0, (uint32_t)*error);
+     /* present成功后下一帧acquire仍可能失败；先记真实帧再交回错误，避免把已出帧
+      * 的终局误当首帧前故障。辅助pbuffer永远不通知输入或学习历史。 */
+-    if (data->role == OPENHARMONY_WINDOW_PRESENTED && data->amcl_last_swap_presented) {
++    if (presented) {
+         OPENHARMONY_AMCL_NotifyFramePresented();
+         ((SDL_VideoData *)_this->internal)->presented_notify++;
+         ((SDL_VideoData *)_this->internal)->presented_swap_success++;
+     }
+@@ -738,8 +740,9 @@
+     if (window && window->internal) {
+         window->internal->is_current = true;
+         window->internal->owner_thread = SDL_GetCurrentThreadID();
+         window->internal->last_context = context;
++        window->internal->amcl_unconfirmed_drawable = false;
+     }
+     _this->current_glwin = window;
+     _this->current_glctx = context;
+     SDL_SetTLS(&_this->current_glwin_tls, window, NULL);
+@@ -797,8 +800,103 @@
+     if (!_this || !_this->internal || ((SDL_VideoData *)_this->internal)->renderer_fatal) {
+         return SDL_SetError("OpenHarmony: renderer is fatally unavailable; process restart required");
+     }
+     return true;
++}
++
++/* 系统 EGL 与 SDL 各有一套线程绑定。查询只读本线程状态，不同步 GPU，不在热路径找符号。
++ * 其它提供者沿用自身 current/present 契约，辅助窗口切换不触发窗口恢复。 */
++static bool OPENHARMONY_GLES_CurrentMatches(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
++{
++    SDL_VideoData *video = (SDL_VideoData *)_this->internal;
++    if (!video->amcl_nativegl_context) return true;
++    SDL_WindowData *data = window->internal;
++    return context && _this->egl_data && data && !data->amcl_surface_suspended &&
++           data->surface_state == OPENHARMONY_SURFACE_READY && data->egl_surface != EGL_NO_SURFACE &&
++           video->amcl_nativegl_context() == (EGLContext)context &&
++           _this->egl_data->eglGetCurrentSurface(EGL_DRAW) == data->egl_surface;
++}
++
++/* 只有显式请求绘制目标才能确认事件泵刚提交的新面。单纯查询 VSync 或交换前比对不算。 */
++bool OPENHARMONY_GLES_ConfirmCachedBinding(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
++{
++    if (!OPENHARMONY_GLES_CurrentMatches(_this, window, context)) return false;
++    if (window->internal && window->internal->amcl_unconfirmed_drawable) {
++        window->internal->amcl_unconfirmed_drawable = false;
++    }
++    return true;
++}
++
++/* 严格限制在“相同上下文仍在原辅助窗口，主窗口绑定暂缓”这一个状态。SDL 的调用者
++ * 可以缓存失败的窗口 ID；新显式选择、其它线程/会话和已销毁的上下文都不能借此抢回绑定。
++ * 只存 ID，不保留 SDL_Window 指针。销毁或解绑必经显式操作或使当前上下文不再匹配。 */
++static bool OPENHARMONY_GLES_DeferredBind(SDL_VideoDevice *_this, SDL_Window *target,
++                                         SDL_GLContext requested, bool retry)
++{
++    static _Thread_local SDL_WindowID pending_window;
++    static _Thread_local SDL_WindowID previous_window;
++    static _Thread_local SDL_GLContext pending_context;
++    if (!target) {
++        pending_window = 0;
++        pending_context = NULL;
++        return false;
++    }
++    if (retry && pending_window != target->id) return false;
++    SDL_Window *previous = SDL_GL_GetCurrentWindow();
++    SDL_GLContext current = SDL_GL_GetCurrentContext();
++    const bool eligible = target->internal && target->internal->role == OPENHARMONY_WINDOW_PRESENTED &&
++        ((SDL_VideoData *)_this->internal)->amcl_nativegl_context &&
++        previous && previous->internal && previous->internal->role == OPENHARMONY_WINDOW_AUXILIARY_PBUFFER &&
++        current && previous->internal->owner_thread == SDL_GetCurrentThreadID() &&
++        current == previous->internal->last_context && !target->internal->amcl_recovery_in_progress &&
++        (!target->internal->is_current || target->internal->owner_thread == SDL_GetCurrentThreadID());
++    if (!retry) {
++        if (eligible && current == requested) {
++            pending_window = target->id;
++            previous_window = previous->id;
++            pending_context = current;
++        }
++        return false;
++    }
++    pending_window = 0;
++    if (!eligible || current != pending_context || previous->id != previous_window ||
++        !OPENHARMONY_GLES_CurrentMatches(_this, previous, current)) return false;
++    /* SDL_GL_MakeCurrent 会先清理票据。仍暂缓时仅由本次绑定失败重新登记。 */
++    const SDL_WindowID id = target->id;
++    if (SDL_GL_MakeCurrent(target, current)) {
++        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "AMCL_EGL event=bind_resumed id=%u action=redraw", (unsigned int)id);
++        SDL_SetError("OpenHarmony: resumed window binding, redraw required");
++    }
++    return true;
++}
++
++/* 同线程发起新的绑定或解除请求即撤销上次恢复意图，含缓存命中的情况。 */
++void OPENHARMONY_GLES_ClearDeferredBind(void)
++{
++    OPENHARMONY_GLES_DeferredBind(NULL, NULL, NULL, false);
++}
++
++/* 仅在 SDL 公共入口确认当前窗口不符时调用，正常帧不触及延迟绑定。 */
++bool OPENHARMONY_GLES_RetryDeferredBind(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    return OPENHARMONY_GLES_DeferredBind(_this, window, NULL, true);
++}
++
++/* 该次复制发生在错误或已被替换的表面上。只丢弃这一帧，绝不把 EGL_TRUE 当作新画面，
++ * 并把恢复额度绑定到下一次真正成功的交换，避免永久错误变成每帧重建。 */
++static bool OPENHARMONY_GLES_RequireRedraw(SDL_Window *window, const char *reason, EGLint error)
++{
++    SDL_WindowData *data = window->internal;
++    data->amcl_last_swap_presented = false;
++    data->amcl_unconfirmed_drawable = false;
++    data->amcl_waiting_for_redraw = true;
++    ++data->amcl_frame_skips;
++    if (data->amcl_frame_skips <= 4 || (data->amcl_frame_skips & (data->amcl_frame_skips - 1)) == 0)
++        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
++        "AMCL_EGL event=redraw_required reason=%s id=%u gen=%" SDL_PRIu64 " revision=%" SDL_PRIu64 " attempt=%" SDL_PRIu64 " skipped=%" SDL_PRIu64 " error=0x%x",
++        reason, (unsigned int)window->id, data->amcl_generation, data->amcl_drawable_revision,
++        data->amcl_frame_attempts, data->amcl_frame_skips, (unsigned int)error);
++    return SDL_SetError("OpenHarmony: drawing target changed, redraw required");
+ }
+ 
+ bool OPENHARMONY_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
+ {
+@@ -868,8 +966,9 @@
+                 _this, window, context, false)) {
+             ((SDL_VideoData *)_this->internal)->makecurrent_fail++;
+             SDL_Window *live_window = SDL_GetWindowFromID(window_id);
+             if (OPENHARMONY_GLES_IsRecoveryDeferred(live_window)) {
++                OPENHARMONY_GLES_DeferredBind(_this, live_window, context, false);
+                 return false;
+             }
+             if (!was_current) {
+                 live_window = SDL_GetWindowFromID(window_id);
+@@ -938,8 +1037,9 @@
+             if (!retry_live_window || !retry_live_window->internal) {
+                 return false;
+             }
+             if (OPENHARMONY_GLES_IsRecoveryDeferred(retry_live_window)) {
++                OPENHARMONY_GLES_DeferredBind(_this, retry_live_window, context, false);
+                 return false;
+             }
+             if (retry_interval_failed ||
+                 OPENHARMONY_GLES_IsFatalContextError(makecurrent_error) ||
+@@ -1129,13 +1229,27 @@
+ {
+     bool result = false;
+     SDL_VideoData *videodata = (SDL_VideoData *)_this->internal;
+ 
+-    // !!! FIXME: Android has locking here; maybe it isn't necessary for OpenHarmony? What happens if we're in a background thread?
+-    //OPENHARMONY_LockActivityMutex();
+-
+     if (!window || !window->internal) {
+         return SDL_SetError("OpenHarmony: cannot swap an uninitialized window");
++    }
++    /* 记录进入交换时的物理表面版本。前台回调、几何安全点与 Prepare 都可能换面。 */
++    const Uint64 drawn_revision = window->internal->amcl_drawable_revision;
++    const bool drawn_ready = window->internal->surface_state == OPENHARMONY_SURFACE_READY &&
++        !window->internal->amcl_surface_suspended && window->internal->egl_surface != EGL_NO_SURFACE;
++    Uint64 sampled_copy = 0;
++    if (window->internal->role == OPENHARMONY_WINDOW_PRESENTED) {
++        ++window->internal->amcl_frame_attempts;
++        window->internal->amcl_last_swap_presented = false;
++        /* 诊断标记由当前绘制线程一次性投递。普通帧不查属性表，不持锁，不读图像。 */
++        sampled_copy = window->internal->amcl_probe_copy;
++        if (sampled_copy) {
++            window->internal->amcl_probe_copy = 0;
++            SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO,
++                "AMCL_EGL event=sampled_copy id=%u attempt=%" SDL_PRIu64 " copy=%" SDL_PRIu64 " revision=%" SDL_PRIu64,
++                (unsigned int)window->id, window->internal->amcl_frame_attempts, sampled_copy, drawn_revision);
++        }
+     }
+     const SDL_WindowID window_id = window->id;
+     OPENHARMONY_AMCL_UpdatePresentedForeground();
+     window = SDL_GetWindowFromID(window_id);
+@@ -1227,55 +1341,131 @@
+         data->surface_state != OPENHARMONY_SURFACE_READY ||
+         data->amcl_surface_suspended || data->egl_surface == EGL_NO_SURFACE) {
+         return SDL_SetError("OpenHarmony: presented surface is unavailable");
+     }
++    if (data->amcl_drawable_revision != drawn_revision || data->amcl_unconfirmed_drawable || !drawn_ready) {
++        return OPENHARMONY_GLES_RequireRedraw(window, "replace-before-swap", EGL_SUCCESS);
++    }
++    /* System GL 的窗口缓冲可能不再是游戏实际写入的目标。即使 eglSwapBuffers 返回成功，
++     * 继续交换也会循环旧图。只在 SDL 仍持有原绑定且 owner 未变时尝试一次真实重绑。 */
++    if (videodata->amcl_nativegl_context && !OPENHARMONY_GLES_CurrentMatches(_this, window, context)) {
++        if (!context || !data->is_current || data->owner_thread != SDL_GetCurrentThreadID() ||
++            data->last_context != context || SDL_GL_GetCurrentWindow() != window) {
++            return SDL_SetError("OpenHarmony: stale swap has no matching context owner");
++        }
++        if (data->amcl_swap_rebound) {
++            return OPENHARMONY_GLES_MarkRendererFatal(window, "egl-current-repeated-mismatch");
++        }
++        if (!OPENHARMONY_GLES_MakeCurrent(_this, window, context)) {
++            window = SDL_GetWindowFromID(window_id);
++            if (!window || !window->internal || videodata->renderer_fatal ||
++                OPENHARMONY_GLES_IsRecoveryDeferred(window)) return false;
++            return OPENHARMONY_GLES_MarkRendererFatal(window, "egl-current-rebind-failed");
++        }
++        window = SDL_GetWindowFromID(window_id);
++        if (!window || !window->internal) return false;
++        if (!OPENHARMONY_GLES_CurrentMatches(_this, window, context)) {
++            return OPENHARMONY_GLES_MarkRendererFatal(window, "egl-current-rebind-mismatch");
++        }
++        window->internal->amcl_swap_rebound = true;
++        return OPENHARMONY_GLES_RequireRedraw(window, "current-mismatch", EGL_SUCCESS);
++    }
+     EGLint swap_error = EGL_SUCCESS;
+     result = OPENHARMONY_AMCL_ObservedSwap(_this, data, &swap_error);
+-    if (!result && (swap_error == EGL_BAD_SURFACE ||
+-                    swap_error == EGL_BAD_NATIVE_WINDOW)) {
+-        /* A BufferQueue can fail before the host publishes a new generation.
+-         * Force one full broker revalidation/rebuild and retry exactly once. */
+-        if (OPENHARMONY_AMCL_PreparePresentedWindow(
+-                _this, window, context, true)) {
++    window = SDL_GetWindowFromID(window_id);
++    if (!window || !window->internal) return false;
++    data = window->internal;
++    if (!result && !data->amcl_swap_rebuilt &&
++        (swap_error == EGL_BAD_SURFACE || swap_error == EGL_BAD_NATIVE_WINDOW)) {
++        data->amcl_swap_rebuilt = true;
++        /* 重建可在本次调用内完成，重绘必须留给应用。重复失败沿原终局上报，不无限重建。 */
++        if (OPENHARMONY_AMCL_PreparePresentedWindow(_this, window, context, true)) {
+             window = SDL_GetWindowFromID(window_id);
+-            if (!window || !window->internal) {
+-                return false;
+-            }
+-            data = window->internal;
+-            result = OPENHARMONY_AMCL_ObservedSwap(_this, data, &swap_error);
+-        } else if (OPENHARMONY_GLES_IsRecoveryDeferred(
+-                       SDL_GetWindowFromID(window_id))) {
++            if (!window || !window->internal) return false;
++            ++videodata->swap_fail;
++            return OPENHARMONY_GLES_RequireRedraw(window, "replace-after-error", swap_error);
++        } else if (OPENHARMONY_GLES_IsRecoveryDeferred(SDL_GetWindowFromID(window_id))) {
+             videodata->swap_fail++;
+             return false;
+         }
+-    }
+-    window = SDL_GetWindowFromID(window_id);
+-    if (!window || !window->internal) {
+-        return false;
+-    }
+-    data = window->internal;
++        window = SDL_GetWindowFromID(window_id);
++        if (!window || !window->internal) return false;
++        data = window->internal;
++    }
+     if (result) {
+         videodata->swap_ok++;
++        if (data->amcl_last_swap_presented) {
++            const bool resumed = data->amcl_waiting_for_redraw;
++            data->amcl_waiting_for_redraw = false;
++            data->amcl_swap_rebuilt = false;
++            data->amcl_swap_rebound = false;
++            /* 只写首帧、恢复及低频累计计数。独立于详细采样，日志不包含地址或图像。 */
++            if (videodata->amcl_nativegl_context &&
++                (sampled_copy || (resumed && data->amcl_frame_skips <= 4) || data->amcl_frame_attempts == 1 ||
++                 (data->amcl_frame_attempts & 2047u) == 0)) {
++                SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO,
++                    "AMCL_EGL event=window_swap id=%u gen=%" SDL_PRIu64 " revision=%" SDL_PRIu64
++                    " attempt=%" SDL_PRIu64 " copy=%" SDL_PRIu64 " accepted=%" SDL_PRIu64 " skipped=%" SDL_PRIu64
++                    " failures=%" SDL_PRIu64 " bind_failures=%" SDL_PRIu64 " requested=%d applied=%d resumed=%d",
++                    (unsigned int)window_id, data->amcl_generation, data->amcl_drawable_revision,
++                    data->amcl_frame_attempts, sampled_copy, videodata->presented_swap_success, data->amcl_frame_skips,
++                    videodata->swap_fail, videodata->makecurrent_fail,
++                    videodata->desired_swap_interval_valid ? videodata->desired_swap_interval : -1,
++                    data->has_swap_interval ? data->swap_interval : -1, (int)resumed);
++            }
++        }
+     } else {
+         videodata->swap_fail++;
+         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                      "OPENHARMONY_WINDOW schema=1 event=swap_fail role=presented id=%u config_id=%d generation=%" SDL_PRIu64 " egl_error=0x%x",
+                      (unsigned int)window->id, data->egl_config_id,
+                      data->amcl_generation, (unsigned int)swap_error);
+-        /* CONTEXT_LOST is immediately fatal; BAD_SURFACE/BAD_NATIVE_WINDOW
+-         * reached this block only after their single forced rebuild retry.
+-         * Every other final failure is fatal as well. */
++        /* 首次恢复未成功，或新表面绘制后仍失败，保留本次真实的驱动错误。 */
+         return OPENHARMONY_GLES_MarkRendererFatalWithError(window, "eglSwapBuffers", swap_error);
+     }
+ 
+     //OPENHARMONY_UnlockActivityMutex();
+ 
+     return result;
+ }
+ 
++/* SDL_SetHint 在写入线程同步通知。高 32 位是公开窗口 ID，低 32 位是复制序号。
++ * 忽略注册时重播的值、其它窗口及其它线程，不保存窗口指针，序号不参与任何恢复决策。 */
++static void SDLCALL OPENHARMONY_GLES_FrameSample(void *userdata, const char *name,
++                                               const char *previous, const char *value)
++{
++    (void)userdata;
++    (void)name;
++    if (!value || previous == value) return;
++    char *end = NULL;
++    const Uint64 tag = SDL_strtoull(value, &end, 10);
++    if (!end || *end || !(tag >> 32)) return;
++    SDL_Window *current = SDL_GL_GetCurrentWindow();
++    if (!current || current != SDL_GetWindowFromID((SDL_WindowID)(tag >> 32))) return;
++    SDL_WindowData *data = current->internal;
++    if (data && data->role == OPENHARMONY_WINDOW_PRESENTED && data->is_current &&
++        data->owner_thread == SDL_GetCurrentThreadID()) {
++        data->amcl_probe_copy = (Uint32)tag;
++    }
++}
++
+ bool OPENHARMONY_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
+ {
+-    return SDL_EGL_LoadLibrary(_this, path, EGL_DEFAULT_DISPLAY);
++    /* 从创建当前上下文的同一系统 EGL 解析一次，避免在帧循环内查找符号。 */
++    SDL_VideoData *video = (SDL_VideoData *)_this->internal;
++    const AmclGraphicsRuntimeV1 *runtime = AMCL_GraphicsRuntime();
++    OPENHARMONY_GLES_ClearDeferredBind();
++    video->amcl_nativegl_context = NULL;
++    if (runtime && SDL_strcmp(runtime->profile, "nativegl") == 0) {
++        video->amcl_nativegl_context = (void *(*)(void))runtime->eglProc("eglGetCurrentContext");
++        if (!video->amcl_nativegl_context) return SDL_SetError("OpenHarmony: missing EGL current context query");
++    }
++    if (!SDL_EGL_LoadLibrary(_this, path, EGL_DEFAULT_DISPLAY)) return false;
++    if (video->amcl_nativegl_context &&
++        !SDL_AddHintCallback("AMCL.frameProbe.copy", OPENHARMONY_GLES_FrameSample, NULL)) {
++        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "AMCL_EGL event=sample_link_unavailable");
++    }
++    return true;
+ }
+ 
+ bool OPENHARMONY_GLES_SetSwapInterval(SDL_VideoDevice *_this, int interval)
+ {
+@@ -1286,33 +1476,41 @@
+         return SDL_SetError("Late swap tearing currently unsupported");
+     }
+     SDL_VideoData *videodata = (SDL_VideoData *)_this->internal;
+     if (videodata->renderer_fatal) return SDL_SetError("OpenHarmony: renderer requires process restart");
+-    videodata->desired_swap_interval = interval;
+-    videodata->desired_swap_interval_valid = true;
+-
+     SDL_Window *current = SDL_GL_GetCurrentWindow();
+     if (!current || !current->internal) {
+-        return SDL_EGL_SetSwapInterval(_this, interval);
++        if (!SDL_EGL_SetSwapInterval(_this, interval)) return false;
++        videodata->desired_swap_interval = interval;
++        videodata->desired_swap_interval_valid = true;
++        return true;
+     }
+     SDL_WindowData *data = current->internal;
++    if (videodata->amcl_nativegl_context &&
++        !OPENHARMONY_GLES_CurrentMatches(_this, current, SDL_GL_GetCurrentContext())) {
++        return SDL_SetError("OpenHarmony: cannot apply interval to a different draw surface");
++    }
+     EGLint interval_error = EGL_SUCCESS;
+     if (SDL_EGL_SetSwapIntervalWithError(_this, interval, &interval_error)) {
++        videodata->desired_swap_interval = interval;
++        videodata->desired_swap_interval_valid = true;
+         data->has_swap_interval = 1;
+         data->swap_interval = interval;
+         return true;
+     }
+-    data->has_swap_interval = 0;
++    /* 应用失败不覆盖原成功值，也不在下次重建时重播已被主表面拒绝的请求。 */
+     if (OPENHARMONY_GLES_IsFatalContextError(interval_error)) {
+         return OPENHARMONY_GLES_MarkRendererFatalWithError(current, "eglSwapInterval-context-lost", interval_error);
+     }
+     if (data->role == OPENHARMONY_WINDOW_AUXILIARY_PBUFFER) {
+-        /* Some EGL implementations reject swap interval on a pbuffer. Keep the
+-         * requested value at device scope and replay it when the presented
+-         * surface first becomes current. */
++        /* pbuffer 不支持设置时仅保留待回放的意图。当前窗口的实际回读不借用它。 */
++        videodata->desired_swap_interval = interval;
++        videodata->desired_swap_interval_valid = true;
+         SDL_ClearError();
+         return true;
+     }
++    SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "AMCL_EGL event=interval_rejected requested=%d previous=%d error=0x%x",
++                interval, data->has_swap_interval ? data->swap_interval : -1, (unsigned int)interval_error);
+     return false;
+ }
+ 
+ /* 事务入口只返回原生错误，不派发关闭事件；resize 必须先保存两个 surface 才能通知终局。
+@@ -1375,23 +1573,22 @@
+ {
+     if (!_this || !_this->internal || !interval) {
+         return SDL_SetError("OpenHarmony: invalid swap interval query");
+     }
+-    SDL_VideoData *videodata = (SDL_VideoData *)_this->internal;
+     SDL_Window *current = SDL_GL_GetCurrentWindow();
+-    if (current && current->internal &&
+-        videodata->desired_swap_interval_valid) {
+-        /* The requested interval is device policy even when the bootstrap
+-         * pbuffer deferred applying it.  The presented surface replay is the
+-         * authoritative application point. */
+-        *interval = videodata->desired_swap_interval;
+-        return true;
+-    }
+-    return SDL_EGL_GetSwapInterval(_this, interval);
++    if (!current || !current->internal || !current->internal->has_swap_interval ||
++        !OPENHARMONY_GLES_CurrentMatches(_this, current, SDL_GL_GetCurrentContext())) {
++        *interval = 0;
++        return SDL_SetError("OpenHarmony: swap interval not confirmed for current surface");
++    }
++    /* SDL_EGL 的设备级缓存也可能来自辅助面。这里只报告当前表面成功应用过的值。 */
++    *interval = current->internal->swap_interval;
++    return true;
+ }
+ 
+ void OPENHARMONY_GLES_UnloadLibrary(SDL_VideoDevice *_this)
+ {
++    SDL_RemoveHintCallback("AMCL.frameProbe.copy", OPENHARMONY_GLES_FrameSample, NULL);
+     if (_this && _this->internal) {
+         SDL_VideoData *videodata = (SDL_VideoData *)_this->internal;
+         if (videodata->renderer_fatal) {
+             /* A cross-thread/current-surface failure cannot be safely torn
+@@ -1455,8 +1652,9 @@
+         videodata->requested_gl_selection_valid = false;
+         videodata->effective_gl_selection_valid = false;
+         videodata->desired_swap_interval_valid = false;
+     }
++    OPENHARMONY_GLES_ClearDeferredBind();
+     SDL_EGL_UnloadLibrary(_this);
+ }
+ 
+ #endif // SDL_VIDEO_DRIVER_OPENHARMONY
+--- a/src/video/openharmony/SDL_openharmonyopengl.h
++++ b/src/video/openharmony/SDL_openharmonyopengl.h
+@@ -56,8 +56,11 @@
+                                                 const char *operation);
+ /* AMCL 事务错误接口：先登记资源，再由调用点报告首个原生故障。 */
+ extern bool OPENHARMONY_GLES_IsFatalContextError(EGLint error);
+ extern bool OPENHARMONY_GLES_ContextBindingAllowed(SDL_VideoDevice *_this);
++extern void OPENHARMONY_GLES_ClearDeferredBind(void);
++extern bool OPENHARMONY_GLES_RetryDeferredBind(SDL_VideoDevice *_this, SDL_Window *window);
++extern bool OPENHARMONY_GLES_ConfirmCachedBinding(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context);
+ extern bool OPENHARMONY_GLES_MarkRendererFatalWithError(SDL_Window *window, const char *operation, EGLint error);
+ extern bool OPENHARMONY_GLES_ReplaySwapIntervalWithError(SDL_VideoDevice *_this, SDL_Window *window,
+                                                         bool fatal_on_failure, EGLint *egl_error);
+ extern bool OPENHARMONY_GLES_DestroyContext(SDL_VideoDevice *_this,
+--- a/src/video/openharmony/SDL_openharmonywindow.h
++++ b/src/video/openharmony/SDL_openharmonywindow.h
+@@ -95,8 +95,18 @@
+     bool is_current;
+     bool amcl_last_swap_presented; /* 实際呈现证据；EGL成功但暂缓时为false。 */
+ #ifdef SDL_VIDEO_OPENGL_EGL
+     EGLSurface egl_surface;
++    /* EGL 允许立即复用句柄。只有创建并提交新的绘制表面才递增，几何更新不换面。 */
++    Uint64 amcl_drawable_revision;
++    bool amcl_unconfirmed_drawable; /* 事件泵也能换面，首次绑定或要求重绘后才允许后续呈现。 */
++    Uint64 amcl_frame_attempts;
++    Uint64 amcl_frame_skips;
++    Uint64 amcl_probe_copy; /* 只关联当前窗口下一次交换，消费后清空。 */
++    bool amcl_waiting_for_redraw;
++    /* 正常换面不消耗故障恢复机会。绑定与表面各限一次，下一次成功呈现才重新允许。 */
++    bool amcl_swap_rebuilt;
++    bool amcl_swap_rebound;
+     /* AMCL：resize 在提交前同时拥有旧面和候选面。终局保留链持有整个 WindowData，
+      * 即使 SDL 核心释放 SDL_Window，也不会丢掉任一驱动句柄或第一次失败证据。 */
+     EGLSurface amcl_auxiliary_candidate;
+     EGLSurface amcl_auxiliary_current_surface;
+--- a/src/video/openharmony/SDL_openharmonyvideo.h
++++ b/src/video/openharmony/SDL_openharmonyvideo.h
+@@ -104,8 +104,10 @@
+     bool desired_swap_interval_valid;
+     int desired_swap_interval;
+     bool presented_input_active;
+     bool renderer_fatal;
++    /* 只在系统桌面 GL 的装载边界解析。查询本线程 EGL 绑定不读取像素、不提交 GPU 命令。 */
++    void *(*amcl_nativegl_context)(void);
+ 
+     /* Lifecycle counters are monotonic for one SDL video-device lifetime and
+      * are emitted only at lifecycle boundaries. */
+     Uint64 auxiliary_create_ok;

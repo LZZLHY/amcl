@@ -70,10 +70,10 @@ upstream        = https://github.com/MobileGL-Dev/MobileGL.git
 release_tag     = v26.11-alpha.2
 tag_object      = 3da3daf0736004c9fde2133e370dd20d4c8126be
 repo            = https://github.com/LZZLHY/MobileGL.git
-branch          = amcl/v26.11-alpha.2-ohos-geometry
-commit          = a44c60eba8e06623a9650dc8364e4fdbb061880b
+branch          = amcl/v26.11-alpha.2-ohos-target
+commit          = db19f719b57082df5831903c2417706187c120fe
 base_commit     = a54c7b49c9d89d7fe19ab6eaab1e5f0ef26c0ee1
-source_tree     = 1b43114ba0bba6e20f28fc858b23fe796082641d
+source_tree     = cef71d1d060645cb9f3c3b7529c387e3ac8cb6af
 # glslang 的两个 External 源码按照其 known_good.json 检出。
 spirv_tools_commit   = 33e02568181e3312f49a3cf33df470bf96ef293a
 spirv_headers_commit = 2a611a970fdbc41ac2e3e328802aed9985352dca
@@ -82,8 +82,8 @@ spirv_headers_commit = 2a611a970fdbc41ac2e3e328802aed9985352dca
 tl_expected_tag      = v1.3.1
 tl_expected_sha256   = 0788f7d544a2fdec1dd7a794e1e9863ad4cc6a8817982b6fd93fd98724b9fa19
 # 两份 ELF 的文件摘要来自同次构建；HAP 门禁再核对可装载内容。
-libmobilegl_stripped_sha256 = 16dc384cfd1f1a1f683daa5c9cab4f4d68a1515fe5bf98727abdc92ff3afc76f
-libmobilegl_unstripped_sha256 = ad86043feb76ad603135e355e9e697ab5abac0c8d523321594b44d2806b47b18
+libmobilegl_stripped_sha256 = 53c5f9711358104d8d084fc0977ede6a153869c2eaa6bbe94dfc2cfef100114a
+libmobilegl_unstripped_sha256 = ef411a4308ec97de91cbb94d4a96cb6d5413a5853d16d37eee02c27f05d00102
 
 # -----------------------------------------------------------------------------
 # [openal-soft] — 3D 音频库（OHAudio backend 通过 prebuilt/openal-soft/patches/ 注入）
@@ -455,13 +455,13 @@ libglapi_sha256   = (已废弃：shared-glapi=disabled 后 glapi 静态链入 li
 # SDL 主窗口和独立手柄共同固定到官方上游；原始和包内 ELF 各自锁定。
 # 活动输入见 prebuilt/sdl3/upstream，构建与验收入口见 prebuilt/sdl3/README.md。
 [sdl3-controller]
-version_string = SDL-d4593c2c-amcl-controller-6e6683b3b50272d3c1c2bdcf71e25635584096f0
+version_string = SDL-d4593c2c-amcl-controller-84cb81de34b69dae18796d94ff8c28cd7c901765
 commit         = d4593c2c1fe695b23d30c7302b6c55ee7003913f
-patchset_sha256 = d66147a4df53a6c209f114e555659becb9f45e50d856edd46a3e9560247a7a17
+patchset_sha256 = a447ace2c608259ffc32ac6b7b3ff9a1a7a64e6096827dbb827bc0451617bcfb
 size           = 1992856
-sha256         = 0697eeab4722fafe0a3ecf8a256eef255abb4c4051adf0f7127755957664fe6d
+sha256         = 7579f80ce05871cf88925c77415b29dfabb790e0319b8e605153c83edf34f6f7
 hap_size       = 1619600
-hap_sha256     = cf6b040dde1e4bcfeb3a08766f554f1eb02224478c138b507f6875f1e0725fff
+hap_sha256     = af27d608275d5bf5d6aecbb9684cf59ee04d65a7f8bc891d02d53b8938032a98
 
 [sdl3-native]
 upstream       = https://github.com/libsdl-org/SDL.git
@@ -469,12 +469,12 @@ repo           = https://github.com/libsdl-org/SDL.git
 branch         = main
 commit         = d4593c2c1fe695b23d30c7302b6c55ee7003913f
 abi_base       = 147a8ee32dbf9ac02f3794964490687b6bbda1bc   # release-3.4.14 = LWJGL 3.4.3 绑定所对齐的上游 release
-version_string = SDL-d4593c2c-amcl-window-6e6683b3b50272d3c1c2bdcf71e25635584096f0
-patchset_sha256 = b3b7160ca24ae0fef0409899e2a53590110418598c97419927995ca1a1fbabad
-size            = 2394464
-sha256          = afd25814862415830e56a401557a70662e52f2c02beed2696c48648ff4d98a3b
-hap_size        = 1971968
-hap_sha256      = 07a199cccb5beef135f5d8c73385f03e1781ff76f70ef918c419971af9e1d8d6
+version_string = SDL-d4593c2c-amcl-window-84cb81de34b69dae18796d94ff8c28cd7c901765
+patchset_sha256 = b10eeab8c512a3b940b201839f2a5df8f7fc9bc2ee318701c453ca4326611e8c
+size            = 2408880
+sha256          = cd5c5f69f381618a29d7b258183f3429a58aa4f2b054a55ac6b9399fec727c91
+hap_size        = 1978696
+hap_sha256      = 00d955f44aaf77f1045fc8d79e44f4b9f7e76279cf78800eebe312dcfcfb2190
 # 两库、JDK 视图和恢复模块绑定到同一份普通 HAP。旧基线和补丁编号见 prebuilt/sdl3/README.md。
 # 历史 fallback 的原作者 MetsukiMio 及 Co-authored-by 署名见 libsdl-org/SDL#13152。
 

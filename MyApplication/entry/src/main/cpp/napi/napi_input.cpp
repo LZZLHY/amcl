@@ -603,9 +603,8 @@ napi_value PhysicalPointerMotionTransaction(napi_env env,
             //
             // 密度由页面 aboutToAppear 无条件下发（display.densityPixels），
             // 未发布时返回 1.0，退化为旧行为而不是把坐标清零。
-            const double density = ohos_display_density();
-            (void)ohos_send_cursor_pos_checked(
-                decision.first * density, decision.second * density);
+            const auto point = amcl::input::MenuPointPx::FromArkUI(decision.first, decision.second, ohos_display_density());
+            (void)ohos_send_cursor_pos_checked(point.x, point.y);
             break;
         }
         case amcl::input::ArktsPhysicalMotionRoute::NativeMenuAbsoluteOwner:
@@ -1113,6 +1112,7 @@ napi_value PhysicalPointerWheelTransaction(napi_env env,
                 ? static_cast<uint64_t>(monotonicTimeNs) : 0u,
         };
         amcl::input::SurfaceInputGateTransaction gate;
+        if (ohos_menu_geometry_blocked() && !ohos_is_grabbed()) return amcl::napi::MakeBoolResult(env, true);
         (void)amcl::input::PlatformInputPhysicalWheelTransaction(
             x, y, precise, static_cast<bool>(gate), nullptr, identity);
     }

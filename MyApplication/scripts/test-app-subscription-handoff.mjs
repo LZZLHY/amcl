@@ -26,7 +26,7 @@ function preferences(){
   const source=fs.readFileSync(new URL('../entry/src/main/ets/pages/SoftwareUpdatePage.ets',import.meta.url),'utf8'),ast=compiler.createSourceFile('SoftwareUpdatePage.ets',source,compiler.ScriptTarget.Latest,true);
   const node=ast.statements.find(n=>n.name?.getText(ast)==='SoftwareUpdatePage'),method=['chooseChannel','syncConfirmedChannel'].map(name=>node.members.find(n=>n.name?.getText(ast)===name).getText(ast)).join('\n');
   const js=compiler.transpileModule('class Page {'+method+'}\nexports.Page=Page;',{compilerOptions:{module:compiler.ModuleKind.CommonJS,target:compiler.ScriptTarget.ES2020}}).outputText;
-  const exported={};vm.runInNewContext(js,{exports:exported,DistributionPolicy:{isStore:()=>false},ProductBuildProfile:{product:'sideload'}});
+  const exported={};vm.runInNewContext(js,{exports:exported,DistributionPolicy:{isStore:()=>false,isDesktopInstaller:()=>false,allowSideloadUpdates:()=>true},ProductBuildProfile:{product:'sideload'}});
   const page=new exported.Page();Object.assign(page,{preferences:new p.Manager(f.context),channel:'stable',generation:0,channelSelectionGeneration:0,importing:false,checking:false,developerInstalled:false,check(){}});
   await page.chooseChannel('stable');assert.equal(p.values.get('appUpdateChannelRevision'),1,'explicit reaffirmation also supersedes the old completion');
   assert.equal(p.persisted().get('appUpdateChannel'),'stable');assert.equal(p.persisted().get('appUpdateChannelRevision'),1);
@@ -65,7 +65,7 @@ function preferences(){
   const node=ast.statements.find(n=>n.name?.getText(ast)==='SoftwareUpdatePage');
   const methods=['chooseChannel','syncConfirmedChannel','onPageShow','onPageHide'].map(name=>node.members.find(n=>n.name?.getText(ast)===name).getText(ast)).join('\n');
   const js=compiler.transpileModule('class Page {'+methods+'}\nexports.Page=Page;',{compilerOptions:{module:compiler.ModuleKind.CommonJS,target:compiler.ScriptTarget.ES2020}}).outputText;
-  const exported={};vm.runInNewContext(js,{exports:exported,DistributionPolicy:{isStore:()=>false},ProductBuildProfile:{product:'sideload'},UpdateChecker:{automaticAllowed:()=>true},SideloadUpdateService:{get:()=>({needsAttention:()=>false})}});
+  const exported={};vm.runInNewContext(js,{exports:exported,DistributionPolicy:{isStore:()=>false,isDesktopInstaller:()=>false,allowSideloadUpdates:()=>true},ProductBuildProfile:{product:'sideload'},UpdateChecker:{automaticAllowed:()=>true},SideloadUpdateService:{get:()=>({needsAttention:()=>false})}});
   const page=new exported.Page();Object.assign(page,{preferences:manager,context:{},channel:'stable',generation:0,channelSelectionGeneration:0,visible:true,importing:false,checking:false,developerInstalled:false,developerExitRequested:false,check(){},applyTheme(){}});
   const choosing=page.chooseChannel('preview');for(let i=0;i<3;i++)await Promise.resolve();page.onPageHide();page.onPageShow();
   assert.equal(page.channel,'stable','return before flush still exposes only confirmed baseline');gate.resolve();p.gate(undefined);await choosing;

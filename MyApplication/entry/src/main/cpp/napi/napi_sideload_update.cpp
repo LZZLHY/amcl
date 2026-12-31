@@ -1,6 +1,6 @@
 /**
  * sideload HDC的NAPI桥。启动等待真实bind/私有接入就绪，所有操作放异步worker。
- * 不重定向进程stdio，不接触网页登录令牌或签名密码；设备安装事实由启动恢复服务核验。
+ * 签名请求另有独占内存任务，不与 HDC 命令共享参数。设备安装事实由启动恢复服务核验。
  */
 #include "napi_sideload_update.h"
 #include <string>
@@ -8,6 +8,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <vector>
+#include <new>
 #include <unistd.h>
 #include "../jvm/update_install_lease.h"
 
@@ -20,10 +22,79 @@ extern "C" int amcl_hdc_core_stop();
 extern "C" int amcl_hdc_core_probe_port(int);
 extern "C" int amcl_hdc_core_pow(const char*, const char*, int, char*, size_t, uint64_t);
 extern "C" uint64_t amcl_hdc_core_next_pow();
+extern "C" size_t amcl_sideload_signing_request(const uint8_t*, size_t, uint8_t*, size_t, bool);
 #endif
 
 namespace amcl::napi {
 namespace {
+// 请求可能含解密后的密钥材料，禁止使用通用命令参数、日志或持久文件。完成回调包括排队失败都擦除副本。
+struct SigningWork {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::vector<uint8_t> input;
+    std::vector<uint8_t> reply;
+    size_t written = 0;
+    static void Erase(std::vector<uint8_t>& buffer) {
+        volatile uint8_t* p = buffer.data();
+        for (size_t i = 0; i < buffer.size(); ++i) p[i] = 0;
+    }
+    ~SigningWork() { Erase(input); Erase(reply); }
+};
+
+// 一个进程只并行处理一次签名或大包检查。调用不持有 UI 线程或 NAPI 对象指针。
+void ExecuteSigning(napi_env, void* data) {
+    auto* job = static_cast<SigningWork*>(data);
+#if defined(AMCL_ENABLE_SIDELOAD_UPDATE) && AMCL_ENABLE_SIDELOAD_UPDATE
+    static std::mutex signer;
+    std::lock_guard<std::mutex> guard(signer);
+    job->written = amcl_sideload_signing_request(job->input.data(), job->input.size() - 1,
+        job->reply.data(), job->reply.size(), AMCL_UPDATE_TRIAL != 0);
+#endif
+    SigningWork::Erase(job->input);
+}
+
+// 只回传同一任务的内存结果。底层异常不包含 argv、文件名、工具原始异常或材料内容。
+void FinishSigning(napi_env env, napi_status status, void* data) {
+    std::unique_ptr<SigningWork> job(static_cast<SigningWork*>(data));
+    if (env == nullptr) return;
+    napi_value result = nullptr;
+    if (status == napi_ok && job->written > 0 && job->written <= job->reply.size() &&
+        napi_create_string_utf8(env, reinterpret_cast<const char*>(job->reply.data()), job->written, &result) == napi_ok) {
+        napi_resolve_deferred(env, job->deferred, result);
+    } else {
+        napi_create_string_utf8(env, "{\"error\":true,\"failureReason\":\"Native signer unavailable\"}", NAPI_AUTO_LENGTH, &result);
+        napi_resolve_deferred(env, job->deferred, result);
+    }
+    if (job->work != nullptr) napi_delete_async_work(env, job->work);
+}
+
+napi_value SignRequest(napi_env env, napi_callback_info info) {
+    size_t argc = 2, length = 0, copied = 0;
+    napi_value args[2]{}, promise = nullptr, name = nullptr;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1 ||
+        napi_get_value_string_utf8(env, args[0], nullptr, 0, &length) != napi_ok ||
+        length == 0 || length > 4 * 1024 * 1024) {
+        napi_throw_type_error(env, nullptr, "Invalid signing request");
+        return nullptr;
+    }
+    std::unique_ptr<SigningWork> job(new (std::nothrow) SigningWork);
+    if (!job || napi_create_promise(env, &job->deferred, &promise) != napi_ok) {
+        napi_throw_error(env, nullptr, "Signing worker unavailable");
+        return nullptr;
+    }
+    job->input.resize(length + 1);
+    job->reply.resize(512 * 1024);
+    if (napi_get_value_string_utf8(env, args[0], reinterpret_cast<char*>(job->input.data()), length + 1, &copied) != napi_ok ||
+        copied != length || napi_create_string_utf8(env, "AMCLSigning", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_async_work(env, nullptr, name, ExecuteSigning, FinishSigning, job.get(), &job->work) != napi_ok ||
+        napi_queue_async_work(env, job->work) != napi_ok) {
+        FinishSigning(env, napi_generic_failure, job.release());
+    } else {
+        job.release();
+    }
+    return promise;
+}
+
 /** 文件租约令牌只属于取得它的当前 PID；fork 子进程不能借旧 JS token 释放父 owner。 */
 struct FileLeaseOwner { pid_t pid; std::shared_ptr<amcl::UpdateInstallReadLease> lease; };
 std::mutex fileLeaseMutex;
@@ -188,6 +259,7 @@ void registerSideloadUpdateNapi(napi_env env, napi_value exports) {
     const napi_property_descriptor properties[] = {
         {"configureSideloadInstallRoot", nullptr, ConfigureRoot, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sideloadInstallClockTicks", nullptr, ClockTicks, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"sideloadSigningRequest", nullptr, SignRequest, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"acquireSideloadFileLease", nullptr, AcquireFileLease, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"releaseSideloadFileLease", nullptr, ReleaseFileLease, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"startSideloadHdc", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},

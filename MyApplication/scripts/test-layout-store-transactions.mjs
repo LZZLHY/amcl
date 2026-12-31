@@ -6,6 +6,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import { fixture as transportFixture } from './lib/game-layout-fixture.mjs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 import { loadActionComponent } from './lib/unified-actions-fixture.mjs';
 import { verifySkillCases } from './lib/skill-business-check.mjs';
@@ -614,4 +616,43 @@ test('R2：不支持子摇杆导入拒绝，旧原文保留供导出；预览can
   review.reviewedJson = JSON.stringify(f.user('替换原文', p => { p.controls[0].xPct = .91; }));
   const saved = await f.store.commitReviewedImport(review.reviewId);
   assert.equal(saved.name, '冻结坐标'); assert.equal(saved.controls[0].xPct, .31);
+});
+
+test('布局文件只在全部 UTF-8 字节交付后成功，零进展时不分享旧缓存', async () => {
+  const f=transportFixture();
+  try {
+    const io=f.disk.kitFs, original=io.writeSync, root=f.disk.context.filesDir, target=root+'/export.json';
+    const store=f.owner.store;
+    await store.init(f.disk.context);
+    const profile=await store.createProfile('玩家布局');
+    const json=store.exportToJson(profile.name);
+    let shown=0, sharedPath='';
+    const Page=loadActionComponent('entry/src/main/ets/pages/LayoutListPage.ets','LayoutListPage',{
+      methods:['catalogSkill_','doExport','doShare'],dependencies:{
+        commons:f.owner.load('commons/src/main/ets/utils/AtomicFileWriter.ets'),
+        'entry/ProductInputProfile':{ProductInputProfile:{supportsTouchLayouts:()=>true}},
+        '../launcherskill/LayoutDraftAccess':{},'../launcherskill/LauncherSkillBus':{LauncherSkillBus:{awaitingUser(){}}},
+        '@kit.CoreFileKit':{fileIo:io,picker:{DocumentSaveOptions:class{},DocumentViewPicker:class{async save(){return [target];}}},
+          fileUri:{getUriFromPath:p=>(sharedPath=p)}},
+        '@kit.ShareKit':{systemShare:{SharedData:class{},ShareController:class{async show(){shown++;}},
+          SelectionMode:{SINGLE:1},SharePreviewMode:{DETAIL:1}}}
+      }});
+    const page=Object.assign(new Page(),{store,getAbilityContext:()=>({cacheDir:root}),importPageMounted:true,importPageGeneration:0});
+    const args={name:profile.name,layoutId:profile.profileId,revision:profile.profileRevision??1};
+    // 故意在多字节字符边界内截断，续写必须按字节推进。
+    io.writeSync=(fd,data)=>original(fd,data.slice(0,91));
+    assert.equal((await page.catalogSkill_('exportControlLayout',args)).saved,true);
+    assert.equal((await page.catalogSkill_('shareControlLayout',args)).surface,'systemShare');
+    for (const file of [target,sharedPath]) {
+      const saved=fs.readFileSync(file,'utf8');
+      assert.equal(saved,json);assert.ok(store.analyzeImport(saved).ok);
+    }
+    for (const fault of [()=>0,()=>{throw Error('synthetic disk failure');}]) {
+      io.writeSync=fault;
+      assert.equal((await page.catalogSkill_('exportControlLayout',args)).state,'failed');
+      assert.equal((await page.catalogSkill_('shareControlLayout',args)).state,'failed');
+      assert.equal(shown,1);
+      assert.equal(fs.readFileSync(sharedPath,'utf8'),json);
+    }
+  } finally { f.disk.close(); }
 });

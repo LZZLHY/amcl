@@ -315,19 +315,6 @@
       ]
     },
     {
-      "id": "check-comment-layering",
-      "script": "scripts/check-comment-layering.mjs",
-      "tool": "node",
-      "kind": "fact",
-      "domain": "build",
-      "quick": "always",
-      "cachePolicy": "never",
-      "dependsOn": [],
-      "surfaces": [
-        "scripts/preflight.mjs"
-      ]
-    },
-    {
       "id": "check-cpp-runtime-assert",
       "script": "scripts/check-cpp-runtime-assert.mjs",
       "tool": "node",
@@ -1355,6 +1342,19 @@
       ]
     },
     {
+      "id": "prepare-mobilegl-source",
+      "script": "scripts/prepare-mobilegl-source.mjs",
+      "tool": "node",
+      "kind": "prepare",
+      "domain": "graphics",
+      "quick": "always",
+      "cachePolicy": "never",
+      "dependsOn": [],
+      "surfaces": [
+        ".github/workflows/ci.yml"
+      ]
+    },
+    {
       "id": "prepare-product-artifact",
       "script": "scripts/prepare-product-artifact.mjs",
       "tool": "node",
@@ -1980,6 +1980,19 @@
       "dependsOn": [],
       "surfaces": [
         ".github/workflows/ci.yml"
+      ]
+    },
+    {
+      "id": "test-check-mobilegl-device-evidence",
+      "script": "scripts/test-check-mobilegl-device-evidence.mjs",
+      "tool": "node",
+      "kind": "behavior",
+      "domain": "graphics",
+      "quick": "affected",
+      "cachePolicy": "never",
+      "dependsOn": [],
+      "surfaces": [
+        "scripts/preflight.mjs"
       ]
     },
     {

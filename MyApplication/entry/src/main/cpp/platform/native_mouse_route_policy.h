@@ -5,6 +5,17 @@
 
 namespace amcl::input {
 
+/** 菜单指针统一在组件局部物理像素交接。只有 ArkUI 提供 vp，原生鼠标与触摸镜像已是 px。
+ * 此处不处理游戏分辨率或 GUI 比例，后者分别属于渲染映射和游戏自己的窗口接口。 */
+struct MenuPointPx {
+    double x;
+    double y;
+    static MenuPointPx FromArkUI(double localVpX, double localVpY, double density) {
+        return {localVpX * density, localVpY * density};
+    }
+    static MenuPointPx FromXComponent(double xPx, double yPx) { return {xPx, yPx}; }
+};
+
 enum class NativeMouseSampleKind : uint8_t {
     Move = 0,
     ButtonEdge = 1,

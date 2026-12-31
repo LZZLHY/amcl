@@ -2792,7 +2792,11 @@
   {
     "name": "openUpdateSource",
     "domain": "softwareUpdate",
-    "description": "打开正版发布页、系统本地HAP选择器或原先挂起的更新流程。",
+    "verification": {
+      "owner": "entry/src/main/ets/pages/SoftwareUpdatePage.ets",
+      "test": "scripts/test-launcher-runtime-skills.mjs"
+    },
+    "description": "打开正式发布页、本地 HAP 选择器或未完成的更新。仅 default 可用 privateTrial 定位定向测试入口，授权码和确认均由本人操作。",
     "args": [
       {
         "name": "source",
@@ -2802,7 +2806,8 @@
         "enum": [
           "officialReleasePage",
           "localPackage",
-          "previousAttempt"
+          "previousAttempt",
+          "privateTrial"
         ]
       }
     ],
@@ -2874,6 +2879,13 @@
         },
         "require": [],
         "example": {}
+      },
+      {
+        "args": { "source": "privateTrial" },
+        "when": { "state": "needsUser" },
+        "expect": { "reason": "trialCodeInput" },
+        "require": [],
+        "example": {}
       }
     ],
     "examples": {
@@ -2891,6 +2903,9 @@
       },
       {
         "source": "localPackage"
+      },
+      {
+        "source": "privateTrial"
       }
     ],
     "requiredOutput": {

@@ -58,12 +58,14 @@ try:
         cpp/'jvm/runtime_bootstrap_contract.h',cpp/'jvm/hap_native_provider_contract.h',cpp/'jvm/game_process_exit_core.h',cpp/'input/input_state_core.cpp',
         root/'JavaApp/src/com/amcl/launcher/GameGuiBridge.java',root/'JavaApp/test/net/minecraft/client/Minecraft.java',
         root/'scripts/lib/game-gui-observation-host.cpp',root/'scripts/lib/game-gui-observation-test-io.h']
+    window_fixture=[root/'JavaApp/test/com/mojang/blaze3d/platform/Window.java',*sorted((root/'JavaApp/test/org/lwjgl/sdl').glob('*.java'))]
+    sources.extend([cpp/'platform/window_adoption.h',cpp/'platform/drawable_review_abi.h',*window_fixture])
     receipt['inputs']=[identity(file) for file in sources]
     receipt['jdk']={'module':identity(dll),'release':identity(jdk/'release'),'jni':identity(jdk/'include/jni.h')}
     receipt['compiler']=identity(cl)
     classes=build/'classes';old_classes=build/'old-classes';classes.mkdir();old_classes.mkdir()
     run('javac-current',[str(jdk/'bin/javac.exe'),'-encoding','UTF-8','-source','8','-target','8','-d',str(classes),
-        str(root/'JavaApp/src/com/amcl/launcher/GameGuiBridge.java'),str(root/'JavaApp/test/net/minecraft/client/Minecraft.java')])
+        str(root/'JavaApp/src/com/amcl/launcher/GameGuiBridge.java'),str(root/'JavaApp/test/net/minecraft/client/Minecraft.java'),*map(str,window_fixture)])
     # 固定被诊断过的真实原生产字节；独立浅克隆也能复现，不依赖维护者Git历史。
     # Manifest核验失败明确停止，不能修改旧源码或以模板生成同步参考模型。
     reference=build/'reference';(reference/'jvm').mkdir(parents=True);(reference/'platform').mkdir()
@@ -81,7 +83,7 @@ try:
     receipt['reference']={'commit':frozen['sourceRef'],'manifest':identity(frozen_root/'manifest.json'),
         'gui':identity(reference/'jvm/game_gui_bridge.cpp'),'java':identity(reference/'GameGuiBridge.java')}
     run('javac-old-helper',[str(jdk/'bin/javac.exe'),'-encoding','UTF-8','-source','8','-target','8','-d',str(old_classes),
-        str(reference/'GameGuiBridge.java'),str(root/'JavaApp/test/net/minecraft/client/Minecraft.java')])
+        str(reference/'GameGuiBridge.java'),str(root/'JavaApp/test/net/minecraft/client/Minecraft.java'),*map(str,window_fixture)])
     # Core 的真实 L2 held reader 依赖生产 mapper；补完整强链接，不以 weak/noop 或假映射替代。
     native=[root/'scripts/lib/game-gui-observation-host.cpp',cpp/'platform/render_scale.cpp',cpp/'input/input_state_core.cpp',cpp/'input/adapters/backend_keymaps.cpp',
         cpp/'input/amcl_input_host_descriptor.cpp',cpp/'input/input_interaction_order.cpp',cpp/'input/delivery/control_delivery.cpp']
@@ -99,7 +101,8 @@ try:
             'if errorlevel 1 exit /b %errorlevel%\n'+subprocess.list2cmdline(command)+'\nexit /b %errorlevel%\n',encoding='utf-8')
         receipt[kind+'Compile']=command;run('compile-'+kind,['cmd.exe','/d','/c',str(cmd)],folder)
         receipt[kind+'Executable']=identity(executable)
-    for mode,kind,cp in [('reference','reference',classes),('async-exit','async',classes),('live','async',classes),('old-helper','async',old_classes)]:
+    for mode,kind,cp in [('reference','reference',classes),('async-exit','async',classes),('live','async',classes),
+                         ('old-helper','async',old_classes),('window','async',classes)]:
         scene=build/('case-'+mode);scene.mkdir();text=run(mode,[str(build/('binary-'+kind)/'gui-observation.exe'),mode,str(dll),str(cp),str(scene),str(os.getpid())],timeout=25)
         loaded=re.search(r'^LOADED_JVM (.+)$',text,re.MULTILINE)
         if not loaded or identity(loaded.group(1).strip())!=receipt['jdk']['module']:raise RuntimeError('actual loaded JVM module mismatch')

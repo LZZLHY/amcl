@@ -9,6 +9,15 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import testNapi from 'libentry.so';
 import { SideloadFiles } from './SideloadFiles';
 
+/** 本机 daemon 的授权失败只保留分类。系统说明可能含主机或设备信息，不能复制到活动账本。 */
+class DebugAuthorizationError extends Error {
+  refused: boolean;
+  constructor(refused: boolean) {
+    super(refused ? '设备未授予本次调试连接权限' : '等待确认本次调试连接');
+    this.refused = refused;
+  }
+}
+
 export class SideloadConnection {
   /**
    * 本设备系统授权窗实际保留180秒；旧12秒窗口会先关闭host，使用户稍后允许已失效请求。
@@ -18,14 +27,21 @@ export class SideloadConnection {
   private static readonly AUTHORIZATION_WAIT_MS: number = 190000;
   private hostPort: number = 0;
   private devicePort: number = 10178;
+  private verifiedPort: number = 0;
+  /** 仅用于报告同一进程内本次复验是否沿用了已授权通道，不持久化信任。 */
+  reusedChannel: boolean = false;
   private root: string;
   private checking: Promise<string> | undefined = undefined;
   private udid: string = '';
   private closing: boolean = false;
+  /** 这里只跟踪发起端确认系统信任的窗口。只有这段等待可在取消时提前停止本应用 host。 */
+  private connecting: boolean = false;
   /** 可公开诊断的候选来源，不包含设备身份或授权材料。 */
   discoveryMethod: string = 'known-port';
   /** 记录原生发现接口抛错的累计次数；回退仍可继续，但不能把ABI缺失或调用失败静默吞掉。 */
   discoveryFailures: number = 0;
+  /** 最近一次挑战的安全分类。只有实际文件、UDID 均匹配时才可标为已验证。 */
+  trustResult: string = 'unknown';
 
   constructor(root: string) {
     this.root = root;
@@ -60,7 +76,11 @@ export class SideloadConnection {
   }
 
   private async checkOnce(): Promise<string> {
+    const previousHost = this.hostPort;
+    const previousUdid = this.udid;
     this.udid = '';
+    this.reusedChannel = false;
+    this.trustResult = 'unknown';
     // 优先询问实时端口，只有发现服务不可用时才尝试上次经信任验证的端口。
     // 发现不能代替授权，后面仍以完整 HDC 握手和随机文件往返确认本设备。
     let discovered = 0;
@@ -83,10 +103,15 @@ export class SideloadConnection {
     const local = this.root + '/connection-' + nonce + '.txt';
     let channelReady = false;
     try {
-      await this.command(['tconn', '127.0.0.1:' + this.devicePort], false);
+      // 连接和文件挑战分享同一时间预算。握手等待本人确认后，不能再重等一个完整授权窗口。
+      const deadline = testNapi.downloadSteadyTime() + SideloadConnection.AUTHORIZATION_WAIT_MS;
+      // 签名前和安装前都要复验。已经验证的同一私有 host 可以先做新挑战，避免无条件 tconn
+      // 使“仅本次信任”失效。未启动、换端口、已关闭或断开的旧会话都不能靠缓存通过。
+      let existing = previousHost > 0 && previousHost === this.hostPort &&
+        this.verifiedPort === this.devicePort && previousUdid.length === 64;
+      if (!existing) await this.connectDaemon();
       // tconn返回可能早于daemon完成信任握手；以实际随机文件往返收敛，不能把返回0当作已连接。
-      const deadline = Date.now() + SideloadConnection.AUTHORIZATION_WAIT_MS;
-      while (!this.closing && Date.now() < deadline) {
+      while (!this.closing && testNapi.downloadSteadyTime() < deadline) {
         try {
           await this.command(['shell', 'printf ' + SideloadFiles.quote(nonce + '\\n') + ' > ' + SideloadFiles.quote(remote)]);
           // 关闭可能发生在Native shell等待中；返回后不能再启动最长180秒的file命令。
@@ -96,7 +121,17 @@ export class SideloadConnection {
           if (fs.accessSync(local) && fs.statSync(local).size <= 4096 && fs.readTextSync(local).trim() === nonce) {
             channelReady = true; break;
           }
-        } catch (_) { /* 握手尚未完成时有限等待，仍须真实文件证明，旧数据不能放行。 */ }
+        } catch (error) {
+          // E000002 表示系统还在等确认。E000003 已结束本次授权，继续打 shell 只会重复拒绝。
+          if (error instanceof DebugAuthorizationError) {
+            if (error.refused) throw error;
+            this.trustResult = 'pending';
+          } else if (existing && !this.closing && testNapi.downloadSteadyTime() < deadline) {
+            // 仅在同一更新尚未重新建连时允许一次接续，不因拒绝或等待信任重复打扰。
+            existing = false;
+            await this.connectDaemon();
+          }
+        }
         if (this.closing) break;
         await new Promise<void>((resolve): void => { setTimeout(resolve, 500); });
       }
@@ -109,16 +144,32 @@ export class SideloadConnection {
       const udid = SideloadConnection.parseUdid(fs.readTextSync(local));
       await this.command(['shell', 'rm -f ' + SideloadFiles.quote(remote)]);
       if (this.closing) throw new Error('调试连接检查已取消');
+      if (previousUdid.length > 0 && udid !== previousUdid) throw new Error('复验设备不一致');
       this.udid = udid;
+      this.verifiedPort = this.devicePort;
+      this.reusedChannel = existing;
+      this.trustResult = 'verified';
       SideloadFiles.write(this.root + '/connection-port.json', JSON.stringify({ schema: 1, port: this.devicePort }));
       return this.udid;
-    } catch (_) {
+    } catch (error) {
+      if (error instanceof DebugAuthorizationError && error.refused) {
+        this.trustResult = 'refused';
+        throw new Error('系统未授权本次调试连接（E000003）。请关闭旧的调试提示，打开开发者选项确认无线调试已开启，返回后确认新请求');
+      }
+      if (!this.closing && !channelReady && this.trustResult === 'pending') this.trustResult = 'timeout';
       throw new Error(channelReady ? '调试通道已连接，但设备标识查询失败，请重新检查' :
         '尚未完成调试连接验证，请允许设备上的调试提示后重新检查');
     } finally {
       if (fs.accessSync(local)) fs.unlinkSync(local);
       // 只清理本次挑战文件；检查失败时不再等待第二个网络超时。
     }
+  }
+
+  /** 只在本机回环地址建立新的调试会话，取消仅影响正在使用的私有 host。 */
+  private async connectDaemon(): Promise<void> {
+    this.connecting = true;
+    try { await this.command(['tconn', '127.0.0.1:' + this.devicePort], false); }
+    finally { this.connecting = false; }
   }
 
   /** TCP探测仅确认本机端口可达，仍须后续握手、随机文件和UDID验证才算连接完成。 */
@@ -151,6 +202,7 @@ export class SideloadConnection {
     const command = argv.concat(args).join('\t');
     const code = privateOutputPath === undefined ? await testNapi.runSideloadHdcCommand(command) :
       await testNapi.runSideloadHdcCommand(command, privateOutputPath);
+    if (code === -10 || code === -11) throw new DebugAuthorizationError(code === -10);
     if (code !== 0) throw new Error('更新连接执行失败：' + code);
   }
 
@@ -177,11 +229,16 @@ export class SideloadConnection {
     } finally { if (fs.accessSync(result)) fs.unlinkSync(result); }
   }
 
-  /** 先等待检查退出，再停止本应用host；不关闭系统无线调试或其他电脑的会话。 */
+  /** 等待本人授权时取消只停止本应用私有 host。文件和安装命令仍须先收敛，不操作系统开关。 */
   async close(): Promise<void> {
     this.closing = true;
+    const stopped = this.connecting && this.hostPort > 0;
+    if (stopped) await testNapi.stopSideloadHdc();
     if (this.checking !== undefined) await this.checking.catch((): string => '');
-    await testNapi.stopSideloadHdc();
+    if (!stopped) await testNapi.stopSideloadHdc();
     this.hostPort = 0;
+    this.verifiedPort = 0;
+    this.reusedChannel = false;
+    this.udid = '';
   }
 }

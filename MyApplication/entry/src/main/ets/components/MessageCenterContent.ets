@@ -49,6 +49,7 @@ export struct MessageCenterContent {
   @Prop panel: boolean = false
   @Prop @Watch('visibleChanged_') hostVisible: boolean = true
   onClose: () => void = () => {}
+  onLoginRequested?: () => void
   @State messages: AppMessage[] = []
   @State loaded: boolean = false
   @State private loadingError: string = ''
@@ -112,6 +113,16 @@ export struct MessageCenterContent {
   private async detailAction_(item:MessageRule,action:string):Promise<void>{
     this.closeDetail_();
     try{
+      // 只能由玩家点击固定操作。消息正文和外部参数绝不进入认证请求。
+      if(action==='primary'&&item.action==='microsoftLogin'){
+        if(!this.service_().same(item)||AppStorage.get<boolean>('appInForeground')!==true)return;
+        try{await this.service_().act(item,action);}catch(_){this.networkText_='阅读记录未能保存';}
+        if(!this.service_().same(item)||AppStorage.get<boolean>('appInForeground')!==true)return;
+        AppStorage.setOrCreate<number>('amclPlayerLoginIntent',Date.now());
+        if(this.panel){if(this.onLoginRequested)this.onLoginRequested();else this.onClose();}
+        else this.getUIContext().getRouter().back();
+        return;
+      }
       if(action==='primary'&&!await takeAction(this.context,this.getUIContext(),item))throw new Error('unavailable');
       await this.service_().act(item,action);
       this.messages=getAppMessageStore().list();

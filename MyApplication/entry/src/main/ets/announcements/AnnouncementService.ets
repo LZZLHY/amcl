@@ -17,7 +17,7 @@ import { MessageLifecycle } from './MessageLifecycle';
 import { downloadFeed, eventReport, subscribe } from './AnnouncementTransport';
 import { UpgradePolicy } from './UpgradePolicy';
 import { MessageFeed, MessageOptions, MessageUsage, MessageRule, LocalAudience, MessageReceipt, qualified, canPresent, displayed,
-  getReceipt, parseMessages, titleOf, bodyOf, recordOpen, MESSAGE_PREFIX, DAY_MS } from './MessageRules';
+  getReceipt, parseMessages, titleOf, bodyOf, recordOpen, MESSAGE_PREFIX, DAY_MS, loginReminder, LOGIN_REMINDER_ID } from './MessageRules';
 
 class MessageCache {
   etag: string = '';
@@ -38,6 +38,8 @@ export class AnnouncementService {
   }
   readonly upgrade:UpgradePolicy=new UpgradePolicy();
   private context?:common.UIAbilityContext;
+  // 升级策略只依赖产品和已确认的渠道。提醒记录损坏时不以默认选项代替用户选择。
+  private policyContext?:common.UIAbilityContext;
   private pref?:PreferenceManager;
   private usage:MessageUsage=new MessageUsage();
   private cache:MessageCache=new MessageCache();
@@ -55,12 +57,38 @@ export class AnnouncementService {
   private settingsRevision:number=0;
   private paused:boolean=false;
   private freshInstall:boolean=false;
+  private loginKind_:string='';
+  /** 主页传入本地迁移类别，不向清单、回执、订阅或日志传递账号状态。 */
+  syncLoginReminder(kind:string):void {
+    const changed=this.loginKind_!==kind;
+    this.loginKind_=kind;
+    if(!this.context)return;
+    const first=this.recordLoginStart_();
+    if(changed||first)this.project().catch(()=>{});
+  }
+  private recordLoginStart_():boolean {
+    if(!this.loginKind_||!this.context||MessageLifecycle.suppressed())return false;
+    const now=Date.now(),at=this.usage.loginFirstAt??0;
+    if(Number.isSafeInteger(at)&&at>0&&at<=now)return false;
+    this.usage.loginFirstAt=now;
+    try{this.save();}catch(_){this.usage.loginFirstAt=at;return false;}
+    return true;
+  }
+  /** 展示、入箱和详情使用同一份即时规则。登录完成立即失效，不需要等下一轮网络刷新。 */
+  private activeMessages_(now:number):MessageRule[]{
+    if(!this.context)return [];
+    const usable=this.usable();
+    const items=usable?this.feed.items.slice():[];
+    const hint=loginReminder(this.feed,this.audience,this.usage,this.loginKind_,now,usable);
+    if(hint)items.push(hint);
+    return items;
+  }
   private audience:LocalAudience=new LocalAudience();
   private updateAudience():void {
     const a=new LocalAudience();
     a.product=ProductBuildProfile.storeChannel?'store':ProductBuildProfile.product==='desktop'?'desktop':'sideload';
     a.test=ProductBuildProfile.product==='default';
-    a.version=UpdateChecker.currentVersionName();a.code=UpdateChecker.currentVersionCode();
+    a.version=UpdateChecker.currentVersionName();a.releaseKind=UpdateChecker.installedKind(a.version);a.code=UpdateChecker.currentVersionCode();
     a.channel=ProductBuildProfile.storeChannel?'stable':this.pref?.appUpdateChannel ?? 'stable';
     a.device=DeviceProfile.isPhone()?'phone':DeviceProfile.isTablet()?'tablet':'desktop';
     a.api=deviceInfo.sdkApiVersion;
@@ -77,10 +105,11 @@ export class AnnouncementService {
     if(this.context)return;
     this.pref=new PreferenceManager(ctx);
     this.updateAudience();
+    if (!this.policyContext) { this.upgrade.initialize(ctx); this.policyContext=ctx; }
     const file=ctx.filesDir+'/amcl-message-usage.json';
     if(fs.accessSync(file)){
       const u=JSON.parse(fs.readTextSync(file)) as MessageUsage;
-      if(!u.seed || !u.options || !Array.isArray(u.receipts) || !Array.isArray(u.dialogs) || !Array.isArray(u.finishIds) ||
+      if(typeof u.seed!=='string' || !u.seed || !u.options || !Array.isArray(u.receipts) || !Array.isArray(u.dialogs) || !Array.isArray(u.finishIds) ||
         !Number.isSafeInteger(u.opens) || u.opens<0) throw new Error('本机提醒记录不可读');
       this.usage=u;
     }else{
@@ -103,7 +132,7 @@ export class AnnouncementService {
     } else if (this.sub.cancelPending || !this.sub.secret) {
       this.usage.options.system = false;
     }
-    this.context=ctx;this.upgrade.initialize(ctx);
+    this.context=ctx;
   }
   private save():void {
     if(!this.context)throw new Error('提醒尚未就绪');
@@ -186,18 +215,37 @@ export class AnnouncementService {
   }
   /** 只在真实可交互首页消费冷启动或长后台返回，init 重试不会增加次数。 */
   enter(ctx:common.UIAbilityContext,game:boolean):boolean {
-    this.initialize(ctx);this.updateAudience();
-    const fresh=MessageLifecycle.consume(Date.now(),this.feed.settings.returnMinutes,game);
-    if(fresh){
-      recordOpen(this.usage,this.audience.version,Date.now());
-      this.snoozed=false;this.presentId='';
-    }
-    this.silent=MessageLifecycle.suppressed();
-    const games=MessageLifecycle.gameCount(ctx).count;
-    if(fresh||this.usage.games!==games){this.usage.games=games;this.save();}
     this.paused=game;
-    if(!game)this.refresh(false).catch(()=>{});
-    return fresh;
+    try {
+      this.initialize(ctx);this.updateAudience();
+      const fresh=MessageLifecycle.consume(Date.now(),this.feed.settings.returnMinutes,game);
+      if(fresh){
+        recordOpen(this.usage,this.audience.version,Date.now());
+        this.snoozed=false;this.presentId='';
+      }
+      this.silent=MessageLifecycle.suppressed();
+      this.recordLoginStart_();
+      const games=MessageLifecycle.gameCount(ctx).count;
+      if(fresh||this.usage.games!==games){this.usage.games=games;this.save();}
+      if(!game)this.refresh(false).catch(()=>{});
+      return fresh;
+    } catch (_) {
+      // 不能确认消息偏好时暂停内容、统计和订阅，首页仍保留重试计时器和签名撤回检查。
+      this.context=undefined;
+      this.networkRound++;
+      if(!game)this.policyOnly_().catch(()=>{});
+      return false;
+    }
+  }
+  private async policyOnly_():Promise<void>{
+    const ctx=this.policyContext;
+    if(!ctx || ProductBuildProfile.storeChannel || !this.pref)return;
+    this.updateAudience();
+    const a=this.audience;
+    const current=():boolean=>!this.context && !this.paused && AppStorage.get<boolean>('appInForeground')===true &&
+      this.pref?.appUpdateChannel===a.channel;
+    // 没有已持久化的分流种子，只接受适用全量规则，不重新抽取分组。
+    if(current())await this.upgrade.refresh(ctx,a,'',false,current);
   }
   setPaused(value:boolean):void{this.paused=value;}
   /** 只消费账本确认成功的会话，按活动去重，不从退出码猜测成功。 */
@@ -212,7 +260,13 @@ export class AnnouncementService {
     return this.allows() && age>=0 && age<DAY_MS && this.feed.settings.enabled;
   }
   async refresh(force:boolean):Promise<void> {
-    if(!this.context)return;
+    if (!this.context && this.policyContext) {
+      try { this.initialize(this.policyContext); } catch (_) { await this.policyOnly_(); }
+    }
+    if(!this.context) {
+      if(force)throw new Error('本机提醒记录不可用');
+      return;
+    }
     this.updateAudience();
     const a=this.audience, now=Date.now();
     const settings=this.settingsRevision;
@@ -267,8 +321,9 @@ export class AnnouncementService {
         const known=this.usage.receipts.find((v:MessageReceipt):boolean=>v.id===saved.action.payload);
         if(known)known.read=saved.read;
       }
-      if(this.usable()){
-        for(const r of this.feed.items){
+      const activeItems=this.activeMessages_(now);
+      {
+        for(const r of activeItems){
           if(!qualified(r,this.audience,this.usage,this.feed.settings,now) || (!r.keep&&!this.usage.options.inboxOnly))continue;
           const receipt=getReceipt(this.usage,r);
           const entry:AppMessage={id:MESSAGE_PREFIX+r.id,kind:AppMessageKind.INFO,title:titleOf(r,en),body:bodyOf(r,en),
@@ -283,7 +338,7 @@ export class AnnouncementService {
         if(!current&&previous.some((m:AppMessage):boolean=>m.action.type===AppMessageActionType.OPEN_ANNOUNCEMENT&&m.action.payload===receipt.id))
           receipt.hidden=true;
       }
-      for(const r of this.feed.items){
+      for(const r of activeItems){
         if(!first.includes(MESSAGE_PREFIX+r.id))continue;
         const receipt=getReceipt(this.usage,r);
         if(!receipt.delivered&&r.style==='inbox')displayed(this.usage,r,now);
@@ -297,8 +352,7 @@ export class AnnouncementService {
     this.projected=job.catch(()=>{});return job;
   }
   find(id:string):MessageRule|null {
-    if(!this.usable())return null;
-    const r=this.feed.items.find((item:MessageRule):boolean=>item.id===id);
+    const r=this.activeMessages_(Date.now()).find((item:MessageRule):boolean=>item.id===id);
     return r&&qualified(r,this.audience,this.usage,this.feed.settings,Date.now())?r:null;
   }
   /** ArkUI 可为 @State 生成代理，比较完整的本地快照，不依赖 JS 引用恰好相同。 */
@@ -307,9 +361,9 @@ export class AnnouncementService {
     return live!==null && (live===r||JSON.stringify(live)===JSON.stringify(r));
   }
   next():MessageRule|null{
-    if(!this.usable()||this.silent||this.paused||this.snoozed||this.presentId)return null;
+    if(this.silent||this.paused||this.snoozed||this.presentId)return null;
     const now=Date.now();
-    const items=this.feed.items.filter((r:MessageRule):boolean=>canPresent(r,this.audience,this.usage,this.feed.settings,now));
+    const items=this.activeMessages_(now).filter((r:MessageRule):boolean=>canPresent(r,this.audience,this.usage,this.feed.settings,now));
     items.sort((a:MessageRule,b:MessageRule):number=>b.priority-a.priority||b.start-a.start||a.id.localeCompare(b.id));
     return items.length ? items[0] : null;
   }
@@ -332,6 +386,7 @@ export class AnnouncementService {
     }
   }
   private report(r:MessageRule,event:string):void {
+    if(r.id===LOGIN_REMINDER_ID)return;
     if(this.usage.options.statistics&&this.online()&&!this.audience.test&&!ProductBuildProfile.storeChannel)eventReport(r.id,event).catch(()=>{});
   }
   async act(r:MessageRule,action:string):Promise<void>{

@@ -78,7 +78,7 @@
           "entry/src/main/cpp/input/input_latency_client.h": "95ebe47f992f619b82351883ec2909551d4960ec0b2e44eb86798a384c1933d4",
           "prebuilt/lwjgl2/ohos-backend/amcl_lwjgl2_gamepad.c": "d21a0b0819b03a01d219f30f53a3e07417e03eda7620b2f995952916dce7b57b",
           "entry/src/main/cpp/platform/gamepad_reader.h": "c4686cc4b0ce4ec99f903e924a433cb097dda8db1abbbc07625dea247672fb4e",
-          "entry/src/main/cpp/platform/desktop_host_api.h": "b098eb39179d9f84815a3c738e59be1aa7933103515afb51250eb43c9b0079d3",
+          "entry/src/main/cpp/platform/desktop_host_api.h": "f38e4993bf8a41b92535b559917d446a91156b2bb8c5efc226a35590056eff9f",
           "entry/src/main/cpp/platform/gamepad_topology.h": "a0931969ebf9a341252c3f00070a0c5279aff4a3c2d46aca3cc6357b2d53eff5"
 
         },

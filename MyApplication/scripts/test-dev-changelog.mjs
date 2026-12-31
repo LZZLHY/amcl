@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { releasePlan, readSerial, sourceRelease, writeRelease } from './app-release-version.mjs';
 import { createHostTestScope } from './lib/host-test-lifecycle.mjs';
 import { checkDevelopmentChangelog as check, LABELS, DUPLICATE_RECORDS } from './check-dev-changelog.mjs';
 
@@ -111,4 +112,37 @@ test('真实 CLI 成功与失败退出码可靠，参数和读失败不会成为
   for (const args of [['--unknown'], ['--file'], ['--file', path.join(scope.directory, 'absent.md')]]) {
     assert.equal(invoke(args).status, 1);
   }
+});
+
+test('三段过渡、四段同号正式、跳号和下一轮流水以生产基线为准',()=>{
+  const base={versionName:'1.0.9',releaseKind:'stable',versionCode:1001272,serial:1001272};
+  const bridge=releasePlan(base,1001400,'stable');
+  assert.equal(bridge.versionName,'1.0.10');assert.throws(()=>releasePlan(base,1001400,'preview'));
+  const test=releasePlan(bridge,1001410,'preview'),final=releasePlan(bridge,1001410,'stable');
+  assert.equal(test.versionName,'1.0.11.10');assert.equal(test.versionCode,1001400);
+  assert.equal(test.tag,'v1.0.11.10-beta');assert.equal(final.tag,'v1.0.11.10');
+  assert.equal(final.versionName,test.versionName);assert.equal(final.versionCode,1001410);
+  assert.equal(releasePlan(final,1001412,'preview').versionName,'1.0.12.2');
+  assert.equal(releasePlan(final,1002610,'preview','1.1.0').versionName,'1.1.0.1200');
+  for(const invalid of [()=>releasePlan(test,1001500,'stable'),()=>releasePlan(bridge,1001400,'preview'),
+    ()=>releasePlan(bridge,1001410,'preview','1.0.10'),()=>releasePlan(bridge,1001410,'preview','1.0.12'),
+    ()=>releasePlan({...bridge,versionCode:1001399},1001410,'stable')])assert.throws(invalid);
+});
+
+test('实际日志和编译常量一起冻结，源码变化后拒绝旧流水重新打包',()=>{
+  const scope=createHostTestScope('release-version-'),dir=scope.directory;
+  for(const file of ['AppScope/app.json5','commons/src/main/ets/common/Constants.ets','docs/CHANGELOG.md']){
+    fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});
+    fs.copyFileSync(path.join(root,file),path.join(dir,file));
+  }
+  const serial=readSerial(original);
+  const base={versionName:'1.0.10',versionCode:serial-60,serial:serial-60,releaseKind:'stable'};
+  for(const kind of ['preview','stable']){
+    const plan=releasePlan(base,serial,kind);
+    writeRelease(plan,dir);
+    assert.deepEqual(sourceRelease(dir),{versionName:'1.0.11.60',versionCode:plan.versionCode,
+      releaseKind:kind,serial,baseSerial:serial-60});
+  }
+  fs.writeFileSync(path.join(dir,'docs/CHANGELOG.md'),insert(row(max+1)));
+  assert.throws(()=>sourceRelease(dir),/流水/);
 });

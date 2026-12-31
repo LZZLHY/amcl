@@ -525,7 +525,7 @@ for (const operation of ['get', 'orientation', 'bars']) {
 }
 
 /** 从真实页面AST取唯一产品控制面入参，保留真实暂停箭头函数；不重写或复制其控制流。 */
-function pageSurfaceProps() {
+function pageSurfaceProps(restartApi) {
   const source = fs.readFileSync(path.join(root, 'entry/src/main/ets/pages/McGamePage.ets'), 'utf8');
   const tree = compiler.createSourceFile('McGamePage.ets', source, compiler.ScriptTarget.Latest, true);
   const calls = [];
@@ -540,13 +540,15 @@ function pageSurfaceProps() {
   const result = compiler.transpileModule(input, {compilerOptions:{target:compiler.ScriptTarget.ES2020},reportDiagnostics:true});
   assert.equal((result.diagnostics ?? []).filter(item => item.category === compiler.DiagnosticCategory.Error).length, 0);
   const module = {exports:{}};
-  new Function('module', 'getImeActivationGate', result.outputText)(module, () => ({isActive:()=>false}));
+  // 仅替换进程宿主查询。页面仍执行真实的手机判定，包装层必须保留它传给控制面的值。
+  new Function('module', 'getImeActivationGate', 'phoneGameRestartApi', result.outputText)(
+    module, () => ({isActive:()=>false}), () => restartApi);
   return module.exports;
 }
 
 /** 执行真实产品包装build。平台绘制只作为边界，收到的props直接交给现有真实GameControls方法夹具。 */
 async function exerciseProductSurface(source, loseFocus = false,
-  selection = ProductRuntimePolicy.resolve('universal','phone',26,'auto',true)) {
+  selection = ProductRuntimePolicy.resolve('universal','phone',26,'auto',true), restartApi = 26) {
   const store = makeStore(), controls = gameControls(store), frontendStates = [];
   // 设置回调同时通知实体持键恢复。保留真实辅助方法，让无持键的触屏会话走生产早退。
   const page = subject('entry/src/main/ets/pages/McGamePage.ets',
@@ -558,7 +560,7 @@ async function exerciseProductSurface(source, loseFocus = false,
     sessionHost:{setFrontendState(lease, active, windowId) {
       assert.equal(lease, page.frontendLease); assert.equal(windowId, 9); frontendStates.push(active);
     }}});
-  const props = pageSurfaceProps();
+  const props = pageSurfaceProps(restartApi);
   const compiled = compiler.transpileModule('class Surface {\n' + method(source, 'build') + '\n}\nmodule.exports=Surface;',
     {compilerOptions:{target:compiler.ScriptTarget.ES2020},reportDiagnostics:true});
   assert.equal((compiled.diagnostics ?? []).filter(item => item.category === compiler.DiagnosticCategory.Error).length, 0);
@@ -570,6 +572,7 @@ async function exerciseProductSurface(source, loseFocus = false,
   // 前端投影为false也必须穿过真实两层组件，不能被子组件默认true掩盖。
   page.pageInputActive=false; Object.assign(surface,props.call(page)); surface.build();
   assert.equal(received.at(-1).pageActive,false,'产品包装必须透传页面停用投影');
+  assert.equal(received.at(-1).sharedPhone, restartApi > 0, '产品包装必须透传手机共享进程状态');
   page.pageInputActive=true; Object.assign(surface,props.call(page)); surface.build();
   await controls.instance.openEditor();
   assert.deepEqual(frontendStates,[false],'编辑暂停必须抵达页面Host资格');
@@ -592,6 +595,7 @@ check('真实产品包装：编辑期间失焦，取消不误恢复页面Host资
 // 对真实包装源码各撤去一个必要端口，必须因对应行为断言失败；负控不改磁盘源。
 for (const [pattern,message] of [
   [/pageActive:\s*this\.pageActive\s*,/, '产品包装必须透传页面停用投影'],
+  [/sharedPhone:\s*this\.sharedPhone\s*,/, '产品包装必须透传手机共享进程状态'],
   [/onInputPause:\s*this\.onInputPause\s*,?/, '编辑暂停必须抵达页面Host资格'],
 ]) {
   const withdrawn = productSurfaceSource.replace(pattern,'');
@@ -623,15 +627,15 @@ function renderEditorOverlay(controls,mobileInputAvailable=false) {
   return {settings,panels,layouts};
 }
 
-for (const [device,api,interaction,allowLiveResolution] of [
-  ['phone',26,'auto',true],
-  ['tablet',26,'auto',true],
-  ['2in1',26,'touch',false],
-  ['2in1',20,'auto',false],
+for (const [device,api,interaction,allowLiveResolution,restartApi] of [
+  ['phone',26,'auto',true,26],
+  ['tablet',26,'auto',true,0],
+  ['2in1',26,'touch',false,0],
+  ['2in1',20,'auto',false,0],
 ]) {
   const selection=ProductRuntimePolicy.resolve('universal',device,api,interaction,true);
   assert.equal(selection.input.acceptDirectTouchInGame,true);
-  const controls=await exerciseProductSurface(productSurfaceSource,false,selection);
+  const controls=await exerciseProductSurface(productSurfaceSource,false,selection,restartApi);
   assert.equal(controls.allowLiveResolution,allowLiveResolution,'真实包装必须按设备传递本局分辨率资格');
   controls.palette={}; controls.compWidth=800; controls.compHeight=500;
   await controls.openEditor();

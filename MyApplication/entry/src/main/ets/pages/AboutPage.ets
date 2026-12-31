@@ -31,7 +31,7 @@ import { common, ConfigurationConstant, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ThemeColors, ThemeMode, resolveTheme, resolveIsDark } from 'commons';
-import { APP_VERSION, APP_REPO_URL, AUTHOR_EMAIL, QQ_GROUP_ID } from 'commons';
+import { APP_REPO_URL, AUTHOR_EMAIL, QQ_GROUP_ID } from 'commons';
 import { BRAND_DISCLAIMER } from 'commons';
 import { AppIconName } from 'commons';
 import { formatBytes } from 'commons';
@@ -136,10 +136,10 @@ struct AboutPage {
   private applyUpdateResult_(res: UpdateCheckResult): void {
     if (!res.ok || res.manifest === null) return
     const channel=this.prefManager.appUpdateChannel
-    if((res.manifest.updateChannel ?? 'stable')!==channel) return
+    if((UpdateChecker.selectedChannel(res.manifest))!==channel) return
     this.prefManager.rememberAppUpdate(ProductBuildProfile.product,channel,res.manifest.versionCode,
       UpdateChecker.targetKey(res.manifest,ProductBuildProfile.product))
-    this.hasUpdate=res.hasUpdate
+    this.hasUpdate=res.hasUpdate && !UpdateChecker.isStableReturn(res.manifest)
   }
 
   private applyTheme_(): void {
@@ -211,7 +211,7 @@ struct AboutPage {
       }
       this.applyUpdateResult_(res)   // 同步红点 + 持久化 latestSeen
       if (!res.hasUpdate || res.manifest === null) {
-        this.safeToast_(res.error || '已是最新版本 v' + APP_VERSION)
+        this.safeToast_(res.error || '已是最新版本 v' + UpdateChecker.currentLabel())
         return
       }
       this.showUpdateDialog_(res.manifest)
@@ -228,7 +228,7 @@ struct AboutPage {
    * 因此对新旧 update.json 都能渲染（见 AMCL-web/CHANGELOG-SPEC.md 第四节）。
    */
   private showUpdateDialog_(m: UpdateManifest): void {
-    if((m.updateChannel ?? 'stable')!==this.prefManager.appUpdateChannel) return
+    if((UpdateChecker.selectedChannel(m))!==this.prefManager.appUpdateChannel) return
     if (!this.pageVisible || this.updateDialogCtrl_ !== null || !UpdatePromptPresenter.claim(this.updatePresenterOwner)) {
       this.pendingUpdate = m; UpdatePromptPresenter.defer(this.updatePresenterOwner, (): void => {
         if (this.pageVisible && this.pendingUpdate !== undefined) { const pending = this.pendingUpdate; this.pendingUpdate = undefined; this.showUpdateDialog_(pending); }
@@ -240,19 +240,21 @@ struct AboutPage {
       let ctrl: CustomDialogController = new CustomDialogController({
         builder: UpdateDialog({
           theme: this.theme,
-          newVersion: m.versionName.length > 0 ? m.versionName : m.tag,
-          currentVersion: UpdateChecker.currentVersionName() || APP_VERSION,
+          newVersion: m.versionName.length > 0 ? UpdateChecker.targetLabel(m) : m.tag,
+          currentVersion: UpdateChecker.currentLabel(),
           title: UpdateChecker.isStableReturn(m) ? '返回正式版' : '',
           releaseDate: m.date,
           sizeLabel: m.sizeBytes > 0 ? formatBytes(m.sizeBytes) : '',
           mandatory: m.mandatory,
           entries: UpdateChecker.displayEntries(m),
           showChangelogEntry: true,
-          actionLabel: UpdateChecker.isStableReturn(m) ? '返回此正式版' : '立即更新',
-          selfUpdateParams: { manifest: m, autoStart: true },
+          actionLabel: DistributionPolicy.isDesktopInstaller() ? '前往官网下载直装包' :
+            (UpdateChecker.isStableReturn(m) ? '返回此正式版' : '立即更新'),
+          sourceLabel: DistributionPolicy.isDesktopInstaller() ? 'AMCL 官网 · 已签名 APP' : 'GitHub 发布',
+          selfUpdateParams: DistributionPolicy.allowSideloadUpdates() ? { manifest: m, autoStart: true } : undefined,
           onDismissGuardReady: (guard: () => boolean): void => { allowDismiss = guard; },
           onExitGuardReady: (exit: () => boolean): void => { this.exitPresentedUpdate = exit; },
-          showManualDownload: true,
+          showManualDownload: DistributionPolicy.allowSideloadUpdates(),
           onManualDownload: (): void => {
             this.closeUpdateDialog_()
             this.openUrl_(m.url.length > 0 ? m.url : APP_REPO_URL)
@@ -262,7 +264,7 @@ struct AboutPage {
             this.openUrl_(m.url.length > 0 ? m.url : APP_REPO_URL)
           },
           onLater: () => {
-            this.prefManager.deferAppUpdate(ProductBuildProfile.product,m.updateChannel ?? 'stable',UpdateChecker.targetKey(m,ProductBuildProfile.product))
+            this.prefManager.deferAppUpdate(ProductBuildProfile.product,UpdateChecker.selectedChannel(m),UpdateChecker.targetKey(m,ProductBuildProfile.product))
             // hasUpdate/latestSeenVersionCode 保留，红点不会因延后消失。
             this.closeUpdateDialog_()
           },
@@ -273,7 +275,7 @@ struct AboutPage {
         }),
         autoCancel: !m.mandatory,
         onWillDismiss: (action: DismissDialogAction): void => { if (allowDismiss()) action.dismiss(); },
-        cancel: (): void => { this.prefManager.deferAppUpdate(ProductBuildProfile.product,m.updateChannel ?? 'stable',UpdateChecker.targetKey(m,ProductBuildProfile.product)); this.updateDialogCtrl_ = null; UpdatePromptPresenter.release(this.updatePresenterOwner) },
+        cancel: (): void => { this.prefManager.deferAppUpdate(ProductBuildProfile.product,UpdateChecker.selectedChannel(m),UpdateChecker.targetKey(m,ProductBuildProfile.product)); this.updateDialogCtrl_ = null; UpdatePromptPresenter.release(this.updatePresenterOwner) },
         customStyle: true,
         alignment: DialogAlignment.Center,
       })
@@ -314,7 +316,7 @@ struct AboutPage {
   }
 
   /** 后台/设置往返仅发布显示事实，不销毁连续更新。真正离页取消迟到检查请求。 */
-  onPageShow(): void { this.bindSkill_(); this.applyTheme_();  this.allowDebug = GameRunAdmission.isAllowed(); this.hasPendingUpdate = !DistributionPolicy.isStore() && SideloadUpdateService.get(this.context).needsAttention(); this.pageVisible = true; if (this.pendingUpdate !== undefined) { const pending = this.pendingUpdate; this.pendingUpdate = undefined; this.showUpdateDialog_(pending) } }
+  onPageShow(): void { this.bindSkill_(); this.applyTheme_();  this.allowDebug = GameRunAdmission.isAllowed(); this.hasPendingUpdate = DistributionPolicy.allowSideloadUpdates() && SideloadUpdateService.get(this.context).needsAttention(); this.pageVisible = true; if (this.pendingUpdate !== undefined) { const pending = this.pendingUpdate; this.pendingUpdate = undefined; this.showUpdateDialog_(pending) } }
   onPageHide(): void { this.pageVisible = false; this.exitUpdateForRoute_(); setTimeout((): void => { this.exitUpdateForRoute_(); }, 0) }
   aboutToDisappear(): void { LauncherSkillBus.unbind('about',this);
     this.checkGeneration++; this.pageVisible = false; if (UpdatePromptPresenter.owns(this.updatePresenterOwner)) this.exitPresentedUpdate(); this.closeUpdateDialog_(); UpdatePromptPresenter.forget(this.updatePresenterOwner)
@@ -336,7 +338,7 @@ struct AboutPage {
   }
 
   /** 读取已装包的名称。包信息查询失败时，使用与构建配置同步的版本名。 */
-  private readonly installedVersionName: string = UpdateChecker.currentVersionName() || APP_VERSION;
+  private readonly installedVersionName: string = UpdateChecker.currentLabel();
 
   /** 只在默认开发包读取安装码，独立于预览版名称。 */
   private readonly installedVersionCode: number = ProductBuildProfile.product === 'default'
@@ -385,7 +387,7 @@ struct AboutPage {
       title: '更新日志', value: '查看版本变化', theme: this.theme,
       controlId: 'about-changelog', onAction: (): void => { this.openChangelog_(); }
     })
-    if (this.hasPendingUpdate && !DistributionPolicy.isStore()) {
+    if (this.hasPendingUpdate && DistributionPolicy.allowSideloadUpdates()) {
       SettingsDivider({ theme: this.theme })
       SettingsValueRow({
         title: '上次更新', value: '查看进度或恢复', theme: this.theme,

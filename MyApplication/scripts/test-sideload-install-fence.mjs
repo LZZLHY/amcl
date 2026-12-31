@@ -30,10 +30,14 @@ const fenceModule=load('entry/src/main/ets/sideload/InstallFence.ets',{'@kit.Cor
 const {InstallFence}=fenceModule;
 const identity={installId:'a'.repeat(32),ownerAttemptId:'b'.repeat(32),nonce:'c'.repeat(32),bundleName:'com.amcl.launcher',product:'sideload',beforeVersionCode:1,beforeUid:42,
   versionCode:2,expectedPayloadIdentity:'d'.repeat(40),signedPath:base+'/sideload-update/tasks/'+ 'e'.repeat(32)+'/signed.hap',signedSha256:'f'.repeat(64),protocol:2};
+// 直接执行生产时钟检查。平台替身仅提供受控的设备文件、时钟读数与 HDC 结果。
+const actualEvidence=load('entry/src/main/ets/sideload/BmTerminalEvidence.ets',{
+ './SideloadInstallProtocol':protocol,'@kit.ArkTS':{util:{TextDecoder:{create:(encoding,opt)=>({decodeToString:b=>new TextDecoder(encoding,opt).decode(b)})}}}});
 const {SideloadInstallExecutor:Executor}=load('entry/src/main/ets/sideload/SideloadInstallExecutor.ets',{
-  '@kit.CoreFileKit':{fileIo},'@kit.ArkTS':{util:{generateRandomUUID:()=> 'e'.repeat(32)}},'libentry.so':{default:{}},'./SideloadConnection':{},'./SideloadFiles':files,
+  '@kit.BasicServicesKit':{systemDateTime:{TimeType:{ACTIVE:1,STARTUP:0},getUptime:()=>10000}},
+  '@kit.CoreFileKit':{fileIo},'@kit.ArkTS':{util:{generateRandomUUID:()=> 'e'.repeat(32),TextDecoder:{create:(enc,opt)=>({decodeToString:b=>new TextDecoder(enc,opt).decode(b)})}}},'libentry.so':{default:{}},'./SideloadConnection':{},'./SideloadFiles':files,
   '@kit.CryptoArchitectureKit':{cryptoFramework:{createMd:()=>{const parts=[];return{async update(input){mdUpdateCalls++;if(input.data.byteLength===0)throw new Error('HCF rejects empty DataBlob');parts.push(Buffer.from(input.data));},async digest(){return{data:new Uint8Array(createHash('sha256').update(Buffer.concat(parts)).digest())};}};}}},
-  './UpdateInstallGate':{UpdateInstallGate:class{acquire(){gateAcquireCount++;if(gateFailure)throw new Error('game shared lease active');}release(){gateReleaseCount++;}}},'./InstallFence':fenceModule,'./BmTerminalEvidence':{},'./SideloadInstallProtocol':protocol});
+  './UpdateInstallGate':{UpdateInstallGate:class{acquire(){gateAcquireCount++;if(gateFailure)throw new Error('game shared lease active');}release(){gateReleaseCount++;}}},'./InstallFence':fenceModule,'./BmTerminalEvidence':actualEvidence,'./SideloadInstallProtocol':protocol});
 const connection={async check(){commandCount++;throw new Error('offline');},async close(){},async command(){commandCount++;}};
 // arm刚持久后断电：新Executor没有内存certificate，但Preparing仍是未安排执行请求的证明。
 let fence=new InstallFence(base);fence.arm(identity);assert.equal(fence.preparing(identity),true);
@@ -99,5 +103,57 @@ transfer=Buffer.alloc(65536);assert.equal(await snapshotExecutor.readSnapshot(id
 // 此目录由本测试独占创建，只有本测试接收件；保留其他宿主/设备证据。
 assert(fs.realpathSync(realReceiveRoot).startsWith(fs.realpathSync(workspaceTempRoot())+path.sep),'cleanup stays within verified host test root');
 fs.rmSync(realReceiveRoot,{recursive:true,force:true});realReceiveRoot=undefined;
+{
+ const marker=(word,n)=>'10.110 321 321 I C01123/BMSTool: [main.cpp(main:'+n+')]bm exec '+word+'\n';
+ const start=marker('start',21),end=marker('end',24),log=start+end;
+ const row=JSON.stringify({installId:identity.installId,nonce:identity.nonce,bmPid:321,startTicks:1000,clockTicks:100});
+ async function verify({target={...identity,versionCode:1001273},prior='',post=log,proc=row,output='AMCL_CLOCK:read:0',faults=0,missing=false,cancel=false,short=0,corrupt=false}={}) {
+  const current={assertCurrent(){if(cancel&&calls.help)throw Error('fixture-cancelled');},assertForeground(){}};
+  const calls={help:0,read:0};
+  const source={'clock-process.json':proc,'clock-before.log':prior,'clock-axis.log':post};
+  const connection={async command(args,target,dest){
+   const shell=args[0]==='shell';
+   if(shell&&!args[1].startsWith('cat ')){
+    assert.equal(++calls.help,1);assert(args[1].includes('clock-calibration.sh'));assert(!args[1].includes('install -r'));
+    if(/^AMCL_CLOCK:read:[02]$/.test(output)){
+     for(const value of Object.values(source))output+=':'+Buffer.byteLength(value)+':'+createHash('sha256').update(value).digest('hex');
+     if(corrupt)output=output.slice(0,-1);
+    }
+    disk.set(dest,output);return;
+   }
+   if(!shell){assert.equal(args[0],'file');assert.equal(args[1],'recv');}
+   const which=path.basename(shell?args[1].slice(5,-1):args[2]);assert(Object.hasOwn(source,which));
+   if(which==='clock-axis.log' && (++calls.read<=faults || missing))throw Error('disconnected');
+   const bytes=Buffer.from(source[which]);
+   disk.set(shell?dest:args[3],which==='clock-axis.log'&&calls.read<=short?bytes.subarray(0,-1):bytes);
+  }};
+  const real=new Executor(base,connection);
+  return {basis:await real.verifyClock(target,current,'/tmp/fixture',base),calls};
+ }
+ const stable={...identity,versionCode:1001272,targetVersionName:'1.0.9'};
+ const oldFormat=log.replaceAll('/BMSTool','/bm/BMSTool');
+ assert.equal((await verify({target:stable,post:oldFormat})).basis,'');
+ for(const post of [log,oldFormat.replaceAll('.110 ','.110123 '),oldFormat.replaceAll(': [main',': [ABC] [main'),oldFormat.replaceAll('\n','\r\n')]){
+  await assert.rejects(verify({target:stable,post}),err=>err.kind==='preparation'&&err.message.includes('目标版本无法核实'));
+ }
+ assert.equal((await verify({target:{...stable,targetVersionName:'1.0.10-pre1'}})).basis,'');
+ const retry=await verify({short:1});assert.equal(retry.calls.help,1);assert.equal(retry.calls.read,2);
+ await assert.rejects(verify({short:2}),/接收不完整或与设备原件不符/);
+ await assert.rejects(verify({corrupt:true}),/长度或摘要无效/);
+ const valid=await verify({prior:log,post:log+log,faults:1});
+ assert.equal(valid.basis,'');assert.equal(valid.calls.help,1);assert.equal(valid.calls.read,2);
+ for (const [spec,msg] of [[{prior:log,post:log},/新的系统安装日志/],[{prior:'old\n',post:log},/基线已变化/],
+  [{prior:log.replace('start','other'),post:log},/基线已变化/],
+  [{post:start,output:'AMCL_CLOCK:read:2'},/起止/],[{post:''},/新的系统安装日志/],[{post:'x'.repeat(65536)},/长度或摘要/],
+  [{proc:''},/系统安装进程记录/],[{proc:'malformed'},/进程记录无法解析/],[{proc:row.replace('321','322')},/来源或格式/],
+  [{output:'AMCL_CLOCK:read:1'},/采集系统安装日志/],[{output:'AMCL_CLOCK:help:63'},/采集系统安装日志基线/],
+  [{output:'AMCL_CLOCK:help:62'},/错误码 62/],[{output:'not-ready'},/检查回执无效/],
+  [{post:log+start},/多次启动/],[{missing:true},/接收系统安装日志/]]) {
+  await assert.rejects(verify(spec),error=>error.kind==='preparation' && msg.test(error.message) && error.message.includes('尚未提交安装') && !error.message.includes(identity.nonce));
+ }
+ await assert.rejects(verify({cancel:true}),err=>err.kind==='cancelled');
+ assert.equal(descriptors.size,0);assert(![...disk.keys()].some(key=>key.includes('clock-result-')||key.includes('/snapshot-')));
+ console.log('PASS actual Executor probe: exact baseline, single transient read retry, failures isolated, cancellation and no HAP transfer');
+}
 console.log('PASS actual Executor snapshot: short reads, exact UTF8 bytes/SHA, close-time mutation cannot swap digest, missing vs genuine empty, size bounds and descriptor cleanup');
 console.log('PASS production fence killpoints: arm/no-mode, mode/pre-dispatch, dispatch boundary, legacy no-fake-proof, post-unlink durability retry, corrupt journal blocks, cold no-certificate, guard/gate failure no ghost ownership, retry fresh identity, old fence isolation');

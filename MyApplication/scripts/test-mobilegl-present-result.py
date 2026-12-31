@@ -17,7 +17,14 @@ args=argparse.ArgumentParser()
 args.add_argument('--source-root',type=Path,default=root/'prebuilt/mobilegl/src')
 module=args.parse_args().source_root.resolve()/'MobileGL'
 template=(root/'entry/src/main/cpp/tests/host/mobilegl_present_result.cpp.in').read_text(encoding='utf-8')
+# 重建、最终创建和几何选择同样取自锁定提供者。驱动替身只记录传入的目标、调用次序及实际结果。
 for token,path,signature in [
+    ('@DROP_FRAME@','MG_Backend/DirectVulkan/Renderer/VulkanRendererPresent.cpp','    void VulkanRenderer::DropUnacquiredFrame() {'),
+    ('@CHECK_RESIZE@','MG_Backend/DirectVulkan/Renderer/VulkanRendererPresent.cpp','    void VulkanRenderer::CheckSwapchainResize() {'),
+    ('@REBUILD@','MG_Backend/DirectVulkan/Renderer/VulkanRendererPresent.cpp','    VkResult VulkanRenderer::RecreateSwapchain() {'),
+    ('@CREATE@','MG_Backend/DirectVulkan/Renderer/VulkanRendererDevice.cpp','    void VulkanRenderer::CreateSwapchain('),
+    ('@MANAGED_GEOMETRY@','MG_Backend/DirectVulkan/Renderer/SwapchainGeometry.h','    inline bool ChooseManagedGeometry('),
+    ('@QUARTER@','MG_Backend/DirectVulkan/Renderer/SwapchainGeometry.h','    inline bool IsQuarterTurnSurfaceTransform('),
     ('@VULKAN_PRESENT@','MG_Backend/DirectVulkan/Renderer/VulkanRendererPresent.cpp','    PresentationResult VulkanRenderer::Present() {'),
     ('@CHOOSE_MODE@','MG_Backend/DirectVulkan/Renderer/SwapchainObject.cpp','    VkPresentModeKHR SwapchainObject::ChooseSwapchainPresentMode('),
     ('@RENDERER_INTERVAL@','MG_Backend/DirectVulkan/Renderer/VulkanRendererPresent.cpp','    void VulkanRenderer::SetSwapInterval('),
@@ -85,3 +92,22 @@ with workspace_temporary_directory(prefix='amcl-mobilegl-present-') as temporary
     rejected=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
     assert rejected.returncode!=0 and 'width ==' in rejected.stderr,rejected
     print('PASS: pre-rotated image extent negative control rejected')
+
+    # 拒绝、等待和退休分别注入。过期登记必须在进入驱动前停止，已退休的旧链不能冒领新代目标。
+    # 替换所有资格复核重现漏判，保证不是下一处重复判断碰巧兜底。
+    assert 'change.Current()' in template
+    negative = template.replace('!change.Current()', 'false /* negative: accept stale rebuild */')
+    source.write_text(negative, encoding='utf-8')
+    compile_cpp(source,binary,standard='c++20')
+    rejected=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+    assert rejected.returncode!=0 and 'driver::waits' in rejected.stderr,rejected
+    print('PASS: refused change cannot reach the driver wait')
+    # 等待期间换代时不能销毁原交换链。仅删除等待后的复核，前置判断仍然有效。
+    at=template.index('const VkResult idle = vkDeviceWaitIdle(m_device);')
+    guard='if (!change.Current()) return VK_NOT_READY;'
+    assert guard in template[at:]
+    source.write_text(template[:at]+template[at:].replace(guard,'',1),encoding='utf-8')
+    compile_cpp(source,binary,standard='c++20')
+    rejected=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+    assert rejected.returncode!=0 and 'driver::retires' in rejected.stderr,rejected
+    print('PASS: generation lost during wait cannot retire the old chain')

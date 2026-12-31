@@ -29,6 +29,8 @@ export interface GraphicsProfileResolution {
   exclusions: string[];
 }
 export interface GraphicsProfileInput extends RendererResolveInput {
+  /** 真实安装准备提供。仅供宿主重新核实来源，不能作为设备能力。 */
+  installationRevision?: string;
   /** 仅父进程恢复票据指定的单次候选；不持久化为用户偏好，不允许再次选回失败路线。 */
   graphicsRecoveryProfile?: string;
   gameApi?: GraphicsGameApi;

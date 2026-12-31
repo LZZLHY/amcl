@@ -1,5 +1,6 @@
 #pragma once
 #include "window_host.h"
+#include "drawable_review.h"
 #include "../glfw/amcl_native_window_lease_ledger.h"
 #include "../glfw/amcl_presentation_owner.h"
 #include <atomic>
@@ -47,6 +48,10 @@ public:
     AmclWindowHostSnapshot snapshot() const;
     AmclWindowHostStats stats() const;
     bool retryRetiredReferences();
+    // 由进程实际 owner 持有。快照读者不借出物理指针或发布锁。
+    DrawableReview& review() { return review_; }
+    uint64_t windowTarget(void* window, uint32_t* width, uint32_t* height) const;
+    uint64_t beginWindowChange(void* window, uint64_t generation);
     uint64_t peekGeneration() const { return peekGeneration_.load(std::memory_order_acquire); }
     AmclNativeWindowPublicationState peekState() const { return peekState_.load(std::memory_order_acquire); }
 private:
@@ -56,6 +61,10 @@ private:
     void retire(void*);
     void withdrawTextInputDemand(bool* wasActive);
     void retryRetiredReferencesLocked();
+    DrawableReview review_;
+    // 与旧 peek 提示分开。跨字段读取用序号和各字段发布顺序校验，窗口指针只作瞬时比较。
+    std::atomic<uint64_t> targetGeneration_{0}, targetExtent_{0};
+    std::atomic<void*> targetWindow_{nullptr};
     NativeReferenceDriver driver_;
     mutable std::mutex mutex_;
     std::shared_mutex inputPublicationMutex_;

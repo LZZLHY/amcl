@@ -59,7 +59,7 @@ function fixture(overrides={}, deviceType='2in1', sdkApiVersion=26, family='univ
         disk.clear();for(const[k,v]of values)disk.set(k,v);}};
     const value={store,cache,disk,calls,steps,failPut:()=>{failPut=true;}};stores.set(ctx.preferencesDir,value);return value;
   }
-  const commons={ProcessPreferences:{open:ctx=>storage(ctx).store,isGameProcess:()=>game},formatError:String,
+  const commons={DistributionPolicy:{allowPublisherServices:()=>family!=='store'},ProcessPreferences:{open:ctx=>storage(ctx).store,isGameProcess:()=>game},formatError:String,
     AppLogger:{info(){}},LOG_DOMAIN_LAUNCH:1,DeviceProfile:{isPC:()=>true},JDK_AUTO:'auto',DEFAULT_GAME_LANGUAGE:'zh_cn',
     ...makePureEtsLoader()('commons/src/main/ets/common/GameLanguages.ets'),
     isJdkSlotVersion:makePureEtsLoader()('commons/src/main/ets/common/Constants.ets').isJdkSlotVersion,
@@ -410,6 +410,10 @@ function event(view,relative,method,eventName,values={}){
     await settle();rejected.reject(Error('injected disk failure'));await assert.rejects(pending,/injected/);
     assert.equal(disk.disk.get(key),before,key+'须恢复原磁盘值或不存在状态');
   }
+  // 旧安装没有键时和新装相同，明确关闭及不允许官网服务的渠道不能被默认值覆盖。
+  assert.equal(owner.jdkWebEnabled,true);assert.equal(owner.strictLauncherField('jdkWebEnabled'),true);
+  assert.equal(fixture({},'phone',26,'store').manager().jdkWebEnabled,false);
+  await owner.saveLauncherFields({jdkWebEnabled:false});assert.equal(reader.jdkWebEnabled,false);
   await owner.saveLauncherFields({jdkWebEnabled:true});
   await reader.saveLauncherFields({jdkSource:'web'});
   const rejected=deferred();rejected.partial=true;disk.steps.push(rejected);

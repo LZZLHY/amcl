@@ -32,7 +32,7 @@ const requests = [], logMessages = [];
 const logger = { info: (_tag, message) => logMessages.push(message), warn() {}, debug() {} };
 // 平台日志/地址可替身，运行时声明的纯校验必须加载当前生产实现。
 const commons = { ...load('commons/src/main/ets/common/RuntimeRequirementPolicy.ets'), AppLogger: logger, formatError: String, UPDATE_MANIFEST_URLS: officialUrls,
-   DistributionPolicy: { allowSideloadUpdates: () => true, isStore: () => false } };
+   DistributionPolicy: { allowSideloadUpdates: () => true, isStore: () => false, isDesktopInstaller: () => false } };
 const models = load('update/src/main/ets/SideloadUpdateModels.ets');
 const noteTypes = load('update/src/main/ets/ChangelogTypes.ets');
 const resolver = load('update/src/main/ets/GitHubUpdateAssetResolver.ets', { '@kit.NetworkKit': {}, './AppUpdatePolicy':load('update/src/main/ets/AppUpdatePolicy.ets'), commons });

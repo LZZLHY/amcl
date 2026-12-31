@@ -74,18 +74,18 @@ assert.equal(runtimeProfile({ product: 'desktop' }).profile.selection().isolated
 console.log('PASS tablet process: persistent choice, same-PID latch, child actual identity, device/product boundaries');
 
 // 使用真实PreferenceManager，系统边界只提供内存Preferences及可控写盘失败。
-function preferencesFixture(initial, game = false) {
+function preferencesFixture(initial, game = false, context = { preferencesDir: '/sandbox/tablet/preferences' }) {
   const data = new Map(initial === undefined ? [] : [['tabletIndependentGameProcess', initial]]);
   let failFlush = false;
   const store = { getSync: (key, fallback) => data.has(key) ? data.get(key) : fallback,
-    putSync: (key, value) => data.set(key, value), put: async (key, value) => data.set(key, value),
+    putSync: (key, value) => data.set(key, value), deleteSync: key => data.delete(key),
     flush: async () => { if (failFlush) { failFlush = false; throw new Error('disk failure'); } } };
   const prefLoad = makePureEtsLoader({
     commons: { ProcessPreferences: { open: () => store, isGameProcess: () => game }, formatError: String },
     '@kit.PerformanceAnalysisKit': { hilog: { warn() {} } },
   });
   const PreferenceManager = prefLoad('feature_system/src/main/ets/PreferenceManager.ets').PreferenceManager;
-  return { manager: new PreferenceManager({}), data, fail: () => { failFlush = true; } };
+  return { manager: new PreferenceManager(context), data, fail: () => { failFlush = true; } };
 }
 assert.equal(preferencesFixture().manager.tabletIndependentGameProcess, true);
 for (const value of [false, 'false', 'true', 1, null]) {
@@ -97,7 +97,17 @@ assert.equal(pref.data.get('tabletIndependentGameProcess'), false);
 pref.fail();
 await assert.rejects(pref.manager.saveTabletIndependentGameProcess(true), /disk failure/);
 assert.equal(pref.data.get('tabletIndependentGameProcess'), false, '写盘失败必须回滚显示来源');
-await assert.rejects(preferencesFixture(true, true).manager.saveTabletIndependentGameProcess(false), /启动器/);
+// 首次写盘失败要恢复缺键状态。无目录的只读上下文与游戏进程均不得生成写所有者。
+const firstSave = preferencesFixture();
+firstSave.fail();
+await assert.rejects(firstSave.manager.saveTabletIndependentGameProcess(false), /disk failure/);
+assert.equal(firstSave.data.has('tabletIndependentGameProcess'), false);
+assert.equal(firstSave.manager.tabletIndependentGameProcess, true);
+for (const readOnly of [preferencesFixture(true, true), preferencesFixture(true, false, {})]) {
+  assert.equal(readOnly.manager.tabletIndependentGameProcess, true);
+  await assert.rejects(readOnly.manager.saveTabletIndependentGameProcess(false), /启动器偏好所有者不可用/);
+  assert.equal(readOnly.data.get('tabletIndependentGameProcess'), true);
+}
 console.log('PASS tablet preference: default true, strict boolean, awaited persistence, rollback and owner-only writes');
 
 // 执行生产首页部署方法，不能把活跃/未知游戏锁当成空闲后覆盖JAR。

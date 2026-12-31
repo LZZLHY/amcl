@@ -65,13 +65,17 @@ const visit = node => {
 visit(ast); assert.ok(wiring, 'production CPU wiring must be found');
 const code = compiler.transpileModule('function run(parsed) {' + wiring + '\nreturn parsed;}',
   {compilerOptions: {target: compiler.ScriptTarget.ES2020}}).outputText;
+// CPU 与音频现在共用生产 try 块，必须分别验证注入内容，不能让音频 Agent 冒充图形兼容 Agent。
+const { applyAudioServiceCompatibility, audioServiceCompatibilityPath } = load('launch/src/main/ets/AudioServiceCompatibility.ets');
 let ledgerWrites = 0;
-const invoke = new Function('collectHostCpuInfo', 'applyCpuCompatibility', 'updateSessionEnvironment', 'sessionEnvironmentFact',
-  code + '\nreturn run;')(collectHostCpuInfo, applyCpuCompatibility, () => {ledgerWrites++;}, (...values) => values);
+const invoke = new Function('collectHostCpuInfo', 'applyCpuCompatibility', 'applyAudioServiceCompatibility', 'updateSessionEnvironment', 'sessionEnvironmentFact',
+  code + '\nreturn run;')(collectHostCpuInfo, applyCpuCompatibility, applyAudioServiceCompatibility, () => {ledgerWrites++;}, (...values) => values);
 for (const id of [0, 123]) {
   ledgerWrites = 0;
   const result = invoke.call({filesDir: '/app', alog: {id: () => id}, lastBuildError: ''}, {jvmArgs: []});
-  assert(result.jvmArgs.some(arg => arg.startsWith('-javaagent:/app/')));
+  assert.deepEqual(result.jvmArgs.filter(arg => arg.startsWith('-javaagent:')), [
+    '-javaagent:' + audioServiceCompatibilityPath('/app'), '-javaagent:' + cpuCompatibilityPath('/app'),
+  ]);
   assert.equal(ledgerWrites, id > 0 ? 1 : 0, 'preflight cannot write a non-existent session');
 }
 console.log('CPU_LAUNCH_PASS API20/26, exact sysfs reads, missing facts, argument ownership and agent delivery');

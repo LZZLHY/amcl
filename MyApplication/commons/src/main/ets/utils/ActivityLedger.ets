@@ -658,7 +658,8 @@ export function parseLedgerManifest(json: string): LedgerManifest | null {
   m.outcomeSource = str_(obj, 'outcomeSource');
   // 旧版残留收尾把重启时刻写成 endedAt；升级读取时纠正其时间可信度，不篡改原始时间。
   if (obj['endTimeEstimated'] === undefined && (m.outcomeSource === 'ledger.resolveStale'
-    || m.outcomeSource === 'session.full-evidence' || m.outcomeSource === 'session.jvm-exit')) m.endTimeEstimated = true;
+    || m.outcomeSource === 'session.full-evidence' || m.outcomeSource === 'session.jvm-exit'
+    || m.outcomeSource === 'session.graphics')) m.endTimeEstimated = true;
   m.outcomeSummary = str_(obj, 'outcomeSummary');
   m.errorKind = str_(obj, 'errorKind');
   m.gameVersionId = str_(obj, 'gameVersionId');
@@ -1533,7 +1534,8 @@ function applyPlatformOutcome_(manifest: LedgerManifest, eventText: string): voi
   // 本函数只接收上方已经精确归属的事件。晚到真实崩溃可纠正日志/退出请求推导结果，
   // 但不能覆盖下载等任务自己的显式终态；普通 NORMAL/KILLED 也不降级已有游戏结论。
   const recomputable: boolean = manifest.category === 'launch'
-    && (manifest.outcomeSource === 'session.jvm-exit' || manifest.outcomeSource === 'session.full-evidence');
+    && (manifest.outcomeSource === 'session.jvm-exit' || manifest.outcomeSource === 'session.full-evidence'
+      || manifest.outcomeSource === 'session.graphics');
   if (manifest.state !== LedgerState.RUNNING && manifest.state !== LedgerState.INTERRUPTED
     && !(platformCrash && recomputable)) return;
   const eventAt: number = identity.eventAt;
@@ -2170,7 +2172,7 @@ async function metadataFingerprintAsync_(filesDir: string, activityId: number, c
   const directory: string = ledgerDirOf(filesDir, activityId);
   const identity: string[] = [];
   for (const name of ['manifest.json', 'evidence-manifest.json', 'evidence-selection.json', 'capture-sources.json',
-    'capture-host.json', 'capture-game.json', 'native-io.json', 'game-terminal.json', 'game-metadata.json',
+    'capture-host.json', 'capture-game.json', 'native-io.json', 'game-terminal.json', 'game-metadata.json', 'graphics-failure.json',
     'platform-inputs.json', 'environment.json', 'experience-index.json', 'launcher/recovery-receipt.json', 'launcher/recovery-state.json']) {
     if (cancelled !== undefined && cancelled()) throw new Error('账本读取已取消');
     try {

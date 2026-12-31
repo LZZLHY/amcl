@@ -622,12 +622,14 @@ void glfwSetWindowMonitor(GLFWwindow* window, GLFWmonitor* monitor, int xpos, in
         if (!monitor) return;
         if (!glfwOHOS_PromoteWindow(window)) return;
     }
-    if (window && !window->auxiliary && desktopCommand(AMCL_DESKTOP_FULLSCREEN, monitor ? 1 : 0, monitor ? static_cast<int>(monitor->desktopId) : -1, width, height)) {
-        if (!monitor) {
-            desktopCommand(AMCL_DESKTOP_MOVE, xpos, ypos);
-            desktopCommand(AMCL_DESKTOP_RESIZE, width, height);
+    if (window && !window->auxiliary) {
+        // 退全屏、移动、缩放只入队一次。队列满或宿主拒绝时不得提交剩余步骤。
+        // 错误回调允许销毁窗口，返回后不再读取它。
+        if (monitor) {
+            if (desktopCommand(AMCL_DESKTOP_FULLSCREEN, 1, static_cast<int>(monitor->desktopId), width, height)) return;
+        } else if (desktopCommand(AMCL_DESKTOP_WINDOWED_RESTORE, xpos, ypos, width, height)) {
+            return;
         }
-        return;
     }
     // Mobile compatibility hosts keep their surface-owned geometry.
     // MC 切换"全屏显示"时会调用此函数，传入的 width/height 可能与 EGL surface 不匹配

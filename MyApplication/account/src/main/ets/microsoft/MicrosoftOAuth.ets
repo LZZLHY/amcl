@@ -154,7 +154,7 @@ export class MicrosoftOAuth {
   // ============================================================
 
   /** 设备授权仅在微软页面完成。迟到的授权、退出和过期都不得转成游戏登录。 */
-  async authorizeDevice(display: (address: string, code: string) => void, active: () => boolean,
+  async authorizeDevice(display: (address: string, code: string, expiresAt: number) => void, active: () => boolean,
     delay: (ms: number) => Promise<void>): Promise<MsaTokenSet | null> {
     const request = await this.requestDeviceCode();
     if (!active()) return null;
@@ -167,7 +167,8 @@ export class MicrosoftOAuth {
     const deadline = Math.min(request.expiresAt, Date.now() + 900000);
     if (deadline <= Date.now()) throw new OAuthError('expired_token', '授权已过期', 0);
     // 浏览器只收到官方地址。用户码仅显示在当前页面，不附加到 URL，也不交给 QA。
-    display(url, request.userCode);
+    // 展示和轮询共用同一个过期时刻，前后台切换不会把登录码的有效期重新计时。
+    display(url, request.userCode, deadline);
     let interval = request.interval * 1000;
     while (active() && Date.now() < deadline) {
       await delay(Math.min(interval, deadline - Date.now()));

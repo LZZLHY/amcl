@@ -3,6 +3,7 @@
  * 平台/NAPI边界可以控制完成顺序；负控只回退本次修复接缝，证明测试能识别旧行为。
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import compiler from './lib/ets-compiler.mjs';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
@@ -59,15 +60,17 @@ function fixture(probe, options = {}) {
         featureBits: 'YES', queuePresentation: 'NOT_RUN', shaderToolchain: 'NOT_RUN', nativeArtifacts: 'YES' });
     },
   };
-  const dependencies = { launch,
+  const dependencies = { launch: { ...launch },
     feature_core: { VersionParser: { parse: manifestFor, detectVanillaVersion: path => manifestFor(path).id } },
-    mods: { resolveInstalledMcVersion: (_dir, version) => version },
+    mods: { resolveInstalledGameId: (_dir, version) => version },
     commons: { AppLogger: { warn: (...args) => calls.warnings.push(args) } },
     'libentry.so': { default: native }, '@ohos.deviceInfo': { default: { deviceType: '2in1', sdkApiVersion: 26 } },
     '@kit.CoreFileKit': { fileIo: { accessSync: () => true } }, '@kit.CryptoArchitectureKit': { cryptoFramework: {} },
     feature_system: { PreferenceManager }, '@kit.ArkTS': { util: { TextDecoder: { create: () => ({
       decodeToString: bytes => new TextDecoder().decode(bytes) }) } } } };
   // availabilityOnly会使真实历史作用域函数立即退出，不用伪造历史实现。
+  dependencies.commons.evidenceTextDigest = value => createHash('sha256').update(value).digest('hex');
+  Object.assign(dependencies.launch, makePureEtsLoader(dependencies)('launch/src/main/ets/GraphicsInstallation.ets'));
   dependencies['./GraphicsHistoryScope'] = makePureEtsLoader(dependencies)('entry/src/main/ets/runtime/GraphicsHistoryScope.ets');
   let source = adapterSource;
   if (options.oldAdapter) {

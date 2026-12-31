@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet('debug','release')][string]$Certificate = 'debug',
+    [ValidateSet('debug','release','developerId')][string]$Certificate = 'debug',
     [ValidateSet('default','desktop','store','sideload')][string]$Product = 'default',
     [ValidateSet('debug','release')][string]$BuildMode = 'debug',
     [string]$ProjectRoot = '',
@@ -24,6 +24,10 @@ $backedUp = $false
 $exitCode = 1
 
 try {
+    # Developer ID 仅用于经过完整审核的电脑 release 目标，绝不借给调试或通用产品。
+    if ($Certificate -eq 'developerId' -and ($Product -ne 'desktop' -or $BuildMode -ne 'release' -or $ValidationProfile -ne 'full')) {
+        throw 'Developer ID 仅适用于 desktop/release/full。'
+    }
     if (!(Test-Path -LiteralPath $builder -PathType Leaf)) { throw "找不到权威构建脚本：$builder" }
     $node = @(Get-Command node.exe -ErrorAction Stop)[0].Source
     $selectionText = & $node $helper inspect --root $ProjectRoot --kind $Certificate --product $Product

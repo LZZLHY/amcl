@@ -12,6 +12,36 @@ const ROOT_SNAPSHOT = 'entry/src/main/ets/runtime/DesktopLaunchSnapshot.ets';
 export { fixture } from './lib/game-layout-fixture.mjs';
 import { fixture } from './lib/game-layout-fixture.mjs';
 
+test('独立进程只接收当前微软玩家，授权期间移除、换号或玩家变化均停止交接', async () => {
+  for (const change of ['normal', 'removed', 'switched', 'changed-player', 'missing-record']) {
+    const f = fixture();
+    try {
+      const identity = f.owner.identity;
+      const original = identity.selected;
+      const prefs = f.ownerData.get('amcl_accounts');
+      prefs.set('account_unrelated', 'must-not-transfer');
+      if (change === 'missing-record') prefs.delete('account_player');
+      original.verifyForLaunch = async () => {
+        if (change === 'removed') identity.stored = undefined;
+        if (change === 'switched') identity.selected = { ...original, id: 'other' };
+        if (change === 'changed-player') original.uuid = 'new-player';
+        return 1;
+      };
+      const prepare = () => f.owner.snapshot.prepare(f.disk.context, f.owner.pid, '1.21.1', f.activity);
+      if (change === 'normal') {
+        const values = JSON.parse((await prepare()).account).values;
+        assert.equal(values.selected_account_id, 'player');
+        assert.deepEqual(JSON.parse(values.accounts_list), ['player']);
+        assert.equal('account_unrelated' in values, false);
+        assert.equal(original.consumed, 1);
+      } else {
+        await assert.rejects(prepare, /启动账户|账号记录/, change);
+        assert.equal(original.consumed, 0);
+      }
+    } finally { f.disk.close(); }
+  }
+});
+
 test('主题启动快照只携带owner确认值，隔离在途put与回滚未知并保留其他设置', async () => {
   const f = fixture();
   let rejectGate;
@@ -381,4 +411,45 @@ test('目录不存在允许首装，目录无法读取则拒绝导入与下一pr
     await assert.rejects(() => f.owner.journal.importPending(f.disk.context), /permission denied/);
     await assert.rejects(() => f.owner.snapshot.prepare(f.disk.context, 100, 'next', f.activity), /permission denied/);
   } finally { f.disk.close(); }
+});
+
+test('电脑启动票据补齐短写，写入、同步及发布失败不泄漏未接手的布局', async () => {
+  for (const mode of ['short','zero','write','sync','rename','falseLength']) {
+    const f=fixture();
+    try {
+      const io=f.disk.kitFs;
+      const {openSync,writeSync,fsyncSync,renameSync,closeSync}=io;
+      let selected,temporary='',writes=0;
+      io.openSync=(p,...args)=>{
+        const file=openSync(p,...args);
+        if (p.includes('/desktop-launch/') && p.endsWith('.json.tmp')) {selected=file.fd;temporary=p;}
+        return file;
+      };
+      io.closeSync=file=>{if (file.fd===selected) selected=undefined;return closeSync(file);};
+      io.writeSync=(fd,data,...rest)=>{
+        if (fd!==selected) return writeSync(fd,data,...rest);
+        writes++;
+        if (mode==='write') throw Error('synthetic write error');
+        if (mode==='zero') return 0;
+        if (mode==='falseLength') return data.byteLength;
+        return writeSync(fd,mode==='short'?data.slice(0,32):data,...rest);
+      };
+      io.fsyncSync=fd=>{if (fd===selected && mode==='sync') throw Error('synthetic sync error');return fsyncSync(fd);};
+      io.renameSync=(a,b)=>{if (a===temporary && mode==='rename') throw Error('synthetic rename error');return renameSync(a,b);};
+      const start=()=>f.owner.snapshot.prepare(f.disk.context,100,'1.16.5',f.activity);
+      if (mode==='short') {
+        const ref=await start();
+        assert.ok(writes>1);
+        f.state.lock=1;
+        f.child.snapshot.consume(f.disk.context,ref.id,ref.account,100,f.activity,200,'1.16.5');
+      } else {
+        await assert.rejects(start);
+        assert.ok(writes>0,mode);
+        const id=temporary.split('/').at(-1).slice(0,-9);
+        assert.equal(fs.existsSync(temporary.slice(0,-4)),false);
+        assert.equal(fs.existsSync(f.disk.context.filesDir+'/game-layout-v2/'+id),false,mode);
+      }
+      assert.equal(fs.existsSync(temporary),false);
+    } finally { f.disk.close(); }
+  }
 });

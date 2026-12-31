@@ -3,6 +3,7 @@
 #include "runtime_slot_store.h"
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -181,8 +182,13 @@ bool activate(int root, const Path& path) {
     if (!written || renameat(root, temporary.c_str(), root, name.c_str()) != 0) { unlinkat(root, temporary.c_str(), 0); return false; }
     return fsync(root) == 0;
 }
+struct RuntimeReadLease {
+    int fd;
+    // 预先分配。Native 线程可运行后即使 JS 返回值构造失败，也不需要再为回执建表项。
+    LaunchReceipt receipt{LaunchDisposition::Preparing, -1, 0};
+};
 struct Leases {
-    const int pid = getpid(); std::mutex mutex; uint64_t next = 0; std::map<uint64_t, int> files;
+    const int pid = getpid(); std::mutex mutex; uint64_t next = 0; std::map<uint64_t, RuntimeReadLease> files;
     std::map<std::string, int> stages;
     // 同一目录的有界维护在后续调用接着走；不反复从前128个未知条目开始造成永久饥饿。
     std::map<std::string, DIR*> cursors;
@@ -293,15 +299,60 @@ std::string AcquireSlotGeneration(const std::string& directory, std::string& err
     if (!lease) { failed(error, "slot_lease_busy"); return {}; }
     auto& state = leases(); std::lock_guard<std::mutex> lock(state.mutex);
     if (state.files.size() >= 4096 || state.next == UINT64_MAX) { error = "slot_lease_limit"; return {}; }
-    const uint64_t id = ++state.next; state.files.emplace(id, lease.take());
+    const uint64_t id = ++state.next; state.files.emplace(id, RuntimeReadLease{lease.take()});
     return std::to_string(state.pid) + ':' + std::to_string(id);
 }
+// PID 与 id 都来自本次实际打开的文件描述符。只在现有短锁内操作，不持锁等待 JVM。
+static uint64_t localLeaseId(const std::string& handle) {
+    // 句柄是原样回读的十进制能力标识。空白、符号、前导零和溢出不能别名到真实租约。
+    const auto split = handle.find(':');
+    if (split == std::string::npos || !split || split + 1 >= handle.size() ||
+        handle.front() == '0' || handle[split + 1] == '0') return 0;
+    const char* begin = handle.data();
+    const char* end = begin + handle.size();
+    uint64_t pid = 0, id = 0;
+    const auto owner = std::from_chars(begin, begin + split, pid);
+    const auto local = std::from_chars(begin + split + 1, end, id);
+    if (owner.ec != std::errc{} || owner.ptr != begin + split || pid != static_cast<uint64_t>(getpid()) ||
+        local.ec != std::errc{} || local.ptr != end) return 0;
+    return id;
+}
+bool BeginSlotLaunch(const std::string& handle) {
+    auto& state = leases();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto match = state.files.find(localLeaseId(handle));
+    if (match == state.files.end() || match->second.receipt.disposition != LaunchDisposition::Preparing) return false;
+    match->second.receipt.disposition = LaunchDisposition::Dispatching;
+    return true;
+}
+bool FinishSlotLaunch(const std::string& handle, int result, int runtimeState) {
+    auto& state = leases();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto match = state.files.find(localLeaseId(handle));
+    if (match == state.files.end() || match->second.receipt.disposition != LaunchDisposition::Dispatching) return false;
+    // Fresh 的数字与 RuntimeOnce 的跨语言协议一致。失败但 JVM 已创建/污染时不放弃读保护。
+    const auto status = result == 0 ? LaunchDisposition::Accepted :
+        runtimeState == 0 ? LaunchDisposition::Rejected : LaunchDisposition::RuntimeSpent;
+    match->second.receipt = {status, result, runtimeState};
+    return true;
+}
+LaunchReceipt ReadSlotLaunch(const std::string& handle) {
+    auto& state = leases();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto match = state.files.find(localLeaseId(handle));
+    return match != state.files.end() ? match->second.receipt : LaunchReceipt{};
+}
 bool ReleaseSlotGeneration(const std::string& handle) {
-    unsigned long long pid = 0, id = 0; int consumed = 0;
-    if (std::sscanf(handle.c_str(), "%llu:%llu%n", &pid, &id, &consumed) != 2 || handle[consumed] || pid != static_cast<uint64_t>(getpid())) return false;
-    auto& state = leases(); std::lock_guard<std::mutex> lock(state.mutex);
-    const auto entry = state.files.find(id); if (entry == state.files.end()) return false;
-    close(entry->second); state.files.erase(entry); return true;
+    auto& state = leases();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto entry = state.files.find(localLeaseId(handle));
+    if (entry == state.files.end()) return false;
+    const auto status = entry->second.receipt.disposition;
+    if (status != LaunchDisposition::Preparing && status != LaunchDisposition::Rejected) return false;
+    // close 一旦调用，不能再用同一数字尝试关闭可能已经分给其他资源的 fd。
+    const int fd = entry->second.fd;
+    state.files.erase(entry);
+    return close(fd) == 0;
 }
 static bool RetireSlotWithBudget(const std::string& directory, std::string& error, MaintenanceBudget& budget) {
     Path path; if (!parse(directory, false, path, error)) return false;

@@ -13,7 +13,43 @@
 #include "../../platform/graphics_egl_context.cpp"
 #include "../../platform/graphics_features.cpp"
 
+// 本套件只构造图形 provider，未启动辅助手柄会话。若错误调用该独立子系统，不能默认为成功。
+// 实际 EGL 证明和 broker 身份配对另由 test-sdl-aux-runtime.py 直接执行生产函数。
+int amcl::graphics::SdlAuxRuntimeOperation(const GraphicsRuntimeBinding&, uint32_t,
+        const AmclSdlAuxRequestV1*, AmclSdlAuxResultV1*) {
+    throw std::logic_error("unexpected auxiliary SDL request in binding fixture");
+}
+
 namespace {
+// 让真实加载逻辑持有可调用的版本化宿主表。回调校验能捕获字段错位与旧接口借用。
+bool isolated = false, foreignTarget = false, rejectTarget = false;
+std::atomic<int> targetBinds{0};
+uint64_t endedChange = 0, reviewState = 516;
+AmclDrawableReviewV1 review{
+    sizeof(AmclDrawableReviewV1), 1, []() -> uint64_t { return reviewState; }, [](uint64_t){ return 1; },
+    [](void*, uint64_t, uint64_t, uint64_t, int, int, uint32_t){ return 1; },
+    [](uint64_t, uint32_t){ return 1; }, []() -> uint64_t { return 74; },
+    [](uint64_t tag){ endedChange = tag; },
+    [](void* window, uint32_t* w, uint32_t* h) -> uint64_t {
+        if (!window) return 0;
+        *w = 1492; *h = 669; return 91;
+    },
+    [](void* window, uint64_t gen) -> uint64_t { return window && gen == 91 ? 516 : 0; }
+};
+int bindTarget(const amcl::graphics::ProviderWindowApi* api) {
+    ++targetBinds;
+    if (rejectTarget || !api || api->version != 2 || api->size != sizeof(*api) || !api->current) return 0;
+    uint32_t w = 0, h = 0;
+    const auto gen = api->target(&w, &w, &h);
+    if (w != 1492 || h != 669 || gen != 91) return 0;
+    const auto ticket = api->begin(&w, gen);
+    if (!api->current(ticket)) return 0;
+    reviewState = 772; // 同一代窗口，另一位呈现者刚撤销资格。
+    if (api->current(ticket)) return 0;
+    reviewState = 516;
+    api->end(ticket);
+    return endedChange == ticket;
+}
 int currentPid = 71;
 std::atomic<int> opens{0};
 std::string missing;
@@ -57,6 +93,8 @@ void reset() {
     // 用例之间模拟新进程；实际产品不提供复位失败初始化的入口。
     amcl::graphics::initialization().attempted = false;
     amcl::graphics::initialization().failure.clear();
+    isolated = foreignTarget = rejectTarget = false;
+    endedChange = 0; targetBinds = 0;
     currentPid = 71; opens = 0; missing.clear(); foreignGl = false;
     nativeSystemLibrary = false; missingDriver.clear(); nativeWrapperLookups = 0;
     reenter = reentryRejected = false;
@@ -87,8 +125,10 @@ void verifyInitializedDisplay(const amcl::graphics::GraphicsRuntimeBinding& runt
     peer.display = first.display; peer.context = reinterpret_cast<void*>(0x3300); peer.contextPermit = 2;
     state.contexts.insert(&first); state.contexts.insert(&peer);
     state.contextPermits.emplace(1, nullptr); state.contextPermits.emplace(2, nullptr);
-    check(!created(runtime, first, false, reason) && !InitializedEglDisplay(runtime), "failed create published initialized display");
-    check(created(runtime, first, true, reason) && created(runtime, peer, true, reason), "production created registration failed");
+    // 这里只验证两次离屏创建共享的 display 生命周期，不伪造窗口租约或呈现资格。
+    check(!created(runtime, first, false, false, reason) && !InitializedEglDisplay(runtime), "failed create published initialized display");
+    check(created(runtime, first, true, false, reason) && created(runtime, peer, true, false, reason), "production created registration failed");
+    check(state.presentingSurfaces.empty(), "offscreen contexts published a presenting surface");
     check(InitializedEglDisplay(runtime) == first.display, "owner omitted successfully initialized display");
     // 使用同一公开 C 函数表构成另一 namespace 的 C++ 视图，实际读取仍经生产 opcode 到owner。
     GraphicsRuntimeBinding proxy;
@@ -119,6 +159,14 @@ void verifyInitializedDisplay(const amcl::graphics::GraphicsRuntimeBinding& runt
     mutableRuntime->egl.eglTerminate = originalTerminate;
 }
 }
+extern "C" const AmclNativeWindowLeaseBrokerV2* amclWindowHostGetBroker() {
+    static const auto broker = [](){
+        AmclNativeWindowLeaseBrokerV2 b{};
+        b.abiVersion = AMCL_NATIVE_WINDOW_LEASE_BROKER_ABI_VERSION;
+        b.structSize = sizeof(b); b.drawableReview = &review; return b;
+    }();
+    return isolated ? nullptr : &broker;
+}
 int getpid() { return currentPid; }
 void* dlopen(const char* name, int) {
     ++opens;if(std::strcmp(name,"libGLv4.so")==0)nativeSystemLibrary=true;
@@ -126,6 +174,8 @@ void* dlopen(const char* name, int) {
 }
 void* dlsym(void*, const char* name) {
     if (missing == name) return nullptr;
+    if (std::strcmp(name, "mobileglBindWindowTargetV2") == 0)
+        return foreignTarget ? reinterpret_cast<void*>(&foreignImplementation) : reinterpret_cast<void*>(&bindTarget);
     if (std::strcmp(name,"eglGetProcAddress")==0) return reinterpret_cast<void*>(&eglResolve);
     // libGLv4公开的是线程包装层而非EGL创建context所属驱动；它没有GLX平台入口。
     if (nativeSystemLibrary && std::strncmp(name,"gl",2)==0) {
@@ -160,6 +210,7 @@ int main() try {
         environment("NEED_OPENGL", "1");
         check(FreezeGraphicsRuntime(profile, "OPENGL", error), "provider binding failed");
         const auto* runtime = BoundGraphicsRuntime();
+        check(targetBinds == (std::strcmp(profile,"mobilegl") == 0 ? 1 : 0), "wrong window binding count");
         check(runtime && runtime->egl.ready && runtime->is(profile), "wrong bound table");
         // 公共描述符、当前 owner 和其他 ELF 映像的转发表必须采用同一公开 API。
         // 这执行生产冻结与工厂源码，仅 loader/PID 是系统边界桩，不复制选择算法。
@@ -201,7 +252,18 @@ int main() try {
     check(FreezeGraphicsRuntime("minecraft-vulkan", "VULKAN", error), "Vulkan identity failed");
     check(opens == 0 && !BoundGraphicsRuntime()->egl.ready && !amclGraphicsGlProcV1("glGetString"),
         "native Vulkan entered an OpenGL provider");
-    for (const char* entry : {"eglMakeCurrent", "eglCreatePbufferSurface", "glGetString", "mobileglGetPresentedSequenceV1"}) {
+    reset(); isolated = true; missing = "mobileglBindWindowTargetV2";
+    check(FreezeGraphicsRuntime("mobilegl", "OPENGL", error) && !targetBinds, "isolated probe required host");
+    for (int mode = 0; mode < 4; ++mode) {
+        reset(); foreignTarget = mode == 0; rejectTarget = mode == 1;
+        if (mode == 2) review.structSize = offsetof(AmclDrawableReviewV1, beginWindowChange);
+        if (mode == 3) review.abiVersion = 99;
+        check(!FreezeGraphicsRuntime("mobilegl", "OPENGL", error) && !BoundGraphicsRuntime() &&
+              error == "graphics_window_target_binding_failed" && targetBinds == (mode == 1 ? 1 : 0),
+              "bad window API was invoked or accepted");
+        review.structSize = sizeof(review); review.abiVersion = 1;
+    }
+    for (const char* entry : {"mobileglBindWindowTargetV2", "eglMakeCurrent", "eglCreatePbufferSurface", "glGetString", "mobileglGetPresentedSequenceV1"}) {
         reset(); missing = entry;
         check(!FreezeGraphicsRuntime("mobilegl", "OPENGL", error) && !BoundGraphicsRuntime(),
             "missing entry published partial binding");

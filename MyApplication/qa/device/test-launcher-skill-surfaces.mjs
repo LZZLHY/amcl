@@ -200,13 +200,66 @@ routeResult='ok';assert.equal((await openHistory('exportResult',8)).destinationR
 assert.equal((await history.historySkill_('manageActivityHistory',{action:'clear'})).state,'ready');
 console.log('PASS history accountably distinguishes search, original activity, share/log handoff and actual cleared state');
 
-const uuid=randomUUID(),other=randomUUID();const gr=receiver('pages/Index.ets','Index',['graphicsAttempts_'],{
-  fs:{accessSync:()=>true,listFileSync:()=>[uuid+'.request.json',other+'.request.json','not-a-ticket.json']},
-  GraphicsRecoveryStore:{ticket:(_,id)=>({rootActivityId:id===uuid?500:502,activityId:501,mcDir:'/mc',version:'one',attempt:1,retryProfile:'fallback'}),failure:()=>undefined},
-  GraphicsHistoryStore:{outcome:()=>({status:'failed',code:'firstFrameUnavailable',stage:'before-frame',profile:'fallback'})}
-},{mcRoot:()=>'/mc',context:{filesDir:'/app'}});
-assert.equal(gr.graphicsAttempts_(500).attempts.length,1);assert.equal(gr.graphicsAttempts_(500).attempts[0].stage,'before-frame');
-assert.equal(gr.graphicsAttempts_(123).state,'unavailable');
+{
+  // 读真实票据、失败与已领取文件。历史查询和文件系统是外部端口，查询过程没有写权限。
+  const folder='/app/graphics-recovery';
+  const records=new Map();
+  const request={schema:1,id:randomUUID(),parentPid:21,activityId:500,rootActivityId:500,
+    mcDir:'/mc',gameDir:'/mc/versions/one',version:'one',attempt:0,createdAt:1000,
+    jdk:'25',xmx:2048,preferenceStamp:'p',retryProfile:'fallback'};
+  const put=(suffix,data)=>records.set(folder+'/'+data.id+'.'+suffix+'.json',JSON.stringify(data));
+  put('request',request);
+  put('request',{...request,id:randomUUID(),rootActivityId:502,activityId:502});
+  put('request',{...request,id:randomUUID(),mcDir:'/other'});
+  const fileIo={
+    accessSync:name=>name===folder||records.has(name),
+    listFileSync:dir=>{
+      assert.equal(dir,folder);
+      return [...records.keys()].map(name=>name.slice(folder.length+1)).concat('not-a-ticket.json');
+    },
+    statSync:name=>({size:Buffer.byteLength(records.get(name))}),
+    readTextSync:name=>records.get(name),
+    renameSync:()=>assert.fail('查询不能领取或重发票据')
+  };
+  const {GraphicsRecoveryStore}=makePureEtsLoader({
+    '@kit.CoreFileKit':{fileIo},'@kit.CryptoArchitectureKit':{},commons:{}
+  })('entry/src/main/ets/runtime/GraphicsRecoveryStore.ets');
+  let history;
+  const gr=receiver('pages/Index.ets','Index',['graphicsAttempts_'],{
+    fs:fileIo,GraphicsRecoveryStore,GraphicsHistoryStore:{outcome:(root,id)=>{
+      assert.equal(root,'/app');assert.equal(id,request.id);return history;
+    }}
+  },{mcRoot:()=>'/mc',context:{filesDir:'/app'}});
+  const observe=()=>{
+    const before=[...records];
+    const reply=gr.graphicsAttempts_(500);
+    assert.deepEqual([...records],before);
+    assert.equal(reply.state,'ready');assert.equal(reply.attempts.length,1);
+    return reply.attempts[0];
+  };
+  const missing=gr.graphicsAttempts_(123);
+  assert.equal(missing.state,'unavailable');
+  const fresh=observe();
+  assert.deepEqual(fresh,{activityId:500,rootActivityId:500,attempt:0,instance:'one',retryProfile:'fallback',
+    failureCode:'',outcome:'unknown',stage:'',profile:'',savedOutcome:false,retryClaimed:false});
+  const error={schema:1,id:request.id,parentPid:21,childPid:22,activityId:500,createdAt:1010,
+    code:'firstFrameUnavailable',profile:'primary',nextProfile:'fallback',stage:'before-frame',presentCount:0,automatic:true};
+  put('failure',error);
+  const expected={...fresh,failureCode:error.code,stage:error.stage,profile:error.profile};
+  assert.deepEqual(observe(),expected);
+  // 消费中断后只留下 claimed 文件。错活动的记录既不能参与本局，也不能抹去本局失败。
+  put('claimed',{...error,activityId:502,code:'other-session'});
+  assert.deepEqual(observe(),expected);
+  records.delete(folder+'/'+request.id+'.failure.json');
+  assert.deepEqual(observe(),fresh);
+  put('claimed',error);
+  assert.deepEqual(observe(),{...expected,retryClaimed:true});
+  assert.deepEqual(observe(),{...expected,retryClaimed:true});
+  history={status:'failed',code:'history',stage:'recorded',profile:'fallback'};
+  assert.deepEqual(observe(),{...expected,retryClaimed:true,savedOutcome:true,outcome:'failed',
+    stage:'recorded',profile:'fallback'});
+  verifySkillCases('getGraphicsRecovery',gr.graphicsAttempts_(500),missing,'L007');
+}
 const requirements=receiver('components/VersionConfigPanel.ets','VersionConfigPanel',['versionSkill_'],{
   requiredJdkMajorForMc:()=>17,LOADER_KEYS:['vanilla','fabric','forge','neoforge','quilt'],loaderInfoForChoice:i=>({key:['vanilla','fabric','forge','neoforge','quilt'][i]})
 },{gameVersion:'1.20.1',resolveVanillaCategory_:()=>'release',versionDescLoaded:true,versionDesc:'from wiki',installedJdkMajors:[17],

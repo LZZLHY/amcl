@@ -264,7 +264,70 @@ void scopedTextCommandInterleaving() {
     core.clear(window, 1);
 }
 
+// 使用真实所有者。在读保护仍持有时转交呈现权，原版只比较发布代次会误认首图。
+static void reviewPublication() {
+    using amcl::window::DrawableReview;
+    NativeDriver native;
+    WindowHostCore core(native.api());
+    int identity = 0;
+    void* window = &identity;
+    uint64_t generation = core.publish(window, 160, 90), token = 0;
+    auto& gate = core.review();
+    check(generation != 0 && core.claimPresentation(window, generation, 1, &token), "owner acquired");
+    const auto first = gate.read();
+    uint32_t logicalWidth = 0, logicalHeight = 0;
+    check(core.windowTarget(window, &logicalWidth, &logicalHeight) == generation &&
+          logicalWidth == 160 && logicalHeight == 90, "provider receives applied logical extent");
+    check(!core.windowTarget(&generation, &logicalWidth, &logicalHeight) && !logicalWidth && !logicalHeight,
+          "foreign window has no borrowed target");
+    check(!core.beginWindowChange(window, generation + 1) && gate.read() == first, "stale rebuild is harmless");
+    int width = 0, height = 0;
+    uint64_t protectedGeneration = 0;
+    check(core.beginInputPublication(&width, &height, &protectedGeneration) == 1, "metadata held");
+    const auto retiredToken = token;
+    auto transfer = std::async(std::launch::async, [&] {
+        if (!core.releasePresentation(retiredToken)) return false;
+        return core.claimPresentation(window, generation, 1, &token) == 1;
+    });
+    check(transfer.get() && token != retiredToken && core.peekGeneration() == protectedGeneration, "lease transfer");
+    core.endInputPublication();
+    check(!gate.resolve(first, AMCL_REVIEW_OPEN), "old result after same-window handoff refused");
+    const auto next = gate.read();
+    check(!core.releasePresentation(retiredToken) && gate.read() == next, "stale release cannot revoke replacement");
+    check(gate.resolve(next, AMCL_REVIEW_OPEN) && amclReviewOpen(gate.read()), "new owner can confirm");
+    uint64_t x = gate.begin(), y = gate.begin();
+    check(x && y && x != y && !amclReviewWaiting(gate.read()), "overlapping changes registered");
+    check(gate.end(y) && !gate.end(y) && !gate.resolve(gate.read(), AMCL_REVIEW_OPEN), "last change cannot finish first");
+    check(gate.end(x) && amclReviewWaiting(gate.read()), "changes complete, revalidation pending");
+    auto expected = gate.read();
+    check(core.updateSize(window, generation, 240, 135) == 2, "resize");
+    check(!gate.resolve(expected, AMCL_REVIEW_OPEN), "check and publish cannot straddle resize");
+    check(core.movePresentationGeometry(token, window, 1, 2, 1) == 1, "geometry owner follows live resource");
+    check(core.windowTarget(window, &logicalWidth, &logicalHeight) == 2 &&
+          logicalWidth == 240 && logicalHeight == 135, "provider observes actual replacement");
+    check(gate.resolve(gate.read(), AMCL_REVIEW_OPEN), "second review opened");
+    const auto rebuild = core.beginWindowChange(window, 2);
+    check(rebuild && !amclReviewOpen(gate.read()) && gate.end(rebuild) &&
+          gate.resolve(gate.read(), AMCL_REVIEW_OPEN), "provider invalidates before changing its target");
+    expected = gate.read();
+    check(core.clear(window, 2) == 3 && !amclReviewOpen(gate.read()), "retirement closes input immediately");
+    check(!gate.invalidate(expected), "late observer cannot invalidate subsequent review");
+    check(core.releasePresentation(token) && native.references[window] == 0, "all references returned");
+    DrawableReview ceiling(UINT64_MAX / AMCL_REVIEW_SERIAL);
+    check(!ceiling.resolve(ceiling.read(), AMCL_REVIEW_OPEN) && ceiling.read() == AMCL_REVIEW_TERMINAL,
+          "exhaustion cannot wrap back to an early review");
+    DrawableReview slots;
+    for (unsigned n = 0; n < 63; ++n) check(slots.begin() != 0, "work admitted");
+    check(!slots.begin() && !slots.end(x) && slots.read() == AMCL_REVIEW_TERMINAL, "capacity exhaustion remains closed");
+    AmclNativeWindowLeaseBrokerV2 prefix{};
+    prefix.abiVersion = 2;
+    prefix.structSize = offsetof(AmclNativeWindowLeaseBrokerV2, drawableReview);
+    prefix.drawableReview = reinterpret_cast<const AmclDrawableReviewV1*>(1);
+    check(!amclWindowReviewFor(&prefix), "short V2 does not inspect a nonexistent tail");
+}
+
 int main() {
+    reviewPublication();
     scopedTextCommandInterleaving();
     presentedTextInputDemand();
     geometryCheckpointIdentity();

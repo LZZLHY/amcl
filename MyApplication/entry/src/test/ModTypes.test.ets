@@ -400,6 +400,25 @@ export default function modTypesTest() {
       expect(merged[0].id).assertEqual('AANobbMI');
     });
 
+    // 同一源的不同加载器必须能分别找到，跨源同名项挂在匹配的变体上。
+    it('同源变体保留，实际重复 ID 和大小写重复只出现一次', 0, () => {
+      const rows = mergeProjects([
+        makeProject(ModSource.MODRINTH, 'series-fabric', '1'),
+        makeProject(ModSource.MODRINTH, 'series-forge', '2'),
+        makeProject(ModSource.MODRINTH, 'SERIES-FORGE', '3'),
+        makeProject(ModSource.MODRINTH, 'old-link', '1'),
+        makeProject(ModSource.MODRINTH, '  ', '4'),
+      ], [
+        makeProject(ModSource.CURSEFORGE, 'series-forge', '20'),
+        makeProject(ModSource.CURSEFORGE, 'series-fabric', '10'),
+      ]);
+      expect(rows.length).assertEqual(2);
+      expect(rows[0].id).assertEqual('1');
+      expect(rows[0].altId).assertEqual('10');
+      expect(rows[1].id).assertEqual('2');
+      expect(rows[1].altId).assertEqual('20');
+    });
+
     it('保持原数据顺序（modrinth 先，curseforge 后）', 0, () => {
       let m: RemoteProject[] = [
         makeProject(ModSource.MODRINTH, 'a', '1'),

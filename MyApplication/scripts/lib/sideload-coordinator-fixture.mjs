@@ -24,7 +24,7 @@ const target={tag:'v2.0.0',versionCode:2,versionName:'2.0.0',product:'sideload',
  mirrors:[{provider:'miawa',projectId:'amcl',ready:true,filePath:'amcl/v2.0.0/amcl-v2.0.0-sideload-unsigned.hap'}]};
 const manifest={...target,delivery:{schema:1,ready:true,assets:[target]}};
 /** 各case使用独立模块单例与虚拟Kit文件域；真实Writer仍循环写真实宿主文件。 */
-async function fixture({journal,account='valid',applicationResponse,signingLookupFailure='',signingRequestFailure='',transientSigningFailures=0,profileIdentifier='installed-app',delayDownload=false,delaySign=false,signFailure=false,materialFailureCount=0,delayConnect=false,delayClose=false,connectFailOnce=false,signCommitFailure=false,expireMaterialFirst=false,delayLoginBegin=false,child=0,candidate=manifest,usableSigningJdks=['17'],runtimePlanPending=false,runtimePlanUnreadable=false,signingJdkNeedsPlanRecovery=false,runtimeRestoreFailure='',revokeProofKind='',initialEnvironment,initialIntent,initialFence,preferenceFactory,actualRuntimePlanProtocol=0}={}){
+async function fixture({productName='sideload',trialReply,trialNetworkError=false,journal,account='valid',applicationResponse,signingLookupFailure='',signingRequestFailure='',transientSigningFailures=0,profileIdentifier='installed-app',delayDownload=false,delaySign=false,signFailure=false,materialFailureCount=0,delayConnect=false,delayClose=false,connectFailOnce=false,signCommitFailure=false,expireMaterialFirst=false,delayLoginBegin=false,child=0,candidate=manifest,usableSigningJdks=['17'],runtimePlanPending=false,runtimePlanUnreadable=false,signingJdkNeedsPlanRecovery=false,runtimeRestoreFailure='',revokeProofKind='',initialEnvironment,initialIntent,initialFence,preferenceFactory,actualRuntimePlanProtocol=0}={}){
  // 每个用例可提供独立公开清单，用同一真实流水线覆盖同 code 的预览/返回场景。
  // 实际HAP字节及其包内元数据不随外部manifest对象变化；用于验证迟到输入不能重定向原件。
  const selectedAsset=structuredClone(candidate.delivery.assets[0]);
@@ -80,7 +80,7 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
  if(journal)fs.writeFileSync(mapped('/sandbox/sideload-update/transaction.json'),JSON.stringify(journal));
  if(initialIntent)fs.writeFileSync(mapped('/sandbox/runtime-app-intent.json'),typeof initialIntent==='string'?initialIntent:JSON.stringify(initialIntent));
  if(initialFence)fs.writeFileSync(mapped('/sandbox/sideload-update/install-fence.json'),typeof initialFence==='string'?initialFence:JSON.stringify(initialFence));
- fs.mkdirSync(mapped('/sandbox/jdk/17/lib/server'),{recursive:true});fs.writeFileSync(mapped('/sandbox/jdk/17/lib/server/libjvm.so'),'fixture');
+ if(usableSigningJdks.length){fs.mkdirSync(mapped('/sandbox/jdk/17/lib/server'),{recursive:true});fs.writeFileSync(mapped('/sandbox/jdk/17/lib/server/libjvm.so'),'fixture');}
  let generatedId='';
  const kitUtil={Base64Helper:class{encodeToStringSync(v){return Buffer.from(v).toString('base64');}},generateRandomUUID:()=>crypto.randomUUID(),TextDecoder:class{decodeWithStream(b){return new TextDecoder().decode(b);}}};
  const hashKit={createMd(){const h=crypto.createHash('sha256');return{async update(v){h.update(v.data);},async digest(){return{data:new Uint8Array(h.digest())};}};}};
@@ -89,51 +89,75 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
  const environment={version:journal?.phase==='verified'?journal.asset.versionCode:1,versionName:journal?.phase==='verified'?journal.asset.versionName:'1.0.0',payload:journal?.phase==='verified'?payload:'old',uid:42};
  if(initialEnvironment)Object.assign(environment,initialEnvironment);
  const context={filesDir:'/sandbox',preferencesDir:'/sandbox/preferences',resourceManager:{getRawFileContentSync(name){
-  if(name==='sideload/public-signing-templates.json')return new TextEncoder().encode(JSON.stringify({schema:1,templates:[]}));
-  if(name==='product-profile.json')return new TextEncoder().encode(JSON.stringify({sourceRevision:environment.payload,name:environment.product??'sideload',runtimeHostProtocols:environment.hostProtocols??[1,2]}));
-  assert(['sideload/hap-sign-tool.jar','sideload/amcl-signing-runner.jar'].includes(name));
-  // 轻量源码任务树不复制已锁定的12MiB签名工具；可显式借只读工具输入目录，
-  // Coordinator仍会按生产SHA pin核实。runner优先当前分支，不能借旧源码冒充新实现。
-  const own=path.join(project,'entry/src/main/resources/rawfile',name);
-  const input=fs.existsSync(own)?own:path.join(process.env.AMCL_SIDELOAD_TEST_RAW_ROOT??path.dirname(own),name);
-  return new Uint8Array(fs.readFileSync(input));
+  if(name==='sideload/public-signing-templates.json')return new TextEncoder().encode(JSON.stringify({schema:1,templates:faults.signingTemplate?
+   [{appIdSha256:crypto.createHash('sha256').update('installed-app').digest('hex'),privatePem:'fixture',csr:'fixture'}]:[]}));
+  if(name==='product-profile.json')return new TextEncoder().encode(JSON.stringify({releaseKind:environment.releaseKind,sourceRevision:environment.payload,name:environment.product??'sideload',runtimeHostProtocols:environment.hostProtocols??[1,2]}));
+  throw Error('签名流程意外读取其他运行时资源 '+name);
  }}};
  storage.set('uiAbilityContext',context);
- const native={configureSideloadInstallRoot:()=>true,
+ const diagnostics=[],trialRequests=[],trialDownloads=[],signingInputs=[];
+ const native={downloadSteadyTime:()=>performance.now(),configureSideloadInstallRoot:()=>true,
   // 进程可观测性与真实系统同样区分存活、终止和未知。每个虚拟沙箱只由本用例所有。
   desktopProcessId:()=>101,desktopProcessAlive:pid=>pid===101||pid===102?1:pid===103?-1:0,
   acquireSideloadFileLease:()=>{if(kitfs.accessSync('/sandbox/sideload-update/install-fence.json'))return 0;counters.leases++;return counters.leases+1;},
   releaseSideloadFileLease(){counters.leases--;return true;},mcIsRunning:()=>false,desktopGameProcessState:()=>child,cancelSideloadPow(){},
-  async runJavaProcessor(_files,_jdk,_xmx,_cp,_main,args){
-   if(args[0]==='--generate-key'){
-    counters.keygen++;generatedId=args[1].split('/').at(-1).slice(4);
-    fs.writeFileSync(mapped(args[2]),JSON.stringify({schema:1,keyAlias:'fixture',keyPassword:'test-only',storePassword:'test-only',signAlg:'SHA256withECDSA',p12Base64:Buffer.from('p12 fixture').toString('base64'),csr:'fixture CSR'}));return 0;
+  // 只替换 FFI 的真实硬件/文件处理，运行生产请求编排与 HUKS 读取。缺少 Java 也必须可签名。
+  async runJavaProcessor(){throw Error('自更新不得再启动游戏 Java');},
+  async sideloadSigningRequest(encoded){
+   const request=JSON.parse(encoded);
+   const material={keyAlias:'fixture',keyPassword:'test-only',storePassword:'test-only',signAlg:'SHA256withECDSA',p12Base64:Buffer.from('p12 fixture').toString('base64'),csr:'fixture CSR'};
+   if(request.op==='generate'){counters.keygen++;return JSON.stringify(material);}
+   if(request.op==='profile')return JSON.stringify({bundleName:'com.amcl.launcher',appIdentifier:profileIdentifier});
+   if(request.op==='restore'){
+    const input=request.request;assert.equal(input.provider,faults.signingTemplate?'bundled-template':'cached-key');
+    counters.keyRestores=(counters.keyRestores??0)+1;
+    if(!faults.signingTemplate)assert(input.saved.p12Base64);
+    // 云端可能同时有另一项目的旧证书。模拟原生层按密钥匹配已创建项，不能因列表不止一行就再次申请。
+    const matched=faults.matchCachedCert&&input.certificates.find(c=>c.objectId==='new-cert-object');
+    const reuse=matched?{originalCertificateId:matched.id,
+     originalCertificateValidFrom:Date.now()-120000,originalCertificateValidUntil:Date.now()+86400000}:{};
+    return JSON.stringify({teamId:'fixture-team',originalAppId:input.appId,...reuse,...material});
    }
-   if(args[0]==='--inspect-profile-identity'){
-    fs.writeFileSync(mapped(args[2]),JSON.stringify({bundleName:'com.amcl.launcher',appIdentifier:profileIdentifier}));return 0;
+   if(request.op==='inspect'){
+    counters.inspections=(counters.inspections??0)+1;
+    if(signingJdkNeedsPlanRecovery)assert(counters.planRecovery>0,'先恢复原单槽，再检查目标');
+    return JSON.stringify({inspected:true,releaseKind:selectedAsset.releaseKind,bundleName:'com.amcl.launcher',versionName:selectedAsset.versionName,versionCode:selectedAsset.versionCode,product:request.trial?'default':'sideload',minApi:20,deviceTypes:['phone'],sourceRevision:payload,runtimeHostProtocols:[1],runtimePlanProtocol:actualRuntimePlanProtocol});
    }
-   if(args[0]==='--restore-original-key'){
-    const input=JSON.parse(kitfs.readTextSync(args[1]));assert.equal(input.provider,'cached-key');counters.keyRestores=(counters.keyRestores??0)+1;
-    assert(kitfs.accessSync(input.materialDirectory+'/material.p12'));
-    fs.writeFileSync(mapped(args[2]),JSON.stringify({teamId:'fixture-team',originalAppId:input.appId,
-     keyAlias:'fixture',keyPassword:'test-only',storePassword:'test-only',signAlg:'SHA256withECDSA',p12Base64:Buffer.from('p12 fixture').toString('base64'),csr:'fixture CSR'}));return 0;
-   }
-   if(args[0]==='--inspect-hap'){
-    fs.writeFileSync(mapped(args[2]),JSON.stringify({inspected:true,bundleName:'com.amcl.launcher',versionName:selectedAsset.versionName,versionCode:selectedAsset.versionCode,product:'sideload',minApi:20,deviceTypes:['phone'],sourceRevision:payload,runtimeHostProtocols:[1],runtimePlanProtocol:actualRuntimePlanProtocol}));return 0;
-   }
-   counters.sign++;if(delaySign)await signGate.promise;if(signFailure)return 1;
-   if(counters.sign<=materialFailureCount){fs.writeFileSync(mapped(args[3]),JSON.stringify({signed:false,verified:false,failureReason:'Profile expired'}));return 0;}
-   const config=JSON.parse(kitfs.readTextSync(args[0]));counters.materialOrigin=config.materialOrigin;fs.writeFileSync(mapped(args[2]),'signed fixture');
-   fs.writeFileSync(mapped(args[3]),JSON.stringify({signed:true,verified:true,payloadIdentity:payload,
+   assert.equal(request.op,'sign');assert.equal(request.job.sha256,selectedAsset.sha256);
+   // 仅在内存留存待签原件和候选身份，绝不复制请求中的凭据、应用签名身份或设备信息。
+   const {product,versionName,versionCode,sha256,sourceRevision}=request.job;
+   signingInputs.push({input:request.input,product,versionName,versionCode,sha256,sourceRevision});
+   assert.equal(request.job.sourceRevision,payload);assert(request.vault.material.p12Base64);
+   counters.sign++;if(delaySign)await signGate.promise;if(signFailure)return JSON.stringify({error:true});
+   if(faults.noSignedReceipt)return '';
+   if(counters.sign<=materialFailureCount)return JSON.stringify({signed:false,verified:false,failureReason:'Profile expired'});
+   const proof=request.vault.proof;counters.materialOrigin=proof.origin;
+   const bytes=Buffer.from('signed fixture');const signedPath=path.posix.join(path.posix.dirname(request.input),'signed.hap');
+   fs.writeFileSync(mapped(signedPath),bytes);
+   return JSON.stringify({signed:true,verified:true,payloadIdentity:faults.foreignPayload?'0'.repeat(40):payload,
+    sha256:crypto.createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length,inputSha256:request.job.sha256,
     signatureValidFrom:Date.now()-60000,signatureValidUntil:Date.now()+3600000,signatureVerifiedAt:Date.now(),
-    materialRevision:config.materialRevision,identityMode:'public-key',profileTrust:'installed-key'}));return 0;
+    materialRevision:faults.foreignRevision?'f'.repeat(64):proof.revision,identityMode:'app-id',profileTrust:'system-installation-required'});
   }
  };
- const key=crypto.randomBytes(32);
+ const signingAlias='amcl_sideload_signing_v1',keys=new Map();
  /** 硬件cipher边界以真实宿主AES-GCM模拟；真实Vault的来源证明/写盘逻辑不替换。 */
  class HardwareCipher{
-  async encrypt(text){const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv),bytes=Buffer.concat([c.update(text,'utf8'),c.final()]);return{iv:iv.toString('base64'),ciphertext:bytes.toString('base64'),tag:c.getAuthTag().toString('base64')};}
-  async decrypt(blob){const d=crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(blob.iv,'base64'));d.setAuthTag(Buffer.from(blob.tag,'base64'));return Buffer.concat([d.update(Buffer.from(blob.ciphertext,'base64')),d.final()]).toString('utf8');}
+  constructor(alias){this.alias=alias;}
+  async hasExistingKey(){
+   if(faults.keyQuery&&this.alias===signingAlias)throw Error('fixture unavailable');
+   return keys.has(this.alias);
+  }
+  async createMissingSigningKey(prepare){
+   assert.equal(this.alias,signingAlias);assert(!keys.has(this.alias));prepare();
+   assert(!keys.has(this.alias));keys.set(this.alias,crypto.randomBytes(32));counters.signingKeyCreated=(counters.signingKeyCreated??0)+1;
+  }
+  async encrypt(text,allowCreate=true){
+   if(!keys.has(this.alias)){assert(allowCreate);keys.set(this.alias,crypto.randomBytes(32));}
+   const key=keys.get(this.alias),iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv),bytes=Buffer.concat([c.update(text,'utf8'),c.final()]);return{iv:iv.toString('base64'),ciphertext:bytes.toString('base64'),tag:c.getAuthTag().toString('base64')};}
+  async decrypt(blob){
+   const key=keys.get(this.alias);if(!key)throw Error('签名域密钥缺失');
+   const d=crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(blob.iv,'base64'));d.setAuthTag(Buffer.from(blob.tag,'base64'));return Buffer.concat([d.update(Buffer.from(blob.ciphertext,'base64')),d.final()]).toString('utf8');}
  }
  // 授权平台边界逐次记录真实对象与begin。gate可控制URL返回/异常晚于关闭、重登及Runtime换代。
  let authObject,expiredCloud=false,createdCertificateName='';const authBegins=[],authSessions=[];
@@ -147,6 +171,19 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
     return applicationResponse??{appInfos:[{appId:'installed-app'}]};
    }
    if(signingRequestFailure||transientSigningFailures>0){transientSigningFailures--;const {SigningPreparationError}=load('entry/src/main/ets/sideload/SigningPreparationError.ets');throw new SigningPreparationError(signingRequestFailure||'service','签名服务暂不可用，请重试更新');}
+   if(faults.certificateReply && url.includes('/cert/list')){
+    counters.certificateQueries=(counters.certificateQueries??0)+1;
+    return {certList:createdCertificateName?[{certName:createdCertificateName,id:'cert',certObjectId:'cert-object'}]:[]};
+   }
+   if(faults.certificateReply && url.endsWith('/cert/add')){
+    generatedId=body.certName.slice('amcl_update_'.length);
+    counters.certificateRequests=(counters.certificateRequests??0)+1;
+    if(faults.certificateReply==='late-visible')createdCertificateName=body.certName;
+    if(faults.certificateReply==='accepted')return {ret:{code:0}};
+    const {SigningPreparationError}=load('entry/src/main/ets/sideload/SigningPreparationError.ets');
+    if(faults.certificateReply==='quota')throw new SigningPreparationError('quota','调试证书数量已达上限（205389872）');
+    throw new SigningPreparationError('service','签名服务响应暂不可用');
+   }
    if(url.includes('/cert/list'))return{certList:[{certName:'amcl_update_'+generatedId,id:'cert',certObjectId:'cert-object'},
     ...(createdCertificateName?[{certName:createdCertificateName,id:'new-cert',certObjectId:'new-cert-object'}]:[])]};
    if(url.endsWith('/cert/add')){createdCertificateName=body.certName;counters.certificateCreates=(counters.certificateCreates??0)+1;return{};}
@@ -195,7 +232,7 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
   const js=compiler.transpileModule(source,{compilerOptions:{module:compiler.ModuleKind.CommonJS,target:compiler.ScriptTarget.ES2020,experimentalDecorators:true}}).outputText;
   vm.runInNewContext(js,{exports,require(name){
    if(name==='commons')return common;if(name==='feature_core')return core;if(name==='update')return update;
-   if(name==='account')return{HuksAesGcm256Provider:HardwareCipher};if(name==='entry/ProductBuildProfile')return{ProductBuildProfile:{product:'sideload',storeChannel:false}};
+   if(name==='account')return{HuksAesGcm256Provider:HardwareCipher};if(name==='entry/ProductBuildProfile')return{ProductBuildProfile:{product:productName,storeChannel:productName==='store'}};
    if(name==='libentry.so')return{default:native};if(name==='@kit.CoreFileKit')return{fileIo:kitfs,picker:{}};
    // 用宿主标准 URL 实现 Kit 的解析入口；材料地址的准入规则仍执行生产签名服务原文。
    if(name==='@kit.ArkTS')return{util:kitUtil,url:{URL:{parseURL:value=>new URL(value)}}};
@@ -212,12 +249,17 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
     appUpdateSelectionRevision(){return storage.get('fixtureAppUpdateRevision')??0;}
     async selectAppUpdateChannel(value){storage.set('fixtureAppUpdateChannel',value);storage.set('fixtureAppUpdateRevision',(storage.get('fixtureAppUpdateRevision')??0)+1);}
     async commitAppUpdateChannel(value,expected){if(expected===undefined||expected!==(storage.get('fixtureAppUpdateRevision')??0))return false;storage.set('fixtureAppUpdateChannel',value);return true;}}};
-   // 跨域JDK资格在此仅提供明确的结构/宿主判断结果，不把libjvm假文件当作真实JVM可用。
-   // JdkManager真实收据/结构与host准入由运行时域回归覆盖；本组证明签名路径必经该结果。
+   // 保留结构与宿主判断的观察点。自签名调用它表示游戏运行时依赖回归。
+   // JdkManager真实收据/结构与host准入由运行时域回归覆盖；该域不再为签名发放许可。
    if(name==='launch')return{RuntimeAppDependency:load('launch/src/main/ets/RuntimeAppDependency.ets').RuntimeAppDependency,JdkManager:class{isInstalled(version){counters.jdkEligibilityChecks=(counters.jdkEligibilityChecks??0)+1;
     return (!signingJdkNeedsPlanRecovery||counters.planRecovery>0)&&usableSigningJdks.includes(version)&&kitfs.accessSync('/sandbox/jdk/'+version+'/lib/server/libjvm.so');}}};
-   if(name==='@kit.AbilityKit')return{ConfigurationConstant:{ColorMode:{COLOR_MODE_DARK:1}},bundleManager:{BundleFlag:{},getBundleInfoForSelfSync:()=>({name:'com.amcl.launcher',versionCode:environment.version,versionName:environment.versionName,appInfo:{uid:environment.uid},signatureInfo:{fingerprint:'F',appId:'installed-app',appIdentifier:'installed-app'}})}};
-   if(name==='@kit.BasicServicesKit')return{deviceInfo:{sdkApiVersion:26,deviceType:'phone'}};if(name==='@kit.NetworkKit')return{http:{RequestMethod:{GET:'GET',POST:'POST'},HttpDataType:{ARRAY_BUFFER:1},createHttp:()=>({destroy(){},async request(url){const b=Buffer.from(url.includes('profile')?'profile fixture':'cert fixture');return{responseCode:200,result:b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)};}})}};
+   if(name==='@kit.AbilityKit')return{ConfigurationConstant:{ColorMode:{COLOR_MODE_DARK:1}},bundleManager:{BundleFlag:{},getBundleInfoForSelfSync:()=>({name:'com.amcl.launcher',versionCode:environment.version,versionName:environment.versionName,appInfo:{uid:environment.uid},signatureInfo:{fingerprint:'F',appId:'installed-app',appIdentifier:environment.identifier??'installed-app'}})}};
+   if(name==='@kit.BasicServicesKit')return{deviceInfo:{sdkApiVersion:26,deviceType:'phone'}};if(name==='@kit.NetworkKit')return{http:{RequestMethod:{GET:'GET',POST:'POST'},HttpDataType:{ARRAY_BUFFER:1},createHttp:()=>({destroy(){},async request(url,options){
+    if(url==='https://amcl.lovedhy.cn/api/packages/trials/redeem'){
+     trialRequests.push({url,options});if(trialNetworkError)throw Error('forbidden-raw-network-payload');
+     return{responseCode:trialReply?200:404,result:JSON.stringify(trialReply??{})};
+    }
+    const b=Buffer.from(url.includes('profile')?'profile fixture':'cert fixture');return{responseCode:200,result:b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)};}})}};
    if(name==='@kit.PerformanceAnalysisKit')return{hilog:{info(){},warn(){},error(){},debug(){}}};
    if(name==='./DeveloperAuthSession')return{DeveloperAuthSession:Auth,DeveloperAuthState:{Valid:'valid',Missing:'missing',Expired:'expired',Unavailable:'unavailable',Cancelled:'cancelled'}};
    if(name==='./SideloadConnection')return{SideloadConnection:Connection};
@@ -248,6 +290,8 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
    throw Error('Unmocked '+name);
   // 装饰器仅是宿主平台边缘：现有组件的Prop布局参数与State一样保留原字段初始化，不替业务赋值。
   },Observed:x=>x,Component:x=>x,State(){},Prop(){},Watch:()=>()=>{},StorageProp:()=>()=>{},SheetType:{CENTER:'center',BOTTOM:'bottom'},BlurStyle:{NONE:'none'},AppStorage:{get:k=>storage.get(k),setOrCreate:(k,v)=>storage.set(k,v)},Uint8Array,ArrayBuffer,TextEncoder,TextDecoder,console,
+   // 只推进本虚拟应用看到的时钟，不更改宿主时间或其他用例的 Date。
+   Date:class extends Date{static now(){return Date.now()+(faults.clockStep??0);}},
    // unref 只允许进程退出，不会停止旧回调；记录真实 timer，并在本轮收尾先阻止新增与旧回调。
    setTimeout:(callback,delay,...args)=>{const t=setTimeout(()=>{timers.delete(t);if(!closing)callback(...args);},delay);t.unref();if(closing)clearTimeout(t);else timers.add(t);return t;},
    clearTimeout:t=>{timers.delete(t);clearTimeout(t);}});
@@ -258,9 +302,11 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
   return exports;
  }
  const windowKit={WindowStageLifecycleEventType:{SHOWN:1,RESUMED:2,PAUSED:3,HIDDEN:4},WindowEventType:{WINDOW_SHOWN:1,WINDOW_ACTIVE:2,WINDOW_INACTIVE:3,WINDOW_HIDDEN:4}};
- common={...load('commons/src/main/ets/utils/Base64Util.ets'),...load('commons/src/main/ets/common/SheetSizes.ets'),...load('commons/src/main/ets/common/device/DeviceProfile.ets'),DiagnosticPolicy:{hasTestHooks:()=>false},formatBytes:String,UPDATE_MANIFEST_URLS:[],formatError:String,DistributionPolicy:{allowSideloadUpdates:()=>true},
+ // 用可切换的包内声明模拟新进程。同号升级不能把旧进程的阶段当作接收成功。
+ common={get APP_VERSION(){return environment.versionName;},get APP_RELEASE_KIND(){return environment.releaseKind;},
+  ...load('commons/src/main/ets/utils/Base64Util.ets'),...load('commons/src/main/ets/common/SheetSizes.ets'),...load('commons/src/main/ets/common/device/DeviceProfile.ets'),DiagnosticPolicy:{hasTestHooks:()=>false},formatBytes:String,UPDATE_MANIFEST_URLS:[],formatError:String,DistributionPolicy:{allowSideloadUpdates:()=>true},
   ThemeMode:{SYSTEM:0},resolveTheme:()=>({}),resolveIsDark:()=>false,
-  LedgerState:{RUNNING:0,SUCCESS:1,FAILED:2,ABORTED:3,INTERRUPTED:5},AppLogger:{info(){},warn(){},error(){}},
+  LedgerState:{RUNNING:0,SUCCESS:1,FAILED:2,ABORTED:3,INTERRUPTED:5},AppLogger:{info(tag,msg,domain,id){if(tag==='SideloadUpdate')diagnostics.push({msg,id});},warn(){},error(){}},
   ledgerHas:(_d,id)=>rows.has(id),ledgerManifest:(_d,id)=>rows.get(id)||null,
   ledgerBegin:(_d,id,m)=>{rows.set(id,{activityId:id,runNonce:'fixture-'+id,...rows.get(id),...m,state:0});return true;},
   ledgerDirOf:(_d,id)=>'/sandbox/logs/ledger/'+id,
@@ -282,7 +328,7 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
    baseStable:selectedAsset.baseStable,audit:{bundleName:'com.amcl.launcher',versionName:selectedAsset.versionName,versionCode:selectedAsset.versionCode,
     product:selectedAsset.product,sourceRevision:payload,minApi:20,abi:'arm64-v8a',deviceTypes:['phone'],runtimeHostProtocols:[1]}});
   return JSON.stringify(candidate);
- },async createAndWait(spec,progress){counters.download++;if(delayDownload)await fetchGate.promise;fs.writeFileSync(mapped(spec.files[0].localPath),data);progress({taskId:1,bytesDone:data.length,bytesTotal:data.length,speedBps:5,finished:true});},cancel(){},purgeTask:()=>true,async awaitTaskReleased(){}})};
+ },async createAndWait(spec,progress){if(spec.files[0].bearerToken)trialDownloads.push(structuredClone(spec.files[0]));counters.download++;if(delayDownload)await fetchGate.promise;fs.writeFileSync(mapped(spec.files[0].localPath),data);progress({taskId:1,bytesDone:data.length,bytesTotal:data.length,speedBps:5,finished:true});},cancel(){},purgeTask:()=>true,async awaitTaskReleased(){}})};
  update=load('update/src/main/ets/SideloadUpdateModels.ets');Object.assign(update,load('update/src/main/ets/SideloadTransactionPolicy.ets'),load('update/src/main/ets/GitHubUpdateAssetResolver.ets'),load('update/src/main/ets/AppUpdatePolicy.ets'),load('update/src/main/ets/UpdateChecker.ets'),load('update/src/main/ets/AppArtifactReceiptResolver.ets'));
  const {SigningVault}=load('entry/src/main/ets/sideload/SigningVault.ets'),vault=new SigningVault(context);
  if((!expireMaterialFirst || materialFailureCount>0)&&applicationResponse===undefined&&!signingLookupFailure&&!signingRequestFailure&&!transientSigningFailures)await vault.importBundle(JSON.stringify({schema:1,keyAlias:'fixture',keyPassword:'test-only',storePassword:'test-only',signAlg:'SHA256withECDSA',
@@ -316,7 +362,10 @@ async function fixture({journal,account='valid',applicationResponse,signingLooku
   for(const handle of [...handles.values()])kitfs.closeSync(handle);
   assert.equal(handles.size,0);assert.equal(timers.size,0);assert.equal(pending.size,0);
  });
- return{coordinator,core,load,rows,counters,faults,fetchGate,signGate,connectionGate,closeGate,authBegins,authSessions,render,mountContent,context,environment,mapped,kitfs,vault,storage,runtimePlanApi,
+ return{coordinator,core,load,rows,counters,diagnostics,trialRequests,trialDownloads,signingInputs,faults,fetchGate,signGate,connectionGate,closeGate,authBegins,authSessions,render,mountContent,context,environment,mapped,kitfs,vault,storage,runtimePlanApi,
+  // 只移除当前 case 内存中的签名域，登录、下载、云端签名与安装仍由各自边界独立计数。
+  loseSigningKey(){assert(keys.delete(signingAlias));},
+  revealCreatedCertificate(){assert(generatedId);createdCertificateName='amcl_update_'+generatedId;},
   selectUri(uri,virtual){mapped(virtual);selectedUris.set(uri,virtual);},
   setObservation(v){observation=v;},authorize(index=authBegins.length-1){account='valid';const operation=authBegins[index];if(operation){operation.auth.valid=true;operation.callback(true,'fixture success');}else authObject.valid=true;},expireAccount(){account='expired';authObject.valid=false;}};
 }

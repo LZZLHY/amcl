@@ -29,9 +29,14 @@ export class SideloadTransactionPolicy {
     if(value.runtimeIntentId!==undefined && (typeof value.runtimeIntentId!=='string' || !new RegExp('^[0-9a-f]{32}$').test(value.runtimeIntentId)))return false;
     if(value.subscriptionRevision!==undefined && (!Number.isSafeInteger(value.subscriptionRevision)||value.subscriptionRevision<0))return false;
     if (!value.asset || !Number.isInteger(value.asset.versionCode) || typeof value.sameVersionTest !== 'boolean' ||
+      // 高码也要验证阶段与标签，不能在落盘恢复时绕过同号正式升级方向。
+      (AppUpdatePolicy.revision(value.asset.versionName)>0 && (
+        value.asset.tag!==AppUpdatePolicy.tagFor(value.asset.versionName,value.asset.releaseKind) ||
+        !AppUpdatePolicy.canInstall(value.beforeVersionCode,value.beforeVersionName ?? '',value.asset.versionCode,value.asset.versionName,
+          value.updateChannel ?? '',false,value.beforeReleaseKind,value.asset.releaseKind))) ||
       value.asset.versionCode < value.beforeVersionCode ||
       (value.asset.versionCode === value.beforeVersionCode && !(value.sameVersionTest && allowSameVersionTest) &&
-        !AppUpdatePolicy.canInstall(value.beforeVersionCode,value.beforeVersionName ?? '',value.asset.versionCode,value.asset.versionName,value.updateChannel ?? '',SideloadTransactionPolicy.manualDeveloper(value.asset))) ||
+        !AppUpdatePolicy.canInstall(value.beforeVersionCode,value.beforeVersionName ?? '',value.asset.versionCode,value.asset.versionName,value.updateChannel ?? '',SideloadTransactionPolicy.manualDeveloper(value.asset),value.beforeReleaseKind,value.asset.releaseKind)) ||
       (value.sameVersionTest && value.asset.versionCode !== value.beforeVersionCode) ||
       !Number.isInteger(value.beforeVersionCode) || !Number.isInteger(value.beforeUid) || value.beforeUid <= 0 ||
       typeof value.asset.sha256 !== 'string' || !new RegExp('^[0-9a-f]{64}$').test(value.asset.sha256)) return false;
@@ -99,7 +104,7 @@ export class SideloadTransactionPolicy {
   static confirms(value: SideloadUpdateTransaction, version: number, uid: number, payload: string, id: string, nonce: string,
     allowSameVersionTest: boolean = false, versionName: string = ''): boolean {
     const releaseChanged = !value.sameVersionTest && version === value.beforeVersionCode &&
-      AppUpdatePolicy.canInstall(value.beforeVersionCode,value.beforeVersionName ?? '',value.asset.versionCode,value.asset.versionName,value.updateChannel ?? '',SideloadTransactionPolicy.manualDeveloper(value.asset)) &&
+      AppUpdatePolicy.canInstall(value.beforeVersionCode,value.beforeVersionName ?? '',value.asset.versionCode,value.asset.versionName,value.updateChannel ?? '',SideloadTransactionPolicy.manualDeveloper(value.asset),value.beforeReleaseKind,value.asset.releaseKind) &&
       versionName === value.asset.versionName;
     const versionMatches = (!value.sameVersionTest && version > value.beforeVersionCode) ||
       releaseChanged || (value.sameVersionTest && allowSameVersionTest && version === value.beforeVersionCode);

@@ -21,6 +21,25 @@ int main() {
     CHECK(naturalOhos.imageExtent.width == naturalLegacy.imageExtent.width &&
            naturalOhos.imageExtent.height == naturalLegacy.imageExtent.height &&
            naturalOhos.preTransform == naturalLegacy.preTransform);
+    // 同样的驱动数值，逻辑目标可以不同。核对真实提供者采用的选择及比较规则。
+    auto echo = caps;
+    echo.currentExtent = {1320, 2848};
+    echo.supportedTransforms |= VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+    SwapchainGeometry landscape{}, portrait{}, reverse{};
+    CHECK(ChooseManagedGeometry(echo, {2848, 1320}, landscape));
+    CHECK(ChooseManagedGeometry(echo, {1320, 2848}, portrait));
+    CHECK(landscape.imageExtent.width == 1320 && landscape.imageExtent.height == 2848);
+    CHECK(portrait.imageExtent.width == 2848 && portrait.imageExtent.height == 1320);
+    CHECK(!MatchesManagedGeometry(landscape, portrait));
+    CHECK(MatchesManagedGeometry(landscape, landscape));
+    echo.currentTransform = VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+    CHECK(ChooseManagedGeometry(echo, landscape.surfaceExtent, reverse));
+    CHECK(!MatchesManagedGeometry(landscape, reverse));
+    echo.maxImageExtent = {1080, 2200};
+    CHECK(!ChooseManagedGeometry(echo, {2848, 1320}, reverse));
+    CHECK(ChooseManagedGeometry(echo, {2136, 990}, reverse));
+    echo.supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    CHECK(!ChooseManagedGeometry(echo, {2136, 990}, reverse));
     const auto stable = ChooseSwapchainGeometry(caps, {2688, 1216}, true);
     CHECK(stable.preTransform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
     CHECK(stable.imageExtent.width == 2688 && stable.imageExtent.height == 1216);

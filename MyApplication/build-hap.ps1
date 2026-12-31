@@ -54,6 +54,9 @@ $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ProjectRoot
 $Target = $Product
 
+# 公开快照只供源码复建。正式包必须从通过独立审核的生产源按发布流程构建。
+if ($Release) { throw 'Public source snapshots are for local reproduction only. Use the reviewed production source for official releases.' }
+
 if ($ValidationProfile -eq 'quick' -and ($Fresh -or $DeepAudit -or $Release -or $Product -ne 'default' -or $BuildMode -eq 'release' -or
     $AllowDirtyMobileGlues -or $NativeGlValidation -or $IncludeMobileGL -or @($Diagnostics | Where-Object { $_ -ne 'none' }).Count -gt 0)) {
     throw 'quick only supports ordinary default/debug without Fresh, DeepAudit or diagnostic overrides'

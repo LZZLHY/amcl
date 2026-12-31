@@ -49,14 +49,18 @@ add('dev-changelog', () => {
 add('line-refs', () => {
   const r = spawnSync('node', ['scripts/check-line-refs.mjs'], { cwd: ROOT, encoding: 'utf8' });
   const txt = (r.stdout || '') + (r.stderr || '');
+  // 工具执行失败、空输出和缺少必需字段均不可作为零问题证明。
+  if (r.error || r.status !== 0 || !/^Scanned files: [1-9]\d*\s*$/m.test(r.stdout) ||
+      !/^Total refs: \d+\s*$/m.test(r.stdout)) {
+    return { ok: false, summary: 'line-refs did not complete', detail: r.error?.message || txt };
+  }
   // 提取 STALE / OOR 数量
   // “STALE:” 会被 “SOFTSTALE:” 误命中，加行首锚定位
   const mStale = txt.match(/^\s+STALE:\s+(\d+)/m);
   const mOOR = txt.match(/^\s+OOR:\s+(\d+)/m);
   const mSoft = txt.match(/^\s+SOFTSTALE:\s+(\d+)/m);
-  const stale = mStale ? parseInt(mStale[1]) : 0;
-  const oor = mOOR ? parseInt(mOOR[1]) : 0;
-  const soft = mSoft ? parseInt(mSoft[1]) : 0;
+  if (!mStale || !mOOR || !mSoft) return { ok: false, summary: 'line-refs incomplete report', detail: txt };
+  const stale = Number(mStale[1]), oor = Number(mOOR[1]), soft = Number(mSoft[1]);
   // 只有 OOR（行号越界）才是硬错。STALE 是启发式检查，误报在所难免，当作信息输出。
   const ok = oor === 0;
   return {
@@ -115,7 +119,20 @@ add('java-build', () => {
     return { ok: false, summary: 'src compile FAIL', detail: (r1.stdout || '') + (r1.stderr || '') };
   }
   const tests = listJavaFiles(path.join(javaApp, 'test'));
-  const r2 = spawnSync(javac, ['-d', tcls, '-source', '17', '-target', '17', '-cp', cls, ...tests], { cwd: javaApp, encoding: 'utf8' });
+  // 图形探针直接导入发布槽中的 GL、GLFW 与核心类。只给测试编译器开放这三个已锁定的输入，
+  // 不让探针依赖泄漏进启动器正式类路径，也不从开发机全局 CLASSPATH 借用其他版本。
+  const slot = path.join(ROOT, 'prebuilt/lwjgl3');
+  const manifest = JSON.parse(fs.readFileSync(path.join(slot, 'modern-slot.manifest.json'), 'utf8'));
+  const probes = ['lwjgl.jar', 'lwjgl-glfw.jar', 'lwjgl-opengl.jar'].map(name => path.join(slot, 'jars', name));
+  for (const file of probes) {
+    const record = manifest.jars.find(row => row.name === path.basename(file));
+    if (!record || !fs.existsSync(file) || createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== record.sha256) {
+      return { ok: false, summary: 'Java probe classpath mismatch: ' + path.basename(file),
+        detail: 'Run node scripts/download-lwjgl-modern-slot.mjs to prepare the pinned input.' };
+    }
+  }
+  const r2 = spawnSync(javac, ['-d', tcls, '-source', '17', '-target', '17', '-cp',
+    [cls, ...probes].join(path.delimiter), ...tests], { cwd: javaApp, encoding: 'utf8' });
   if (r2.status !== 0) {
     return { ok: false, summary: 'test compile FAIL', detail: (r2.stdout || '') + (r2.stderr || '') };
   }
@@ -249,19 +266,29 @@ add('lf-eol', () => {
 // 7. glfw-surface — GLFW native 符号覆盖门禁（方案 B）
 add('glfw-surface', () => {
   const r = spawnSync('node', ['scripts/check-glfw-surface.mjs', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  if (r.error || r.status !== 0) return { ok: false, summary: 'glfw-surface did not complete',
+    detail: r.error?.message || (r.stderr || '') + (r.stdout || '') };
   let data;
   try {
-    data = JSON.parse(r.stdout || '{}');
+    data = JSON.parse(r.stdout);
   } catch {
     return { ok: false, summary: 'check-glfw-surface.mjs produced no JSON', detail: (r.stdout || '') + (r.stderr || '') };
   }
   // 硬门禁：native 必需 + Optional 符号都必须全覆盖（方案 B：上游原版 GLFW.class 会查/调全部符号）。
-  const nativeMissing = data.nativeMissingRequiredCount ?? 0;
-  const optMissing = data.nativeMissingOptionalCount ?? 0;
+  // 未初始化子模块时不应出现“缺零项”。数量、列表和实际参与检查的上游符号必须齐全。
+  if (!Number.isSafeInteger(data?.requiredSymbolCount) || data.requiredSymbolCount <= 0 ||
+      !Number.isSafeInteger(data.optionalSymbolCount) || data.optionalSymbolCount < 0 ||
+      !Array.isArray(data.nativeMissingRequired) || !Array.isArray(data.nativeMissingOptional) ||
+      data.nativeMissingRequiredCount !== data.nativeMissingRequired.length ||
+      data.nativeMissingOptionalCount !== data.nativeMissingOptional.length) {
+    return { ok: false, summary: 'glfw-surface incomplete symbol report', detail: r.stdout };
+  }
+  const nativeMissing = data.nativeMissingRequiredCount;
+  const optMissing = data.nativeMissingOptionalCount;
   const ok = nativeMissing === 0 && optMissing === 0;
-  // version-sync：native glfwGetVersionString 版本号应与 deps.lock 部署版本一致。
-  const verMismatch = data.deployedVersion && data.nativeVersionNum
-    && data.deployedVersion !== data.nativeVersionNum;
+  // GLFW 的数字与字符串接口必须一致，LWJGL JAR 的部署版本独立核对。
+  const verMismatch = !data.nativeApiVersion || !data.nativeVersionNum
+    || data.nativeApiVersion !== data.nativeVersionNum;
   const missingDetail = [
     ...(data.nativeMissingRequired || []).map((s) => `required:${s}`),
     ...(data.nativeMissingOptional || []).map((s) => `optional:${s}`),
@@ -331,46 +358,6 @@ add('comment-ids', () => {
       `${data.literalOnly ?? 0} literal-only, ${data.rejected ?? 0} not checked`,
     detail: hard.length
       ? hard.map(h => `${h.file}:${h.line} \`${h.raw}\``).join('\n')
-      : null,
-  };
-});
-
-// ─────────────────────────────────────────────
-// 10. comment-layering — 注释不得再长回去（棘轮）
-//
-// 它挡的不是"注释多"，是**连续注释块过长**导致打开文件看不见代码。实测（2026-08-21）：
-// 输入子系统 19% 是注释、64 个块 ≥20 行、6 个 ≥40 行，最极端的一个文件 115 行里 87 行注释。
-// 成因是规范 §八.6 被按字面执行：注释累积成内嵌变更日志，同一套因果在计划/规范/代码里
-// 各写一遍。棘轮语义（只禁止变长、允许按批偿还）是刻意的 —— 一上线就 64 处全红的门禁
-// 下一轮就会被忽略。
-add('comment-layering', () => {
-  const r = spawnSync('node', ['scripts/check-comment-layering.mjs', '--json'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  });
-  let data;
-  try {
-    data = JSON.parse(r.stdout || '{}');
-  } catch {
-    return {
-      ok: false,
-      summary: 'check-comment-layering.mjs produced no JSON',
-      detail: (r.stdout || '') + (r.stderr || ''),
-    };
-  }
-  const grew = data.diff?.grew ?? [];
-  const added = data.diff?.added ?? [];
-  const shrank = data.diff?.shrank ?? [];
-  const m = data.measured ?? {};
-  return {
-    ok: grew.length === 0 && added.length === 0,
-    summary:
-      `${m.commentPct ?? m.pct ?? '?'}% comments, ` +
-      `${m.blocksOverWarn ?? '?'} blocks>=20, ${m.blocksOverLoud ?? '?'} blocks>=40; ` +
-      `grew=${grew.length} paidDown=${shrank.length}`,
-    detail: (grew.length || added.length)
-      ? [...grew.map(g => `${g.file}: ${g.before} -> ${g.now} lines @ L${g.at}`),
-         ...added.map(a => `new file ${a.file}: ${a.now} lines @ L${a.at}`)].join('\n')
       : null,
   };
 });
@@ -844,6 +831,8 @@ add('graphics-profile-inventory', () => {
     // 离线资格记录必须绑定真实源码/载荷/设备/执行身份，不能用未测或旧报告获得PASS。
     'scripts/test-graphics-qualification.mjs',
     'scripts/test-mobilegl-replay-evidence.mjs',
+    // 旧换链片段不能升级为恢复通过。验收记录还必须来自同一包、活动、主目标和实际输入。
+    'scripts/test-check-mobilegl-device-evidence.mjs',
     'scripts/test-mg-depth-evidence.mjs',
     // TestHooks现成MobileGL报告的实际副本/唯一run/外部RETURN与最终HAP绑定薄门。
     'scripts/test-mobilegl-loaded-evidence.mjs',

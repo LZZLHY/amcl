@@ -8,13 +8,63 @@ import { SideloadFiles } from './SideloadFiles';
 export interface InstallExecutionIdentity {
   installId: string; ownerAttemptId: string; nonce: string; bundleName: string; product: string;
   beforeVersionCode: number; beforeUid: number; versionCode: number; expectedPayloadIdentity: string;
+  /** 来自本次已核验原件，只在准备阶段用来判断接手读者。它不改变旧版持久执行权的格式。 */
+  targetVersionName?: string;
   signedPath: string; signedSha256: string; protocol?: number; legacyTransactionId?: string;
 }
 /** CLAIM把真实child与exec前的完整日志baseline绑定；整体安装CAS仍是protocol2。 */
 export interface BmEvidenceAuthority {
   version: number; pid: number; directory: string; baselineSha256: string; baselineBytes: number;
   reservationPid: number; reservationStartTicks: number; reservationInode: string;
+  /** 仅证据 v2 带独立测得的启动时钟与活动时钟对照。v1 仍使用原始 proc 下界。 */
+  clockBasis?: string;
 }
+/** 应用在帮助命令前后按相反顺序读取两种公开系统时钟，单位为毫秒。 */
+export interface BmClockWindow {
+  activeBefore: number; startupBefore: number; startupAfter: number; activeAfter: number;
+}
+
+/**
+ * 部分系统的进程出生刻度包含深睡时间，HiLog 的单调秒不包含。仅凭日志行本身不能推算偏移。
+ * 限定在一次无安装探针的独立时钟区间内，拒绝时钟回退、跨休眠、异常长的观测或不同频率。
+ * 证据 v2 仅用于已实测异轴的设备。普通设备保持完全相同的 v1 线格式和判据。
+ */
+export class BmClockBasis {
+  static encode(window: BmClockWindow, born: number, hz: number, first: number, last: number): string {
+    return [window.activeBefore, window.startupBefore, window.startupAfter, window.activeAfter,
+      born, hz, first, last].join(',');
+  }
+
+  /** 固定顺序的八个十进制整数。多份证据须逐字一致，严禁宽松解析或接受外部脚本片段。 */
+  static lowerBound(basis: string, startTicks: number, hz: number): number {
+    if (!new RegExp('^[0-9]{1,16}(,[0-9]{1,16}){7}$').test(basis)) return -1;
+    const values: number[] = basis.split(',').map((v: string): number => Number(v));
+    if (values.some((v: number): boolean => !Number.isSafeInteger(v) || v < 0) || values.join(',') !== basis) return -1;
+    const activeBefore = values[0], startupBefore = values[1], startupAfter = values[2], activeAfter = values[3];
+    const probeTicks = values[4], rate = values[5], first = values[6], last = values[7];
+    if (rate < 1 || rate > 1000000 || (hz !== 0 && hz !== rate) || probeTicks < 1 ||
+      (startTicks !== 0 && startTicks < probeTicks) || activeBefore <= 0 || activeAfter < activeBefore ||
+      activeAfter - activeBefore > 60000 || startupAfter < startupBefore || startupAfter < activeAfter) return -1;
+    // 两端调用间的排队允许少量测量误差。差异来自系统读数，不能为了接受某一条日志平移时间轴。
+    const upperOffset = startupBefore - activeBefore;
+    const lowerOffset = startupAfter - activeAfter;
+    if (lowerOffset < 1 || upperOffset < lowerOffset - 2 || upperOffset - lowerOffset > 250) return -1;
+    const bornMs = (probeTicks / rate) * 1000;
+    if (bornMs + 1000 / rate <= startupBefore || bornMs > startupAfter + 1 ||
+      first > last || (first + 1) * 1000 <= activeBefore || last * 1000 > activeAfter ||
+      (first + 1) * 1000 <= bornMs - upperOffset || first + 1 > probeTicks / rate) return -1;
+    // 实际安装的 leader 一定晚于校准。新的深睡只能使判据偏严，不能扩大到旧 PID 的历史日志。
+    return Math.max(activeBefore / 1000, (startTicks === 0 ? probeTicks : startTicks) / rate - upperOffset / 1000);
+  }
+
+  /** 同一段格式一起写入 claim、exec 前进程记录和终态封账。 */
+  static fields(basis: string): string {
+    if (basis === '') return '"bmEvidenceVersion":1,';
+    if (BmClockBasis.lowerBound(basis, 0, 0) < 0) throw new InstallExecutionError('preparation', '安装观测时钟对照无效');
+    return '"bmEvidenceVersion":2,"clockBasis":"' + basis + '",';
+  }
+}
+
 export interface InstallExecutionGuards { assertCurrent: () => void; assertForeground: () => void; }
 export interface InstallExecutionObservation {
   kind: string; safeToRelease: boolean; bmSubmitted: boolean; code: number; message: string;
@@ -78,19 +128,32 @@ export class SideloadInstallProtocol {
     const quote = SideloadFiles.quote;
     const format = '{"installId":"' + identity.installId + '","nonce":"' + identity.nonce +
       '","bmPid":%s,"startTicks":%s,"clockTicks":' + clockTicks + '}';
-    const child = 'ticks=$(cut -d " " -f 22 /proc/$$/stat) || exit 60; ' +
+    // 必须在 exec 前取同 PID 的完整基线，不能将旧进程的同秒起止行当作本次帮助命令。
+    const child = SideloadInstallProtocol.captureFunction(2) +
+      'ticks=$(cut -d " " -f 22 /proc/$$/stat) || exit 60; ' +
       'case "$ticks" in ""|*[!0-9]*) exit 61;; esac; printf ' + quote(format) +
       ' "$$" "$ticks" > clock-process.json.pending && fsync clock-process.json.pending && ' +
-      'mv clock-process.json.pending clock-process.json && fsync . || exit 62; exec bm install -h';
-    return 'set -eu\ncd ' + quote(remote) + '\nsh -c ' + quote(child) + ' > clock-help.log 2>&1 &\n' +
-      'pid=$!\nwait "$pid"\nhilog -x -P "$pid" -T BMSTool -v monotonic | head -c 65536 > clock-axis.log\nfsync clock-axis.log\n';
+      'mv clock-process.json.pending clock-process.json && fsync . || exit 62\n' +
+      'capture_snapshot clock-before.log "$$" || exit 63\nexec bm install -h';
+    // 各失败阶段有独立标记。输出仅为固定状态码，不含系统日志、文件位置或本机标识。
+    return 'set -eu\numask 077\ncd ' + quote(remote) + '\n' + SideloadInstallProtocol.captureFunction(2) +
+      'sh -c ' + SideloadInstallProtocol.quoteScript_(child) + ' > clock-help.log 2>&1 &\npid=$!\n' +
+      'status=0\nwait "$pid" || status=$?\n' +
+      'if [ "$status" != 0 ]; then printf "AMCL_CLOCK:help:%s" "$status"; exit 0; fi\n' +
+      'capture_after clock-axis.log "$pid" clock-before.log help || status=$?\n' +
+      'if [ "$status" != 0 ] && [ "$status" != 2 ]; then printf "AMCL_CLOCK:read:1"; exit 0; fi\n' +
+      // 独立返回三个文件的长度和摘要。HDC 即使提前关闭通道并返回 0，也不能把残片当作设备原件。
+      'printf "AMCL_CLOCK:read:%s" "$status"\n' +
+      'for name in clock-process.json clock-before.log clock-axis.log; do\n' +
+      '  size=$(wc -c < "$name"); hash=$(sha256sum "$name" | cut -d " " -f 1)\n' +
+      '  printf ":%s:%s" "$((size+0))" "$hash"\ndone\n';
   }
   /**
    * 独立worker先核实候选摘要，失败也先以同decision撤销执行权才发整轮NoInvocation。
    * bm使用真实等待参数但退出0仍只记录CLI_RETURNED；未取得系统OnFinished不删除candidate。
    * aa重开只作观察通道，应用的新版本也不能替代BMS终态/一次执行权收尾的判断。
    */
-  static workerScript(identity: InstallExecutionIdentity, remote: string, clockTicks: number, mode: string = 'link'): string {
+  static workerScript(identity: InstallExecutionIdentity, remote: string, clockTicks: number, mode: string = 'link', clockBasis: string = ''): string {
     if (!SideloadInstallProtocol.validate(identity) || ['link', 'flock-rename'].indexOf(mode) < 0) throw new InstallExecutionError('preparation', '安装协议后端无效');
     if (!Number.isInteger(clockTicks) || clockTicks < 1 || clockTicks > 1000000) throw new InstallExecutionError('preparation', '系统单调时间能力未核实');
     const quote = SideloadFiles.quote;
@@ -103,12 +166,16 @@ export class SideloadInstallProtocol {
     const reservation = SideloadInstallProtocol.reservationFunctions();
     const preflight = 'preflight_failed() {\n  if [ -n "$directory" ] && [ -f "$directory/reservation-lock" ]; then release_pid || true; fi\n' +
       '  if decide revoke.record; then\n    publish result.json ' + record('pre-install-failed', false, 4) + '\n  fi\n  exit 52\n}\n';
+    const clockFields = BmClockBasis.fields(clockBasis);
+    if (clockBasis && BmClockBasis.lowerBound(clockBasis, 0, clockTicks) < 0) {
+      throw new InstallExecutionError('preparation', '安装时钟频率已变化');
+    }
     const commonFields = SideloadInstallProtocol.record(identity, 'claimed', true, 2, mode).slice(0, -1);
     const processFormat = '{"installId":"' + identity.installId + '","nonce":"' + identity.nonce +
       '","bmPid":%s,"startTicks":%s,"clockTicks":' + clockTicks +
-      ',"bmEvidenceVersion":1,"baselineBytes":%s,"baselineSha256":"%s","bmGroup":%s,"bmSession":%s,' +
+      ',' + clockFields + '"baselineBytes":%s,"baselineSha256":"%s","bmGroup":%s,"bmSession":%s,' +
       '"reservationPid":%s,"reservationStartTicks":%s,"reservationInode":"%s"}';
-    const claimFormat = commonFields + ',"bmEvidenceVersion":1,"bmEvidenceDirectory":"bm-evidence-%s",' +
+    const claimFormat = commonFields + ',' + clockFields + '"bmEvidenceDirectory":"bm-evidence-%s",' +
       '"bmPid":%s,"baselineBytes":%s,"baselineSha256":"%s","bmGroup":%s,"bmSession":%s,' +
       '"reservationPid":%s,"reservationStartTicks":%s,"reservationInode":"%s"}';
     const child = 'set -u\ndirectory=""\n' + publish + decision + capture + reservation + preflight +
@@ -123,7 +190,7 @@ export class SideloadInstallProtocol {
       // 已有同nonce decision也必须退出；赢得首次CAS后不再进行会失败的准备IO，直接exec同PID。
       'reservation_alive "$$" || preflight_failed\nif ! decide "$directory/claim.record"; then release_pid || true; exit 53; fi\n' +
       'exec bm install -r -p candidate.hap -w 600 -u ' + Math.floor(identity.beforeUid / 200000);
-    const evidenceFormat = '{"protocol":2,"bmEvidenceVersion":1,"installId":"' + identity.installId +
+    const evidenceFormat = '{"protocol":2,' + clockFields + '"installId":"' + identity.installId +
       '","nonce":"' + identity.nonce + '","candidateSha256":"' + identity.signedSha256 +
       '","targetVersionCode":' + identity.versionCode + ',"beforeUid":' + identity.beforeUid +
       ',"bmPid":%s,"format":"hilog-monotonic-msec","baselineComplete":true,"postComplete":true,' +
@@ -147,7 +214,7 @@ export class SideloadInstallProtocol {
       'if [ -f "$directory/bm-log-evidence.json" ]; then return 0; fi\n' +
       'read reservation_pid reservation_start ready_pgrp ready_sid reservation_inode < "$directory/reservation.ready" || return 57\n' +
       'reservation_alive "$bm_pid" || return 57\n' +
-      'capture_snapshot "$directory/bm-terminal.log" "$bm_pid" || return 57\n' +
+      'capture_after "$directory/bm-terminal.log" "$bm_pid" "$directory/bm-before.log" install || return 57\n' +
       'reservation_alive "$bm_pid" || return 57\n' +
       'baseline_bytes=$(wc -c < "$directory/bm-before.log")\nbaseline_hash=$(sha256sum "$directory/bm-before.log" | cut -d " " -f 1)\n' +
       'post_bytes=$(wc -c < "$directory/bm-terminal.log")\npost_hash=$(sha256sum "$directory/bm-terminal.log" | cut -d " " -f 1)\n' +
@@ -164,11 +231,23 @@ export class SideloadInstallProtocol {
    * 两次snapshot均用同一msec格式。timeout和文件上限约束完整命令，绝不用head截断后假装成功。
    * 输出必须正常EOF、退出0、小于64KiB且文件/目录同步成功；空文件仍保留真实存在及SHA。
    */
-  private static captureFunction(): string {
+  private static captureFunction(seconds: number = 15): string {
+    // 应用内短命令上限 20 秒，帮助检查最多读五次，交接后独立 worker 沿用原单次上限。
     return 'capture_snapshot() {\n  snapshot="$1"; log_pid="$2"; temporary="$snapshot.pending.$$"\n' +
-      '  (ulimit -f 128 && timeout 15 hilog -x -P "$log_pid" -T BMSTool -v monotonic > "$temporary") || return 1\n' +
+      '  (ulimit -f 128 && timeout '+ seconds + ' hilog -x -P "$log_pid" -T BMSTool -v monotonic > "$temporary") || return 1\n' +
       '  bytes=$(wc -c < "$temporary") || return 1\n  [ "$bytes" -ge 0 ] && [ "$bytes" -lt 65536 ] || return 1\n' +
-      '  fsync "$temporary" && mv "$temporary" "$snapshot" && fsync "$(dirname "$snapshot")"\n}\n';
+      '  fsync "$temporary" && mv "$temporary" "$snapshot" && fsync "$(dirname "$snapshot")"\n}\n' +
+      // hilog 为异步管道。等的是同一进程的新增日志，不重跑帮助命令，更不重跑安装。
+      // 这里仅决定采集时机，不能以 grep 的结果代替下游完整 UTF-8、摘要、身份和唯一性校验。
+      'capture_after() {\n  after_path="$1"; after_pid="$2"; before_path="$3"; phase="$4"\n' +
+      '  before_size=$(wc -c < "$before_path") || return 1\n  from=$((before_size+1))\n' +
+      '  for pause in 0 0.2 0.5 1; do\n' +
+      '    if [ "$pause" != 0 ]; then sleep "$pause" || return 1; fi\n' +
+      '    capture_snapshot "$after_path" "$after_pid" || return 1\n' +
+      '    tail -c +"$from" "$after_path" | grep -Fq "bm exec start" || continue\n' +
+      '    tail -c +"$from" "$after_path" | grep -Fq "bm exec end" || continue\n' +
+      '    if [ "$phase" = install ]; then tail -c +"$from" "$after_path" | grep -Fq "on finished result is" || continue; fi\n' +
+      '    return 0\n  done\n  return 2\n}\n';
   }
   /**
    * 用真实会话/进程组成员保留BM leader的数字PID，不能假设shell延迟wait就能保留zombie。
@@ -257,13 +336,18 @@ export class SideloadInstallProtocol {
       const row = JSON.parse(body) as Record<string, Object>;
       const pid = Number(row['bmPid']), bytes = Number(row['baselineBytes']);
       const reservationPid = Number(row['reservationPid']), reservationStart = Number(row['reservationStartTicks']);
-      if (row['bmEvidenceVersion'] !== 1 || !Number.isSafeInteger(pid) || pid <= 0 ||
+      const version = row['bmEvidenceVersion'];
+      const basis = row['clockBasis'];
+      if (version === 1 ? basis !== undefined : (version !== 2 || typeof basis !== 'string' ||
+        BmClockBasis.lowerBound(basis as string, 0, 0) < 0)) return undefined;
+      if (!Number.isSafeInteger(pid) || pid <= 0 ||
         row['bmEvidenceDirectory'] !== 'bm-evidence-' + pid || !Number.isSafeInteger(bytes) || bytes < 0 || bytes >= 65536 ||
         row['bmGroup'] !== pid || row['bmSession'] !== pid || !Number.isSafeInteger(reservationPid) || reservationPid <= 0 || reservationPid === pid ||
         !Number.isSafeInteger(reservationStart) || reservationStart <= 0 || typeof row['reservationInode'] !== 'string' ||
         !new RegExp('^[0-9]{1,20}$').test(String(row['reservationInode'])) ||
         typeof row['baselineSha256'] !== 'string' || !new RegExp('^[0-9a-f]{64}$').test(String(row['baselineSha256']))) return undefined;
-      return { version: 1, pid: pid, directory: String(row['bmEvidenceDirectory']),
+      return { version: version as number, clockBasis: basis as string | undefined,
+        pid: pid, directory: String(row['bmEvidenceDirectory']),
         baselineSha256: String(row['baselineSha256']), baselineBytes: bytes, reservationPid: reservationPid,
         reservationStartTicks: reservationStart, reservationInode: String(row['reservationInode']) };
     } catch (_) { return undefined; }
@@ -274,10 +358,11 @@ export class SideloadInstallProtocol {
    * 任意保护/采集失败仍保留sentinel和unknown，不能为恢复界面补造完整证据。
    */
   static observeEvidenceScript(identity: InstallExecutionIdentity, authority: BmEvidenceAuthority, decisionBody: string): string {
-    if (!SideloadInstallProtocol.validate(identity) || authority.version !== 1 ||
+    if (!SideloadInstallProtocol.validate(identity) ||
+      (authority.version === 1 ? authority.clockBasis !== undefined : (authority.version !== 2 || !authority.clockBasis)) ||
       authority.directory !== 'bm-evidence-' + authority.pid) throw new InstallExecutionError('preparation', '系统观测身份无效');
     const quote = SideloadFiles.quote;
-    const format = '{"protocol":2,"bmEvidenceVersion":1,"installId":"' + identity.installId +
+    const format = '{"protocol":2,' + BmClockBasis.fields(authority.clockBasis ?? '') + '"installId":"' + identity.installId +
       '","nonce":"' + identity.nonce + '","candidateSha256":"' + identity.signedSha256 +
       '","targetVersionCode":' + identity.versionCode + ',"beforeUid":' + identity.beforeUid +
       ',"bmPid":' + authority.pid + ',"format":"hilog-monotonic-msec","baselineComplete":true,"postComplete":true,' +
@@ -285,7 +370,7 @@ export class SideloadInstallProtocol {
       '"reservationPid":' + authority.reservationPid + ',"reservationStartTicks":' + authority.reservationStartTicks +
       ',"reservationInode":"' + authority.reservationInode + '"}';
     return 'set -eu\numask 077\ncd ' + quote(SideloadInstallProtocol.remote(identity)) + '\n' +
-      SideloadInstallProtocol.captureFunction() + SideloadInstallProtocol.reservationFunctions() +
+      SideloadInstallProtocol.captureFunction(3) + SideloadInstallProtocol.reservationFunctions() +
       'directory=' + quote(authority.directory) + '\nreservation_pid=' + authority.reservationPid +
       '\nreservation_start=' + authority.reservationStartTicks + '\nreservation_inode=' + quote(authority.reservationInode) + '\n' +
       '[ "$(cat decision)" = ' + quote(decisionBody) + ' ]\n' +
@@ -294,7 +379,7 @@ export class SideloadInstallProtocol {
       'if [ -f "$directory/bm-log-evidence.json" ]; then exit 0; fi\n' +
       '[ -f "$directory/bm-before.log" ] && [ -f "$directory/bm-process.json" ]\n' +
       '[ ! -e /proc/' + authority.pid + '/stat ]\nreservation_alive ' + authority.pid + '\n' +
-      'capture_snapshot "$directory/bm-terminal.log" ' + authority.pid + '\nreservation_alive ' + authority.pid + '\n' +
+      'capture_after "$directory/bm-terminal.log" ' + authority.pid + ' "$directory/bm-before.log" install\nreservation_alive ' + authority.pid + '\n' +
       'baseline_bytes=$(wc -c < "$directory/bm-before.log")\nbaseline_hash=$(sha256sum "$directory/bm-before.log" | cut -d " " -f 1)\n' +
       'post_bytes=$(wc -c < "$directory/bm-terminal.log")\npost_hash=$(sha256sum "$directory/bm-terminal.log" | cut -d " " -f 1)\n' +
       'temporary="$directory/bm-log-evidence.json.pending.$$"\nprintf ' + quote(format) +

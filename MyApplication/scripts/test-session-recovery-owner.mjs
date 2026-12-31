@@ -1392,3 +1392,34 @@ test('删除父目录fsync未知不通知准入已删除，不能把未知absenc
     assert.equal(owner.latestDispatch_, next, '旧删除不确定性只限制清理');
   } finally { await f.close(); }
 });
+
+// 对照真实运行故障与准备失败。未结束时只写原局证据，不能先封账。JVM 正常退出和迟到系统崩溃分别复核。
+for (const withExit of [true,false]) test('运行期图形故障保留归属并接受同局迟到崩溃 '+withExit,async()=>{
+  const f=fixture();
+  try {
+    const runtimeFailure=f.runtime.load('launch/src/main/ets/GraphicsRuntimeFailure.ets');
+    const args=[f.runtime.directory,f.id,101,'nativegl','egl-current-repeated-mismatch',12299,1,417];
+    const before=f.ledger.ledgerManifest(f.runtime.directory,f.id);
+    assert.equal(before.state,f.ledger.LedgerState.RUNNING);
+    assert.equal(await runtimeFailure.saveGraphicsRuntimeFailure(...args),true);
+    assert.equal(await runtimeFailure.saveGraphicsRuntimeFailure(...args),true);
+    assert.equal(await runtimeFailure.saveGraphicsRuntimeFailure(...args.slice(0,7),418),false);
+    const other=[...args];other[2]=102;assert.equal(await runtimeFailure.saveGraphicsRuntimeFailure(...other),false);
+    const fresh=f.ledger.ledgerManifest(f.runtime.directory,f.id);
+    assert.equal(fresh.state,f.ledger.LedgerState.RUNNING);
+    assert.equal(await runtimeFailure.readGraphicsRuntimeFailure(f.runtime.directory,{...fresh,runNonce:'another'}),undefined);
+    if(withExit)f.publish(0);
+    const owner=f.makeOwner();await owner.wake();
+    const first=(await owner.results())[0];
+    assert.equal(first.outcome.source,'session.graphics');
+    assert.equal(first.outcome.state,f.ledger.LedgerState.FAILED);
+    assert.equal(f.ledger.ledgerManifest(f.runtime.directory,f.id).outcomeSource,'session.graphics');
+    await owner.acknowledgePresentation(f.id,first.revision);
+    f.runtime.write('logs/platform-events/event-graphics-late.json',JSON.stringify({name:'APP_CRASH',
+      activityId:f.id,runNonce:'recovery-owner-test',eventAt:f.exit.timestamp}));
+    owner.notifyPlatformPublication();await owner.wake();
+    const after=f.ledger.ledgerManifest(f.runtime.directory,f.id);
+    assert.equal(after.outcomeSource,'platform.APP_CRASH');assert.equal(after.state,f.ledger.LedgerState.CRASHED);
+    const writes=f.counts.end;await owner.wake();assert.equal(f.counts.end,writes);
+  }finally{await f.close()}
+});

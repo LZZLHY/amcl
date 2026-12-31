@@ -1,20 +1,23 @@
 #include <cstdio>
 #include <cstdint>
 #define GLFW_PLATFORM_ERROR 0x10008
-#define AMCL_DESKTOP_FULLSCREEN 3
+#include "desktop_host_api.h"
+#define OH_LOG_INFO(...) ((void)0)
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"%d: %s\n",__LINE__,#x); return 1; } } while(0)
-struct GLFWwindow {};
+struct GLFWwindow { bool auxiliary=false; int width=1280,height=720; };
+bool glfwOHOS_PromoteWindow(GLFWwindow* w){w->auxiliary=false;return true;}
 struct GLFWimage { int width, height; unsigned char* pixels; };
 struct GLFWmonitor {int64_t desktopId;};
 static bool nativeGl=true, available=true, accepted=true;
 static int calls=0, errors=0, requestedKind=0, requestedEnabled=0, requestedId=0, requestedWidth=0, requestedHeight=0;
-struct Host {
-    uint64_t submit(int kind,int enabled,int id,int width,int height,const char*) const {
-        ++calls;requestedKind=kind;requestedEnabled=enabled;requestedId=id;requestedWidth=width;requestedHeight=height;
-        return accepted?42:0;
-    }
-} host;
-const Host* amclDesktopHostResolve(){return available?&host:nullptr;}
+uint64_t submit(int32_t kind,int32_t enabled,int32_t id,int32_t width,int32_t height,const char*) {
+    ++calls;requestedKind=kind;requestedEnabled=enabled;requestedId=id;requestedWidth=width;requestedHeight=height;
+    return accepted?42:0;
+}
+extern "C" const AmclDesktopHostV1* amclDesktopHostResolve(){
+    static const auto host=[](){AmclDesktopHostV1 value{};value.submit=submit;return value;}();
+    return available ? &host : nullptr;
+}
 void OnError(int,const char*){++errors;}
 static auto g_errorCallback=OnError;
 namespace amcl::desktop {bool NativeGlRequested(){return nativeGl;}}
@@ -48,5 +51,18 @@ int main(){
     accepted=false;CHECK(!glfwOHOS_ApplyInitialMonitor(&window,&monitor,1280,720) && errors==1);
     available=false;CHECK(!glfwOHOS_ApplyInitialMonitor(&window,&monitor,1280,720) && errors==2);
     nativeGl=false;CHECK(glfwOHOS_ApplyInitialMonitor(&window,&monitor,1280,720) && calls==2);
+    // 运行真实 GLFW 入口。无论窗口服务接受还是拒绝，四个字段只归一条命令。
+    available=true; nativeGl=true;
+    glfwSetWindowMonitor(&window,nullptr,-45,27,960,540,60);
+    CHECK(calls==3 && errors==3 && requestedKind==AMCL_DESKTOP_WINDOWED_RESTORE);
+    CHECK(requestedEnabled==-45 && requestedId==27 && requestedWidth==960 && requestedHeight==540);
+    accepted=true;
+    glfwSetWindowMonitor(&window,nullptr,900,200,1280,720,0);
+    CHECK(calls==4 && errors==3 && requestedKind==AMCL_DESKTOP_WINDOWED_RESTORE);
+    glfwSetWindowMonitor(&window,&monitor,0,0,1920,1080,60);
+    CHECK(calls==5 && requestedKind==AMCL_DESKTOP_FULLSCREEN && requestedId==7);
+    window.auxiliary=true;
+    glfwSetWindowMonitor(&window,nullptr,0,0,1,1,0);
+    CHECK(calls==5 && window.auxiliary);
     std::puts("GLFW optional window icons, error isolation and initial fullscreen dispatch PASS");
 }

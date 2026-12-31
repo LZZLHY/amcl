@@ -2,11 +2,11 @@
   "schema": 1,
   "javaOutputRelease": 8,
   "compiler": "javac 25.0.2",
-  "inputSha256": "78816db55fa7614c740ff93573354979833846dfd53fc67afa2decd38ecf7d04",
-  "sha256": "544bb6ef2983060abbfd73a159cd896aebe2b90c9bdb3adeab78e243b35307f6",
-  "size": 145321,
+  "inputSha256": "68fd0ed522bab123e5b0a490a89beb541d1160ddcd3506237e088c884b8439d7",
+  "sha256": "0da6d32c0e1796d643c8a6bec0fff94ab9dc198c5cd938891588ea3d91f47610",
+  "size": 166545,
   "asmSha256": "03d99a74ad1ee5c71334ef67437f4ef4fe3488caa7c96d8645abc73c8e2017d4",
-  "contractSha256": "10ab186a6fc7acc2b7536dce92096981945b9b943e741d7e9f04cd1ed402e9e2",
+  "contractSha256": "308ca8d73b0edc031bab8b120ddc7c029f34118ac4393b5f39bc12c033333a67",
   "sources": [
     {
       "path": "scripts/build-cpu-agent.py",
@@ -22,11 +22,27 @@
     },
     {
       "path": "JavaCpuAgent/src/com/amcl/cpu/CpuAgent.java",
-      "sha256": "dad313124b9344ef192e6c6b2dccf20871c472b4722dfba8d4f921f073bb82bc"
+      "sha256": "a02ce72074c42691b2c9376c46eead25c8baa546e1a2925f527b7fc35da198d5"
     },
     {
       "path": "JavaCpuAgent/src/com/amcl/gamepad/Sdl2NativeLoader.java",
       "sha256": "926f01599f26a04a8447e58d00b2be21916f3e040f31e518ed1e7aabefa1e539"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/FrameBinding.java",
+      "sha256": "871ca93b4e2aa2cfca5e0cb33b4868230a6f824038ffeac41ef4faff11fd839a"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/FrameContext.java",
+      "sha256": "c4cb7a4fa4b3a49daa6215e96de29077e50ee43c6629c4013e3583a98a7417f0"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/NativeGlFrameGuard.java",
+      "sha256": "da1396739090b4b7b44dc728c2ff6efee993a6298f1141adb6ef8ab0db5f8ddc"
+    },
+    {
+      "path": "JavaCpuAgent/src/com/amcl/graphics/NativeGlFrameProbe.java",
+      "sha256": "a53a18b60359dbeba501024e195d78a42342d6daed1899eae3aea5c1de0cb8a5"
     }
   ],
   "classes": [
@@ -78,6 +94,18 @@
     "com/amcl/gamepad/Sdl2NativeLoader$Redirect$2.class",
     "com/amcl/gamepad/Sdl2NativeLoader$Redirect$3.class",
     "com/amcl/gamepad/Sdl2NativeLoader$Redirect.class",
-    "com/amcl/gamepad/Sdl2NativeLoader.class"
+    "com/amcl/gamepad/Sdl2NativeLoader.class",
+    "com/amcl/graphics/FrameBinding$Copy.class",
+    "com/amcl/graphics/FrameBinding.class",
+    "com/amcl/graphics/FrameContext$1.class",
+    "com/amcl/graphics/FrameContext.class",
+    "com/amcl/graphics/NativeGlFrameGuard$1.class",
+    "com/amcl/graphics/NativeGlFrameGuard$Boundary$1.class",
+    "com/amcl/graphics/NativeGlFrameGuard$Boundary$2.class",
+    "com/amcl/graphics/NativeGlFrameGuard$Boundary$3.class",
+    "com/amcl/graphics/NativeGlFrameGuard$Boundary$4.class",
+    "com/amcl/graphics/NativeGlFrameGuard$Boundary.class",
+    "com/amcl/graphics/NativeGlFrameGuard.class",
+    "com/amcl/graphics/NativeGlFrameProbe.class"
   ]
 }

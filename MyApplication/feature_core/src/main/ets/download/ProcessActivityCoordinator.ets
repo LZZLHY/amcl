@@ -39,6 +39,8 @@ export class ProcessActivityCoordinator {
   private static owner_: ProcessActivityCoordinator | undefined = undefined;
   private files_: Set<ProcessFileReservation> = new Set<ProcessFileReservation>();
   private sharedGame_: SharedProcessGameLease | undefined = undefined;
+  // 数据根在迁移期间不能让下载、导出或另一轮切换继续取得写入资格。
+  private migration_: ProcessFileReservation | undefined = undefined;
 
   /** 同进程 HAR 单例；独立游戏进程拥有自己的实例，不借父侧布尔值授予退出权限。 */
   static instance(): ProcessActivityCoordinator {
@@ -48,16 +50,22 @@ export class ProcessActivityCoordinator {
 
   /**
    * 第一个异步步骤前预约，到执行/取消/验证真正结束才释放。同一业务允许嵌套预约，
-   * 不同文件业务可以并行，它们只排斥共享游戏。释放闭包绑定原对象且幂等；不接受
+   * 普通文件业务可以并行，游戏根迁移期间独占。释放闭包绑定原对象且幂等；不接受
    * 任务 id 冒认，也不从展示列表推断空闲。
    */
-  acquireFileTask(reason: string): () => void {
+  acquireFileTask(reason: string, storageMigration: boolean = false): () => void {
+    if (this.migration_ !== undefined) throw new Error('正在迁移游戏数据，请稍后重试');
+    if (storageMigration && this.files_.size>0) throw new Error('仍有文件任务，请在完成或取消后再迁移游戏数据');
     if (this.sharedGame_ !== undefined) {
       throw new Error('游戏正在本应用进程中准备或运行，请结束游戏并返回启动器后再开始' + reason);
     }
     const owner: ProcessFileReservation = new ProcessFileReservation();
     this.files_.add(owner);
-    return (): void => { this.files_.delete(owner); };
+    if (storageMigration) this.migration_=owner;
+    return (): void => {
+      this.files_.delete(owner);
+      if (this.migration_===owner) this.migration_=undefined;
+    };
   }
 
   /**

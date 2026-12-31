@@ -107,6 +107,11 @@ if (!snapshotFlag) {
 }
 
 /** 两条进程路线仅抽取实际前后台方法；恢复/设置/日志边缘不参与输入资格裁决。 */
+function storePolicy() {
+  const {DistributionPolicy,DistributionChannel}=makePureEtsLoader()('commons/src/main/ets/common/DistributionPolicy.ets');
+  DistributionPolicy.configure(DistributionChannel.Store);
+  return DistributionPolicy;
+}
 function ability(relative, f) {
   const body = fs.readFileSync(path.join(root, relative), 'utf8');
   const ast = compiler.createSourceFile(relative, body, compiler.ScriptTarget.Latest, true);
@@ -120,6 +125,8 @@ function ability(relative, f) {
     getTaskActivityOwner: () => ({ setForeground: active => assert.equal(typeof active, 'boolean') }),
     ModAudioRuntime: { setForeground: active => assert.equal(typeof active, 'boolean') },
     AppStorage: { setOrCreate: noop }, ProductBuildProfile: { storeChannel: true },
+    // 这里模拟原商店进程，真实渠道守卫不得进入 HDC 前后台回调。
+    DistributionPolicy: storePolicy(),
     ProductInputProfile: { selection: () => ({ isolatedGameProcess: false }) },
     TAG: 'page-facts-fixture', LOG_DOMAIN_LAUNCH: 1,
     FRAME_RATE_FOREGROUND_SOURCE_GAME: 2, FRAME_RATE_FOREGROUND_SOURCE_ENTRY: 1,
@@ -146,6 +153,8 @@ function fixture(observe) {
   class Window { enter() { return Promise.resolve(this.snapshot()); } snapshot() { return { windowId: 9 }; } restore() { return Promise.resolve(); } }
   class Logger { info() {} warn() {} error() {} }
   const env = environment({ commons: { ActivityLogger: Logger, LOG_DOMAIN_LAUNCH: 1 }, imports: {
+      // 会话现在跨页面持有图形票据模块。仅替代本组未调用的系统摘要能力。
+      '@kit.CryptoArchitectureKit': { cryptoFramework: {} },
     'gamecontrol': gamecontrol, 'launch': makePureEtsLoader()('launch/src/main/ets/ResolvedInputPlan.ets'),
     'libentry.so': { default: native },
     '@kit.BasicServicesKit': { systemDateTime: { TimeType: { ACTIVE: 1 }, getUptime: () => 0 } },

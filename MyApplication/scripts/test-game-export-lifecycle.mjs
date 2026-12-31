@@ -410,7 +410,9 @@ function fixture({ fabric = false, missingLibrary = false, nativeHashes = false 
     assert.equal(result.status, 0, result.stderr); return Object.fromEntries(Object.entries(JSON.parse(result.stdout)).map(([key, value]) => [key, Buffer.from(value, 'base64')]));
   }
   return { state, directory, physical, put, network, coordinator, registry, sourcePolicy, load, selected, request, terminal, sourceIdentity, readZip, versionId,
-    close() {
+    async close() {
+      // UI 终态可能先于真实执行结束，必须等账本落盘，避免清理后迟到写入重建目录。
+      if (coordinator.execution_) await coordinator.execution_;
       const owner = modules.get('feature_core/src/main/ets/download/TaskActivityOwner.ets')?.getTaskActivityOwner();
       if (owner?.retryTimer_ >= 0) { clearTimeout(owner.retryTimer_); owner.retryTimer_ = -1; }
       assert.equal(openFiles.size, 0); assert.equal(state.nativeHashJobs.size, 0); assert.equal(state.registryLease, 0); assert.equal(state.versionLease, 0);
@@ -504,7 +506,7 @@ for (const boundary of ['init', 'add']) test(`same-Sheet close before delayed hi
     const lease = processOwner.acquireSharedGame(); lease.releasePreparation();
   } finally {
     release(); if (f.coordinator.execution_) await f.coordinator.execution_;
-    p.page.onPageHide(); f.close();
+    p.page.onPageHide(); await f.close();
   }
 });
 
@@ -524,7 +526,7 @@ test('hidden Index unsubscribes before delayed history commit and receives no la
     release(); await execution; await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.state.history.length, 1); assert.equal(p.observations.historyWaits, waitsBefore);
     assert.equal(p.observations.sourceReads, 0);
-  } finally { release(); if (f.coordinator.execution_) await f.coordinator.execution_; f.close(); }
+  } finally { release(); if (f.coordinator.execution_) await f.coordinator.execution_; await f.close(); }
 });
 
 test('history persistence failure retains warning notification without replacing successful export outcome', async () => {
@@ -540,7 +542,7 @@ test('history persistence failure retains warning notification without replacing
     assert.equal(f.coordinator.execution_, undefined);
     const owner = f.load('feature_core/src/main/ets/download/ProcessActivityCoordinator.ets').ProcessActivityCoordinator.instance();
     const lease = owner.acquireSharedGame(); lease.releasePreparation();
-  } finally { unsubscribe(); f.close(); }
+  } finally { unsubscribe(); await f.close(); }
 });
 
 test('export process owner stays held during actual URI write after source leases release, until execution settles', async () => {
@@ -563,7 +565,7 @@ test('export process owner stays held during actual URI write after source lease
     assert.equal((await f.terminal()).state, 'succeeded'); assert.equal(f.coordinator.execution_, undefined);
     const lease = processOwner.acquireSharedGame(); lease.releasePreparation();
     assert.deepEqual(f.sourceIdentity(), before); assert.equal(f.coordinator.downloadIds_.size, 0);
-  } finally { release?.(); if (f.coordinator.execution_) await f.coordinator.execution_; f.close(); }
+  } finally { release?.(); if (f.coordinator.execution_) await f.coordinator.execution_; await f.close(); }
 });
 
 test('export reserves the process before initial record IO even while execution_ is not published yet', async () => {
@@ -587,7 +589,7 @@ test('export reserves the process before initial record IO even while execution_
     assert.deepEqual(f.sourceIdentity(), before);
   } finally {
     release?.(); if (starting) { try { await starting; } catch (_) { /* 原断言保留失败原因，先等所有IO收尾。 */ } }
-    if (f.coordinator.execution_) await f.coordinator.execution_; f.close();
+    if (f.coordinator.execution_) await f.coordinator.execution_; await f.close();
   }
 });
 
@@ -610,7 +612,7 @@ for (const sample of [
     const persisted = fs.readFileSync(f.physical('/app/game-export/records/' + task.id + '.json'), 'utf8');
     assert.equal(JSON.parse(persisted).view.filename, sample.expected);
     assert(!persisted.includes(sample.uri), '私有任务不能持久化系统目标URI授权');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /**
@@ -630,7 +632,7 @@ for (const loader of ['vanilla', 'fabric', 'forge', 'neoforge']) {
       assert.equal(f.state.downloadCalls, 0);
       assert.equal(f.state.processorCalls, 0);
       assert.deepEqual(f.sourceIdentity(), before);
-    } finally { f.close(); }
+    } finally { await f.close(); }
   });
 }
 
@@ -659,7 +661,7 @@ for (const format of ['full', 'modrinth', 'curseforge']) {
       const prefix = format === 'full' ? '.minecraft/versions/' + request.exportId + '/' : 'overrides/';
       const entries = f.readZip(); assert.equal(entries[prefix + 'resourcepacks/A.zip'].toString(), 'safe pack bytes');
       assert(!Object.keys(entries).some(name => name.includes('C:ghost')));
-    } finally { f.close(); }
+    } finally { await f.close(); }
   });
 }
 
@@ -693,7 +695,7 @@ for (const fabric of [false, true]) for (const format of ['full', 'modrinth', 'c
       await f.coordinator.execution_;
       assert.equal(f.state.history.length, 1); assert.equal(f.state.history[0].exportTaskId, task.id);
       assert.equal(await f.coordinator.restoreTask(task.id), true); assert.equal(f.coordinator.getTask().state, 'succeeded');
-    } finally { f.close(); }
+    } finally { await f.close(); }
   });
 }
 
@@ -709,7 +711,7 @@ test('busy running, unknown desktop state, waiting/paused downloads and persiste
     }
     f.put('/mc/versions/1.20.1/.amcl-mc-pending.json', '{}'); await assert.rejects(f.coordinator.checkPlan(request), /安装意图/);
     assert.equal(f.state.pickerCalls, 0); assert.equal(f.state.downloadCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 历史恢复在读盘边界停住；它不得接管随后预约/执行的owner，也不能回写错误的任务记录。 */
@@ -745,7 +747,7 @@ for (const phase of ['running', 'picker', 'finished']) test(`late historical res
     assert.equal(fs.readFileSync(f.physical(record), 'utf8'), old, '历史记录不能被新任务阶段污染');
     const saved = JSON.parse(fs.readFileSync(f.physical('/app/game-export/records/' + id + '.json'), 'utf8')).view;
     assert.equal(saved.id, id); assert.equal(saved.state, phase === 'finished' ? 'succeeded' : 'cancelled');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 可选草稿损坏不能阻断有效源；新保存先保留原始字节，再建立可用于实际导出的合法草稿。 */
@@ -765,7 +767,7 @@ for (const body of ['{broken-json', '{}', '[null]']) test(`invalid draft is opti
     assert.deepEqual(fs.readFileSync(f.physical('/app/game-export/quarantine/' + backups[0])), raw);
     const preview = await f.coordinator.checkPlan(request); await f.coordinator.pickAndStart({ filesDir: '/app' }, preview);
     assert.equal((await f.terminal()).state, 'succeeded');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('stale isolation draft and rejected previous save do not block fresh source choices', async () => {
@@ -780,7 +782,7 @@ test('stale isolation draft and rejected previous save do not block fresh source
     assert.equal(await f.coordinator.loadDraft('/mc', f.versionId), null);
     await f.coordinator.saveDraft(request); assert.deepEqual(await f.coordinator.loadDraft('/mc', f.versionId), request);
     assert(!fs.existsSync(f.physical('/app/game-export/quarantine')), '格式合法的过期条目按正常新选择替换');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('unconfirmed draft quarantine cannot overwrite the original malformed bytes', async () => {
@@ -796,7 +798,7 @@ test('unconfirmed draft quarantine cannot overwrite the original malformed bytes
     for (const name of fs.readdirSync(f.physical('/app/game-export/quarantine'))) {
       assert.deepEqual(fs.readFileSync(f.physical('/app/game-export/quarantine/' + name)), raw);
     }
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 首页只读资格检查不能使另一个向导中已确认的计划失效，也不能自行取得执行资格。 */
@@ -811,7 +813,7 @@ test('nonretained eligibility checks preserve the existing wizard preview', asyn
     assert.equal((await f.terminal()).state, 'succeeded');
     f.state.gameRunning = true;
     await assert.rejects(f.coordinator.checkPlan(request, false), /会话/);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 旧资源输入来源与电脑目标路径分开；候选必须按可信摘要选择，不能只根据exists选首项。 */
@@ -847,7 +849,7 @@ for (const layout of ['amcl-legacy', 'official-virtual', 'objects-only', 'corrup
         'assets/virtual/test/' + name]) assert.deepEqual(entries['.minecraft/' + relative], bytes);
       assert.deepEqual(entries['.minecraft/versions/' + f.versionId + '/resources/' + name], bytes);
       assert.deepEqual(f.sourceIdentity(), sourceIdentity);
-    } finally { f.close(); }
+    } finally { await f.close(); }
   });
 }
 
@@ -860,7 +862,7 @@ for (const kind of ['metadata', 'inventory']) test(`preview→start rejects ${ki
     const current = f.sourceIdentity(); await f.coordinator.pickAndStart({ filesDir: '/app' }, preview); const task = await f.terminal();
     assert.equal(task.state, 'failed'); assert.match(task.message, /变化/); assert.deepEqual(f.sourceIdentity(), current);
     assert.equal(fs.statSync(f.physical(f.state.selectedUri)).size, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('picker cancel creates no heavy task or download and is not failure', async () => {
@@ -869,7 +871,7 @@ test('picker cancel creates no heavy task or download and is not failure', async
     const source = f.sourceIdentity(); const preview = await f.coordinator.checkPlan(await f.request()); f.state.pickerCancel = true;
     assert.equal(await f.coordinator.pickAndStart({ filesDir: '/app' }, preview), ''); assert.equal(f.coordinator.getTask(), null);
     assert.equal(f.state.downloadCalls, 0); assert.deepEqual(f.sourceIdentity(), source);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('cancel waits for fake Native owner purge and releases source protection', async () => {
@@ -880,7 +882,7 @@ test('cancel waits for fake Native owner purge and releases source protection', 
       if (view?.state === 'running' && view.message.startsWith('准备电脑依赖')) f.coordinator.cancelTask(); });
     await f.coordinator.pickAndStart({ filesDir: '/app' }, preview); const task = await f.terminal(); unsubscribe();
     assert.equal(task.state, 'cancelled', task.message); assert.equal(f.state.purges, 1); assert.deepEqual(f.sourceIdentity(), source);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('target ENOSPC fails with partial-file explanation and unchanged source', async () => {
@@ -892,7 +894,7 @@ test('target ENOSPC fails with partial-file explanation and unchanged source', a
     await f.coordinator.execution_;
     assert.equal(task.state, 'failed'); assert.match(task.message, /半成品|未完成文件/); assert.deepEqual(f.sourceIdentity(), source);
     assert(fs.statSync(f.physical(f.state.selectedUri)).size > 0); assert(fs.statSync(f.physical(f.state.selectedUri)).size < preview.totalBytes);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('snapshot-phase inventory addition invalidates the export without deleting the new source data', async () => {
@@ -908,7 +910,7 @@ test('snapshot-phase inventory addition invalidates the export without deleting 
     assert.equal(task.state, 'failed'); assert.match(task.message, /变化/);
     assert.equal(fs.readFileSync(f.physical('/mc/versions/1.20.1/mods/new-during-snapshot.jar'), 'utf8'), 'external addition');
     assert.equal(fs.statSync(f.physical(f.state.selectedUri)).size, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 标准包没有本地运行库前置；缺的PC字节不应被读取或下载到无关的覆盖目录。 */
@@ -929,7 +931,7 @@ for (const format of ['modrinth', 'curseforge']) test(`${format} exports selecte
     const entries = f.readZip();
     assert(!Object.keys(entries).some(name => name.startsWith('.minecraft/') || name.startsWith('assets/') || name.startsWith('libraries/')));
     assert.deepEqual(entries['overrides/options.txt'], Buffer.from('music:0.5\n'));
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 标准包仍依赖可确认的版本/加载器身份及实际选中内容，不可退化为任意目录打包。 */
@@ -959,7 +961,7 @@ for (const format of ['modrinth', 'curseforge']) for (const kind of ['missing-ma
         }
       }
       assert.equal(f.state.downloadCalls, 0);
-    } finally { f.close(); }
+    } finally { await f.close(); }
   });
 }
 
@@ -971,7 +973,7 @@ test('full pack still rejects a missing common Java library', async () => {
     const preview = await f.coordinator.checkPlan(request);
     assert(preview.issues.some(issue => issue.code === 'SOURCE_FILE_INVALID' && issue.path.includes('example/core')));
     await assert.rejects(f.coordinator.pickAndStart({ filesDir: '/app' }, preview), /预览/); assert.equal(f.state.pickerCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('recovery marks interrupted work as failed and never starts background output', async () => {
@@ -983,7 +985,7 @@ test('recovery marks interrupted work as failed and never starts background outp
     await f.coordinator.recover({ filesDir: '/app' }); const task = f.coordinator.getTask();
     assert.equal(task.id, id); assert.equal(task.state, 'failed'); assert.match(task.message, /进程已结束|中断/);
     assert.equal(f.state.pickerCalls, 0); assert.equal(f.state.downloadCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /**
@@ -1011,7 +1013,7 @@ for (const format of ['full']) for (const kind of [
       assert(preview.issues.some(issue => issue.severity === 'error'), JSON.stringify(preview.issues));
       await assert.rejects(f.coordinator.pickAndStart({ filesDir: '/app' }, preview), /预览/);
       assert.equal(f.state.pickerCalls, 0); assert.equal(f.state.downloadCalls, 0);
-    } finally { f.close(); }
+    } finally { await f.close(); }
   });
 }
 
@@ -1028,7 +1030,7 @@ for (const format of ['modrinth', 'curseforge']) test(`${format} permits missing
     assert(!preview.issues.some(issue => issue.severity === 'error'), JSON.stringify(preview.issues));
     await f.coordinator.pickAndStart({ filesDir: '/app' }, preview); const task = await f.terminal();
     assert.equal(task.state, 'succeeded', task.message); assert.equal(f.state.downloadCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('unreleased previous Native owner blocks a second export until actual purge succeeds', async () => {
@@ -1041,7 +1043,7 @@ test('unreleased previous Native owner blocks a second export until actual purge
     assert.equal(f.state.pickerCalls, 0); assert.equal(f.state.downloadCalls, 0); assert.deepEqual([...f.coordinator.downloadIds_], [777]);
     f.state.purgeAllowed = true; assert(await f.coordinator.pickAndStart({ filesDir: '/app' }, preview));
     assert.equal((await f.terminal()).state, 'succeeded'); assert.equal(f.coordinator.downloadIds_.size, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('initial private record write failure closes the reservation and permits an explicit retry', async () => {
@@ -1054,7 +1056,7 @@ test('initial private record write failure closes the reservation and permits an
     const lease = owner.acquireSharedGame(); lease.releasePreparation();
     assert.equal(fs.statSync(f.physical(f.state.selectedUri)).size, 0); assert.deepEqual(f.sourceIdentity(), source);
     assert(await f.coordinator.pickAndStart({ filesDir: '/app' }, preview)); assert.equal((await f.terminal()).state, 'succeeded');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('terminal private record failure still publishes completion and releases all task owners', async () => {
@@ -1067,7 +1069,7 @@ test('terminal private record failure still publishes completion and releases al
     assert.match(task.message, /记录|保存/); assert.equal(f.coordinator.execution_, undefined);
     assert.equal(f.state.registryLease, 0); assert.equal(f.state.versionLease, 0); assert.deepEqual(f.sourceIdentity(), source);
     assert(!fs.existsSync(f.physical('/app/game-export/work/' + task.id)), 'settled owner must clean its own completed work');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 普通库不能因规则或旧坐标解析失败而从源完整性闭包静默消失。 */
@@ -1084,7 +1086,7 @@ for (const kind of ['invalid-rules', 'invalid-legacy-path']) test(`full pack rej
       (kind === 'invalid-rules' ? 'LIBRARY_RULES' : 'LEGACY_LIBRARY_PATH')), JSON.stringify(preview.issues));
     await assert.rejects(f.coordinator.pickAndStart({ filesDir: '/app' }, preview), /预览/);
     assert.equal(f.state.pickerCalls, 0); assert.equal(f.state.downloadCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /**
@@ -1170,7 +1172,7 @@ for (const modern of [false, true]) test(`complete export ${modern ? 'NeoForge p
       assert(!Object.keys(entries).some(name => name.includes('binarypatcher') || name.includes('installer.jar')));
       const generated = report.files.filter(file => file.provenance?.preparation === 'verified-processor-rebuild'); assert.equal(generated.length, 3);
     } else assert.deepEqual(entries['.minecraft/libraries/' + setup.relative + '.jar'], setup.loaderJar);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /**
@@ -1220,7 +1222,7 @@ for (const modern of [false, true]) for (const mode of ['mirror', 'official']) f
       if (modern) for (const target of Object.values(setup.outputs)) assert(zip['.minecraft/' + target]);
       else assert.deepEqual(zip['.minecraft/libraries/' + setup.relative + '.jar'], setup.loaderJar);
       assert.equal(f.coordinator.downloadIds_.size, 0);
-    } finally { f.close(); }
+    } finally { await f.close(); }
   });
 }
 
@@ -1237,7 +1239,7 @@ test('checkPlan shares one digest across source and desktop loops but never acro
     assert(!eligibility.issues.some(issue => issue.severity === 'error')); assert.equal(reads, 2);
     await f.coordinator.checkPlan(request); assert.equal(reads, 3);
     assert.equal(f.state.downloadCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 最终冻结实际复制仍执行源摘要、复制读取、源再摘要，检查memo不进入交付链。 */
@@ -1252,7 +1254,7 @@ test('snapshot freeze keeps fresh source reads after checkPlan digest reuse', as
     assert(freezeReads >= 3, '冻结后仍须fresh源hash、复制和源再hash，不能沿用检查memo');
     assert.deepEqual(f.readZip()['.minecraft/libraries/example/core/1/core-1.jar'], Buffer.from('common library bytes'));
     assert.deepEqual(f.sourceIdentity(), before);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('equal-length source mutation during freeze is detected despite a previously valid check memo', async () => {
@@ -1271,7 +1273,7 @@ test('equal-length source mutation during freeze is detected despite a previousl
     assert.match(task.message, /源文件已变化|文件发生变化/);
     assert.deepEqual(fs.readFileSync(f.physical(target)), changed, '失败不得删除测试期间新写入的源资料');
     assert.equal(task.readbackVerified, false);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('legacy Forge exports two missing independent runtime libraries in one real Native plan and ZIP bytes', async () => {
@@ -1307,7 +1309,7 @@ test('legacy Forge exports two missing independent runtime libraries in one real
     }
     assert.deepEqual(f.sourceIdentity(), before); assert.equal(f.coordinator.downloadIds_.size, 0);
     assert.equal(f.state.processorCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('modern Forge-like batches remote processor libraries with MOJMAPS and keeps per-path candidates and verified bytes', async () => {
@@ -1361,7 +1363,7 @@ test('modern Forge-like batches remote processor libraries with MOJMAPS and keep
       '候选清洗不得原位改写调用方数组');
     const zip = f.readZip(); for (const target of Object.values(setup.outputs)) assert(zip['.minecraft/' + target]);
     assert.deepEqual(f.sourceIdentity(), before); assert.equal(f.coordinator.downloadIds_.size, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('modern processor artifact with an explicit path and URL retains that URL when its missing name yields no Maven candidates', async () => {
@@ -1396,7 +1398,7 @@ test('modern processor artifact with an explicit path and URL retains that URL w
     const task = await f.terminal(); assert.equal(task.state, 'succeeded', task.message);
     assert(received); assert.equal(f.state.processorCalls, 1); assert.equal(f.coordinator.downloadIds_.size, 0);
     assert.deepEqual(f.sourceIdentity(), before);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('modern NeoForge rebuild reports missing installed JDK without touching source', async () => {
@@ -1405,7 +1407,7 @@ test('modern NeoForge rebuild reports missing installed JDK without touching sou
     configureForgelike(f, true); fs.rmSync(f.physical('/app/jdk'), { recursive: true }); const before = f.sourceIdentity();
     const preview = await f.coordinator.checkPlan(await f.request()); await f.coordinator.pickAndStart({ filesDir: '/app' }, preview);
     const task = await f.terminal(); assert.equal(task.state, 'failed'); assert.match(task.message, /JDK/); assert.equal(f.state.processorCalls, 0); assert.deepEqual(f.sourceIdentity(), before);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('installer sidecar mismatch blocks both extraction and Native processors', async () => {
@@ -1414,7 +1416,7 @@ test('installer sidecar mismatch blocks both extraction and Native processors', 
     configureForgelike(f, true); const before = f.sourceIdentity(), preview = await f.coordinator.checkPlan(await f.request()); f.state.badInstallerSha = true;
     await f.coordinator.pickAndStart({ filesDir: '/app' }, preview); const task = await f.terminal();
     assert.equal(task.state, 'failed'); assert.equal(f.state.processorCalls, 0); assert.deepEqual(f.sourceIdentity(), before);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('cancellation during NeoForge processor waits for its real completion before private work cleanup', async () => {
@@ -1428,7 +1430,7 @@ test('cancellation during NeoForge processor waits for its real completion befor
     release(); const task = await f.terminal(); assert.equal(task.state, 'cancelled'); assert.deepEqual(f.sourceIdentity(), before);
     await f.coordinator.execution_;
     assert(!fs.existsSync(f.physical('/app/game-export/work/' + id)));
-  } finally { if (release) release(); if (f.coordinator.execution_) await f.coordinator.execution_; f.close(); }
+  } finally { if (release) release(); if (f.coordinator.execution_) await f.coordinator.execution_; await f.close(); }
 });
 
 /** R5统一任务接线：运行生产Registry，不用立即resolve的enqueue桩掩盖槽位/取消竞态。 */
@@ -1470,7 +1472,7 @@ test('export preparation is a real Registry task; own-only idle exclusion and sl
     assert.match(view.currentLabel, /依赖已校验/); assert.equal(view.canRetry, false);
     assert.equal(view.exportMcRoot, '/mc'); assert.equal(view.exportVersionId, f.versionId);
     assert.notEqual(f.registry.getAdapter(view.id).run_, capturedRun, '终态卡片不继续持有大计划的执行闭包');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('queued export cancellation never starts Native and leaves unrelated running owner untouched', async () => {
@@ -1487,7 +1489,7 @@ test('queued export cancellation never starts Native and leaves unrelated runnin
     assert.equal(f.state.downloadCalls, 0); assert.equal(f.state.processorCalls, 0); assert.equal(foreign.probe.cancels, 0);
     assert(f.registry.runningIds_.includes('unrelated')); assert.equal(view.canRecoverExternally, true);
     assert.equal(view.canRetry, false); assert.equal(f.state.registryLease, 0);
-  } finally { foreign.release(); if (other) await other; f.close(); }
+  } finally { foreign.release(); if (other) await other; await f.close(); }
 });
 
 test('unified running cancel converges only its Native id and preserves simultaneous unrelated download', async () => {
@@ -1505,7 +1507,7 @@ test('unified running cancel converges only its Native id and preserves simultan
     assert.equal(foreign.probe.cancels, 0); assert(f.registry.runningIds_.includes('unrelated'));
     assert.deepEqual([...f.state.cancelledDownloads], [1]); assert.equal(f.state.downloads.length, 0);
     assert.equal(f.registry.listAll().find(v => v.category === 'game_export').state, 'aborted');
-  } finally { foreign.release(); if (other) await other; f.close(); }
+  } finally { foreign.release(); if (other) await other; await f.close(); }
 });
 
 test('preparation failure is ERROR with external export recovery; registry retry cannot reuse old Picker authorization', async () => {
@@ -1518,7 +1520,7 @@ test('preparation failure is ERROR with external export recovery; registry retry
     await f.coordinator.execution_;
     assert.equal(f.state.pickerCalls, 1); assert.equal(f.state.targetWritten, 0);
     assert.equal(f.state.history.at(-1).status, 'failed'); assert.equal(f.registry.runningIds_.length, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('prepared dependencies DONE does not claim final export success when target writing later fails', async () => {
@@ -1529,7 +1531,7 @@ test('prepared dependencies DONE does not claim final export success when target
     assert.equal(f.registry.listAll()[0].state, 'done'); assert.match(f.registry.listAll()[0].currentLabel, /仍由导出任务/);
     await f.coordinator.execution_;
     assert.equal(f.state.history.at(-1).status, 'failed');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('idle guard excludes exactly own preparation ID, never every GAME_EXPORT category', async () => {
@@ -1540,7 +1542,7 @@ test('idle guard excludes exactly own preparation ID, never every GAME_EXPORT ca
     await f.coordinator.assertSourceIdle(request);
     f.state.registryTasks.push({ id: 'other-export', state: 'downloading', category: 'game_export' });
     await assert.rejects(f.coordinator.assertSourceIdle(request), /尚未结束/);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('independent missing dependencies share one Native batch with intact SHA1/size and source tree', async () => {
@@ -1570,7 +1572,7 @@ test('independent missing dependencies share one Native batch with intact SHA1/s
     }
     assert.deepEqual(f.sourceIdentity(), before); assert.equal(f.coordinator.downloadIds_.size, 0);
     assert.equal(f.registry.listAll()[0].filesDone, 2);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('all-ID barrier retains a late Native owner after earlier IDs release and blocks new Picker', async () => {
@@ -1584,7 +1586,7 @@ test('all-ID barrier retains a late Native owner after earlier IDs release and b
     assert.deepEqual([...f.coordinator.downloadIds_], [778]); assert.equal(f.state.pickerCalls, 0);
     f.state.purgeBlockedIds.clear(); await f.coordinator.pickAndStart({ filesDir: '/app' }, preview);
     assert.equal((await f.terminal()).state, 'succeeded'); assert.equal(f.coordinator.downloadIds_.size, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('metadata cancellation awaits every started sidecar and never starts a body batch', async () => {
@@ -1605,7 +1607,7 @@ test('metadata cancellation awaits every started sidecar and never starts a body
     f.coordinator.cancelRequested_ = true;
     await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
     release(); await rejected; assert.equal(f.state.downloadCalls, 0); assert.equal(f.coordinator.downloadIds_.size, 0);
-  } finally { release?.(); f.close(); }
+  } finally { release?.(); await f.close(); }
 });
 
 test('export execution keeps Registry slot and file lease until the shared retainOwner release completes', async () => {
@@ -1625,7 +1627,7 @@ test('export execution keeps Registry slot and file lease until the shared retai
     await new Promise(resolve => setImmediate(resolve)); assert(f.registry.runningIds_.includes(view.id));
     release(); assert.equal((await f.terminal()).state, 'succeeded');
     assert.equal(f.coordinator.downloadIds_.size, 0); assert.equal(f.registry.runningIds_.length, 0);
-  } finally { release?.(); f.close(); }
+  } finally { release?.(); await f.close(); }
 });
 
 test('export directory shares in-flight creation and rechecks after the Promise has completed', async () => {
@@ -1645,7 +1647,7 @@ test('export directory shares in-flight creation and rechecks after the Promise 
     fs.rmdirSync(f.physical(target));
     await ensureExportDirectory(target, '/app');
     assert.equal(f.state.mkdirCalls.filter(p => p === target).length, 2);
-  } finally { release?.(); f.close(); }
+  } finally { release?.(); await f.close(); }
 });
 
 test('export directory accepts EEXIST only after a competing creator leaves a plain directory', async () => {
@@ -1660,7 +1662,7 @@ test('export directory accepts EEXIST only after a competing creator leaves a pl
     assert.equal(f.state.mkdirCalls.filter(p => p === target).length, 1);
     assert.equal(f.state.mkdirConflicts.filter(p => p === target).length, 1, '平台端口确实返回EEXIST后才允许复核成功');
     assert(fs.lstatSync(f.physical(target)).isDirectory());
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('export directory keeps file and link occupants intact, including occupants winning the mkdir race', async () => {
@@ -1679,7 +1681,7 @@ test('export directory keeps file and link occupants intact, including occupants
     await assert.rejects(ensureExportDirectory(racedFile, '/app'), /verify.*directory-raced-file/);
     assert.equal(fs.readFileSync(f.physical(racedFile), 'utf8'), 'race occupant');
     assert.equal(f.state.mkdirCalls.filter(p => p === file || p === link).length, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 for (const code of [13900012, 13900025]) test(`export directory preserves mkdir error ${code} and permits a later retry`, async () => {
@@ -1694,7 +1696,7 @@ for (const code of [13900012, 13900025]) test(`export directory preserves mkdir 
     assert(!fs.existsSync(f.physical(target)));
     f.state.beforeDirectoryMkdir = null; await ensureExportDirectory(target, '/app');
     assert(fs.lstatSync(f.physical(target)).isDirectory(), '失败后必须移除在途登记，不能永久拒绝重试');
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('export directory does not reinterpret an unreadable path as ENOENT or create it', async () => {
@@ -1707,7 +1709,7 @@ test('export directory does not reinterpret an unreadable path as ENOENT or crea
       assert.equal(error.code, 13900012); assert.equal(error.operation, 'lstat'); return true;
     });
     assert.equal(f.state.mkdirCalls.filter(p => p === target).length, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('export directory merges a shared missing ancestor for different target leaves', async () => {
@@ -1725,7 +1727,7 @@ test('export directory merges a shared missing ancestor for different target lea
     assert(fs.lstatSync(f.physical(common + '/left/leaf')).isDirectory());
     assert(fs.lstatSync(f.physical(common + '/right/leaf')).isDirectory());
     assert.equal(f.state.mkdirConflicts.length, 0, '共同祖先应归集，不靠递归mkdir碰撞后侥幸成功');
-  } finally { release?.(); f.close(); }
+  } finally { release?.(); await f.close(); }
 });
 
 for (const existingLeaf of [true, false]) test(`export directory rejects a real ancestor symlink with ${existingLeaf ? 'existing' : 'missing'} leaf`, async () => {
@@ -1743,7 +1745,7 @@ for (const existingLeaf of [true, false]) test(`export directory rejects a real 
     assert.equal(f.state.mkdirCalls.length, 0, '稳定祖先链接必须在任何mkdir前拒绝');
     assert.equal(fs.existsSync(f.physical(outside + '/leaf')), existingLeaf);
     assert.deepEqual(fs.readdirSync(f.physical(outside)), existingLeaf ? ['leaf'] : []);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('export directory rejects invalid boundaries and an absent, occupied or linked trusted root', async () => {
@@ -1763,7 +1765,7 @@ test('export directory rejects invalid boundaries and an absent, occupied or lin
     await assert.rejects(ensureExportDirectory('/app/linked-root/leaf', '/app/linked-root'), /verify/);
     assert.equal(f.state.mkdirCalls.length, 0); assert.equal(fs.readFileSync(f.physical('/app/occupied-root'), 'utf8'), 'preserve root occupant');
     assert.deepEqual(fs.readdirSync(f.physical('/outside-root')), []);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('export directory accepts an explicit trusted root below a platform mapping ancestor', async () => {
@@ -1775,7 +1777,7 @@ test('export directory accepts an explicit trusted root below a platform mapping
     const { ensureExportDirectory } = f.load('entry/src/main/ets/export/ExportDirectory.ets');
     await ensureExportDirectory(trusted + '/export/leaf', trusted);
     assert(fs.lstatSync(f.physical('/mapped-private-target/files/export/leaf')).isDirectory());
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 test('export cancellation waits for in-flight directory FileIO before releasing its Registry action', async () => {
@@ -1794,7 +1796,7 @@ test('export cancellation waits for in-flight directory FileIO before releasing 
     release(); assert.equal((await f.terminal()).state, 'cancelled');
     assert.equal(f.registry.runningIds_.length, 0); assert.equal(f.coordinator.downloadIds_.size, 0);
     assert.deepEqual(f.sourceIdentity(), before);
-  } finally { release?.(); f.close(); }
+  } finally { release?.(); await f.close(); }
 });
 
 /** 创建足够多的真实资产，让生产两轮依赖检查都经过小型worker池，而非单文件偶然通过。 */
@@ -1841,7 +1843,7 @@ test('full source and PC plans use four bounded checks with stable plan order an
     assert.equal(peak, 4); assert.equal(inflight, 0);
     for (const p of assets.paths) assert.equal(reads.get(p), 1, 'source轮结束后PC轮应复用强身份摘要，不重复正文读取');
     assert.equal(f.state.downloadCalls, 0);
-  } finally { for (const release of gates.values()) release(); f.close(); }
+  } finally { for (const release of gates.values()) release(); await f.close(); }
 });
 
 test('full precheck cancellation stops new dependencies and drains admitted FileIO before returning without preview', async () => {
@@ -1859,7 +1861,7 @@ test('full precheck cancellation stops new dependencies and drains admitted File
     for (const release of gates.values()) release(); await rejection;
     assert.equal(gates.size, 4); assert.equal(f.coordinator.previews_.size, 0); assert.equal(f.state.downloadCalls, 0);
     assert(!fs.existsSync(f.physical('/app/game-export/work')), '检查取消不能派发执行或创建归档工作树');
-  } finally { for (const release of gates.values()) release(); f.close(); }
+  } finally { for (const release of gates.values()) release(); await f.close(); }
 });
 
 for (const format of ['modrinth', 'curseforge']) test(`${format} standard check still avoids all client assets despite full-check pool`, async () => {
@@ -1871,7 +1873,7 @@ for (const format of ['modrinth', 'curseforge']) test(`${format} standard check 
     const preview = await f.coordinator.checkPlan(request);
     assert(!preview.issues.some(issue => issue.severity === 'error'), JSON.stringify(preview.issues));
     assert.equal(assetVisits, 0); assert.equal(preview.downloads, 0); assert.equal(f.state.downloadCalls, 0);
-  } finally { f.close(); }
+  } finally { await f.close(); }
 });
 
 /** 精确三文件选择使快照入场顺序可核对，生成元数据仍由生产FilePlan提供。 */
@@ -1911,7 +1913,7 @@ for (const boundary of ['write', 'fsync', 'hash']) test(`snapshot peer failure r
     assert.equal(f.coordinator.getTask().state, 'failed'); assert.match(f.coordinator.getTask().message, /EIO primary snapshot write/);
     assert.equal(f.state.registryLease, 0); assert.equal(f.state.versionLease, 0); assert.equal(f.state.nativeHashJobs.size, 0);
     assert(fs.existsSync(f.physical(work)), '普通失败保留自有现场，不因批次局部取消误当用户取消清掉');
-  } finally { allowHash = true; releaseHeld?.(); if (f.coordinator.execution_) await f.coordinator.execution_; f.close(); }
+  } finally { allowHash = true; releaseHeld?.(); if (f.coordinator.execution_) await f.coordinator.execution_; await f.close(); }
 });
 
 test('snapshot user cancellation waits for both in-flight copies before leases cleanup or writer', async () => {
@@ -1931,7 +1933,7 @@ test('snapshot user cancellation waits for both in-flight copies before leases c
     assert.equal(f.coordinator.getTask().state, 'cancelled'); assert.equal(f.state.registryLease, 0); assert.equal(f.state.versionLease, 0);
     assert(!fs.existsSync(f.physical(work)), '用户取消只在两项都实际收口后清理自有目录');
     assert.equal(gates.size, 2);
-  } finally { for (const release of gates.values()) release(); if (f.coordinator.execution_) await f.coordinator.execution_; f.close(); }
+  } finally { for (const release of gates.values()) release(); if (f.coordinator.execution_) await f.coordinator.execution_; await f.close(); }
 });
 
 test('snapshot two-copy window keeps counters monotone and generates metadata then final manifest after all files', async () => {
@@ -1957,5 +1959,5 @@ test('snapshot two-copy window keeps counters monotone and generates metadata th
     assert(metadata >= 0 && report > metadata); assert(!writes.slice(metadata).some(p => p.includes('/overrides/config/')));
     const archive = f.readZip(); const manifest = JSON.parse(archive['amcl-export.json']);
     for (const file of manifest.files) if (!file.directory) assert.equal(file.sha256, digest(archive[file.path], 'sha256'));
-  } finally { for (const release of gates.values()) release(); if (f.coordinator.execution_) await f.coordinator.execution_; unsubscribe(); f.close(); }
+  } finally { for (const release of gates.values()) release(); if (f.coordinator.execution_) await f.coordinator.execution_; unsubscribe(); await f.close(); }
 });

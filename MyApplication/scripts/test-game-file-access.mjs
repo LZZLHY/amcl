@@ -59,10 +59,10 @@ try {
   const worldFile = '/saves/world/level.dat';
   fs.mkdirSync(sourceRoot + '/saves/world', { recursive: true });
   fs.writeFileSync(sourceRoot + worldFile, 'save-A');
-  let failAt = '', shortAt = '', hashes = 0;
+  let failAt = '', shortAt = '', hashes = 0, afterCopy, ledger;
   const migrationIo = {
     listFileSync: fs.readdirSync,
-    async listFile(p) { if (p === failAt) throw Error('cannot enumerate'); return fs.promises.readdir(p); },
+    async listFile(p) { if (p === failAt) throw Error('cannot enumerate'); return (await fs.promises.readdir(p)).sort(); },
     async lstat(p) {
       try { return fs.lstatSync(p,{bigint:true}); }
       catch(error) { if(error.code==='ENOENT')error.code=13900002;throw error; }
@@ -80,6 +80,7 @@ try {
       if (src === failAt) { await fs.promises.writeFile(dst, 'partial'); throw Error('short copy'); }
       await fs.promises.copyFile(src,dst);
       if (src === shortAt) await fs.promises.truncate(dst, 1);
+      await afterCopy?.(src);
     },
     async moveFile(src,dst,mode) {
       assert.equal(mode,1); await fs.promises.link(src,dst); await fs.promises.unlink(src);
@@ -90,16 +91,18 @@ try {
     return createHash(alg).update(await fs.promises.readFile(p)).digest('hex');
   }}}).api;
   migrated.resolveMcDir = (_context,location) => location === 'sandbox' ? sourceRoot : targetRoot;
-  const activity = { async run(_meta,work,finish) { await work({event(){}}); finish(); } };
+  const activity = { async run(_meta,work,finish) { const result=await work({event(){}}); ledger=finish(result).state; return result; } };
   const MigrationPage = loadActionComponent('entry/src/main/ets/pages/Index.ets','Index',{
     methods:['promptSwitchStorage','applyStorageSwitch'],globals:{TAG:'migration-test'},
-    dependencies:{feature_system:{GameStorage:migrated,StorageLocation:{SANDBOX:'sandbox',EXTERNAL:'external'}},
+    dependencies:{'../runtime/DesktopLaunchSnapshot':{DesktopLaunchSnapshot:{pending:()=>false}},
+      feature_system:{GameStorage:migrated,StorageLocation:{SANDBOX:'sandbox',EXTERNAL:'external'}},
       feature_core:{getTaskActivityOwner:()=>activity,ActivityCategory:{STORAGE:1}},
-      commons:{AppLogger:{error(){}},LOG_DOMAIN_LAUNCH:0,LedgerState:{SUCCESS:1}}},
+      commons:{AppLogger:{error(){}},LOG_DOMAIN_LAUNCH:0,LedgerState:{SUCCESS:1,FAILED:2}}},
   });
   async function switchWithMigration(save = true){
     const toasts=[], prefs={mcStorageLocation:'sandbox'};
     const page=Object.assign(new MigrationPage(),{storageLocation:'sandbox',mcRoot:()=>sourceRoot,context:{},
+      startupAlive_:true,managementAccess_:()=>({gameBusy:()=>false}),
       toast_:message=>toasts.push(message),getPrefManager_:()=>prefs,deployRuntimeIfIdle_(){},scanVersions(){},updateJdkReadyState(){},
       async saveLauncherChange_(patch,publish){if (!save) return false; Object.assign(prefs,patch); publish(); return true;}});
     const reported=await new Promise(done=>page.promptSwitchStorage('external',true,done));
@@ -112,7 +115,7 @@ try {
   assert.equal(fs.existsSync(targetRoot+worldFile),false);
   failAt='';
   assert.deepEqual(await switchWithMigration(),['saved','external',true]);
-  assert.equal(hashes,0,'新目标只做一次复制，不逐文件重复读取计算摘要');
+  assert.equal(hashes,2,'完成前核实每个目标和来源的实际内容');
   assert.equal(fs.readFileSync(targetRoot+worldFile,'utf8'),'save-A');
   assert.equal(fs.readFileSync(sourceRoot+worldFile,'utf8'),'save-A');
   fs.mkdirSync(sourceRoot+'/versions/one',{recursive:true});
@@ -121,8 +124,25 @@ try {
   assert.deepEqual(await switchWithMigration(),['failed','sandbox',false]);
   assert.equal(fs.existsSync(targetRoot+'/versions/one/one.json'),false);
   shortAt='';
+  // 修改一个已经处理过的文件，既覆盖复用旧目标，也覆盖刚刚新建的目标。
+  for (const preexisting of [true,false]) {
+    if (!preexisting) fs.unlinkSync(targetRoot+worldFile);
+    let changed=false;
+    afterCopy=src=>{
+      if(src.endsWith('/one.json')) {fs.writeFileSync(sourceRoot+worldFile,'save-Z');changed=true;}
+    };
+    assert.deepEqual(await switchWithMigration(),['failed','sandbox',false]);
+    assert.equal(changed,true);
+    assert.equal(fs.readFileSync(targetRoot+worldFile,'utf8'),'save-A');
+    assert.equal(fs.readFileSync(sourceRoot+worldFile,'utf8'),'save-Z');
+    fs.writeFileSync(sourceRoot+worldFile,'save-A');
+    fs.unlinkSync(targetRoot+'/versions/one/one.json');
+    afterCopy=undefined;
+  }
   assert.deepEqual(await switchWithMigration(false),['unconfirmed','sandbox',false]);
+  assert.equal(ledger,2,'没有落盘确认时，任务记录必须失败');
   assert.deepEqual(await switchWithMigration(),['saved','external',true]);
+  assert.equal(ledger,1);
   assert.equal(fs.readFileSync(targetRoot+'/versions/one/one.json','utf8'),'version');
   fs.writeFileSync(targetRoot+worldFile,'save-B');
   assert.deepEqual(await switchWithMigration(),['failed','sandbox',false]);

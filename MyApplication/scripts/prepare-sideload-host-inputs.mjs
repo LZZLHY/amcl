@@ -66,7 +66,7 @@ export async function prepareSideloadHostInputs({output,sourceRoot,request=fetch
   let toolBytes,source='cached-pin';
   if(fs.existsSync(tool)){toolBytes=readBounded(tool);if(sha(toolBytes)!==pin.sha256)throw Error('Prepared signer cache is corrupt; preserve it and choose a fresh output');}
   else {source=sourceRoot?'local-pin':'public-pin';toolBytes=await receivePinnedTool(pin,{request,source:sourceRoot?path.join(sourceRoot,'sideload/hap-sign-tool.jar'):undefined});writeAtomic(tool,toolBytes);}
-  const runnerSource=path.join(project,'entry/src/main/resources/rawfile/sideload/amcl-signing-runner.jar');
+  const runnerSource=path.join(project,'entry/src/main/sideload/amcl-signing-runner.jar');
   const runnerBytes=readBounded(runnerSource);writeAtomic(runner,runnerBytes);
   const receipt={schema:1,preparedAt:new Date().toISOString(),tool:{url:pin.url,revision:pin.revision,sha256:sha(toolBytes),sizeBytes:toolBytes.length,source},
     runner:{source:runnerSource,sha256:sha(runnerBytes),sizeBytes:runnerBytes.length},rawRoot:directory};

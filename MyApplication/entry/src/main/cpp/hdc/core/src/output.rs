@@ -1,6 +1,39 @@
 //! 每个HDC客户端独占的有界返回缓冲。只收集命令返回帧，不重定向进程stdout。
 use std::io::{Error, ErrorKind, Result};
 
+/// 仅在 daemon 的失败回显中分类系统授权。等待确认和终止拒绝都不能成为 shell 执行成功。
+/// 两个定长标记只经过嵌入式 host 的私有通道，不复制系统消息、设备名称及密钥。
+const PENDING: &[u8] = b"[Fail]AMCL-HDC-E000002";
+const REFUSED: &[u8] = b"[Fail]AMCL-HDC-E000003";
+pub(crate) fn failed_echo(body: &[u8]) -> &[u8] {
+    if body.starts_with(b"[E000002]:") { return PENDING; }
+    if body.starts_with(b"[E000003]:") { return REFUSED; }
+    b"[Fail]HDC command rejected"
+}
+
+#[derive(Debug)]
+struct AuthorizationStatus(i32);
+impl std::fmt::Display for AuthorizationStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HDC authorization status {}", self.0)
+    }
+}
+impl std::error::Error for AuthorizationStatus {}
+
+pub(crate) fn rejection(body: &[u8]) -> Error {
+    match body {
+        REFUSED => Error::new(ErrorKind::PermissionDenied, AuthorizationStatus(-10)),
+        PENDING => Error::new(ErrorKind::WouldBlock, AuthorizationStatus(-11)),
+        _ => Error::new(ErrorKind::Other, "HDC command rejected"),
+    }
+}
+
+/// 普通文件权限、网络超时和协议错误都不能冒充用户在系统弹窗中的选择。
+pub(crate) fn error_code(error: &Error) -> i32 {
+    error.get_ref().and_then(|cause| cause.downcast_ref::<AuthorizationStatus>())
+        .map(|status| status.0).unwrap_or(-6)
+}
+
 pub(crate) struct CapturedOutput { bytes: Vec<u8> }
 impl CapturedOutput {
     pub(crate) fn new() -> Self { Self { bytes: Vec::new() } }
@@ -17,6 +50,16 @@ impl CapturedOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_typed_daemon_failures_report_trust_status() {
+        assert_eq!(error_code(&rejection(failed_echo(b"[E000002]:waiting"))), -11);
+        assert_eq!(error_code(&rejection(failed_echo(b"[E000003]:refused"))), -10);
+        for msg in [b"[E000001]:sdk".as_slice(), b"x[E000003]:", b"[E0000039]:", b""] {
+            assert_eq!(error_code(&rejection(failed_echo(msg))), -6);
+        }
+        assert_eq!(error_code(&Error::new(ErrorKind::PermissionDenied, "file")), -6);
+        assert_eq!(error_code(&rejection(b"[Fail]AMCL-HDC-E000003extra")), -6);
+    }
     #[test]
     fn fragmented_and_independent_responses() {
         let mut first = CapturedOutput::new(); let mut second = CapturedOutput::new();

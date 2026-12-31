@@ -35,6 +35,7 @@ struct SDL_DisplayMode {
 struct SDL_WindowData {
     int role = OPENHARMONY_WINDOW_PRESENTED;
     bool shown = true;
+    Uint64 amcl_sync_command = 0;
     SDL_DisplayMode desktop_confirmed_fullscreen_mode;
     Uint64 desktop_fullscreen_host_generation = 0;
     Sint32 desktop_fullscreen_host_window = 0;

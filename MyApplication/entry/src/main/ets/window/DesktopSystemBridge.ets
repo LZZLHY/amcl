@@ -81,18 +81,10 @@ export class DesktopSystemBridge {
   }
 
   async start(win: window.Window): Promise<void> {
-    if (this.win !== undefined && this.generation > 0) {
-      try {
-        if (this.win.getWindowProperties().id === win.getWindowProperties().id) {
-          await this.publish()
-          return
-        }
-      } catch (_) {
-        // A WindowStage can hand us an object whose properties are already
-        // invalid after the previous game ended. Drop that generation before
-        // attaching the replacement window.
-        this.stop()
-      }
+    // 系统可以复用 id。只有这一个对象仍在原代次时可以复用订阅。
+    if (this.win === win && this.generation > 0) {
+      await this.publish()
+      return
     }
     this.stop()
     this.win = win
@@ -117,12 +109,13 @@ export class DesktopSystemBridge {
     } catch (error) {
       // A failed initial publication must not leave a live generation or old
       // Window callbacks behind for the next launch.
-      this.stop()
+      this.stop(win)
       throw error as Error
     }
   }
 
-  stop(): void {
+  stop(expected?: window.Window): void {
+    if (expected !== undefined && this.win !== expected) return
     const win: window.Window | undefined = this.win
     if (win !== undefined) {
       try { win.off('windowRectChange', this.rectListener) } catch (_) {}
@@ -173,7 +166,7 @@ export class DesktopSystemBridge {
     return next
   }
 
-  private async publishCurrent(): Promise<void> {
+  private async publishCurrent(canResample: boolean = true): Promise<void> {
     const win: window.Window | undefined = this.win
     const generation: number = this.generation
     if (win === undefined || generation === 0) return
@@ -190,7 +183,7 @@ export class DesktopSystemBridge {
       if (generation !== this.generation || win !== this.win) return
       AppLogger.warn('DesktopWindow', 'Display enumeration unavailable during refresh', error, LOG_DOMAIN_LAUNCH)
       snapshot = this.displaySnapshot
-      if (snapshot.devices.length === 0) {
+      if (!snapshot.devices.some((item: display.Display): boolean => item.id === sampledDisplay)) {
         // 新窗口没有历史拓扑时只发布系统可核实的当前屏，后续正常枚举再补齐其他屏。
         snapshot = await this.readDisplayFacts([display.getDisplayByIdSync(sampledDisplay)], sampledDisplay)
       }
@@ -200,6 +193,15 @@ export class DesktopSystemBridge {
     const properties: window.WindowProperties = win.getWindowProperties()
     const displayId: number | undefined = properties.displayId
     if (displayId === undefined || displayId < 0) throw new Error('Desktop window display ID unavailable')
+    // 异步读取工作区期间允许窗口跨屏。回读变更时丢弃整次采样，在同一窗口上有界重取。
+    // 即使目标屏也出现在旧枚举中，它的原点或工作区也可能已变。
+    if (displayId !== sampledDisplay) {
+      if (canResample) return this.publishCurrent(false)
+      throw new Error('采样期间显示器再次变化，等待下一次窗口事件')
+    }
+    if (this.enhancedDisplays && !snapshot.devices.some((item: display.Display): boolean => item.id === displayId)) {
+      throw new Error('当前显示器不在本次拓扑中')
+    }
     const outer: window.Rect = properties.windowRect
     const rect: window.Rect = properties.drawableRect
     if (rect.width <= 0 || rect.height <= 0) throw new Error('Window drawable area unavailable')
@@ -226,16 +228,18 @@ export class DesktopSystemBridge {
   private async readDisplayFacts(devices: display.Display[], displayId: number): Promise<DesktopDisplaySnapshot> {
     let primaryId: number = displayId
     try { primaryId = display.getDefaultDisplaySync().id } catch (_) { /* retain the window display id */ }
-    devices.sort((a: display.Display, b: display.Display): number => {
+    const ordered = devices.slice().sort((a: display.Display, b: display.Display): number => {
       if (a.id === b.id) return 0
       if (a.id === primaryId) return -1
       if (b.id === primaryId) return 1
+      if (a.id === displayId) return -1
+      if (b.id === displayId) return 1
       return a.id - b.id
     })
     const snapshot = new DesktopDisplaySnapshot()
-    snapshot.devices = devices
-    for (let i = 0; i < devices.length && i < 16; i++) {
-      const item: display.Display = devices[i]
+    snapshot.devices = ordered.slice(0, 16)
+    for (let i = 0; i < snapshot.devices.length; i++) {
+      const item: display.Display = snapshot.devices[i]
       const position: display.Position = { x: 0, y: 0 }
       const relative: display.RelativePosition = { displayId: item.id, position: position }
       const origin: display.Position = item.id === primaryId
@@ -360,6 +364,42 @@ export class DesktopSystemBridge {
     }
   }
 
+  /**
+   * GLFW 退出全屏是同一条请求。每次异步返回后重新读取实际模式和所属窗口。
+   * 平台保留了最大化状态时尊重它，虚拟客户区不能反写系统窗口。
+   */
+  private async restoreWindowed(command: DesktopHostCommand, win: window.Window): Promise<void> {
+    this.checkCommandWindow(command, win)
+    if (command.c <= 0 || command.d <= 0) throw new Error('窗口客户区尺寸无效')
+    let status = win.getWindowStatus()
+    if (status === window.WindowStatusType.MINIMIZE) {
+      await win.restore()
+      this.checkCommandWindow(command, win)
+      status = win.getWindowStatus()
+    }
+    if (status === window.WindowStatusType.FULL_SCREEN || status === window.WindowStatusType.MAXIMIZE) {
+      await win.recover()
+      this.checkCommandWindow(command, win)
+      status = win.getWindowStatus()
+    }
+    if (status === window.WindowStatusType.MAXIMIZE) return
+    if (status !== window.WindowStatusType.FLOATING) throw new Error('系统窗口尚未恢复')
+    const before = parseGameResolutionState(testNapi.mcGetResolutionState())
+    if (before.phase === 'unavailable') throw new Error('分辨率政策不可用，暂不改变系统窗口位置或尺寸')
+    const rect = win.getWindowProperties().drawableRect
+    await win.moveWindowToGlobal(command.a - rect.left, command.b - rect.top)
+    this.checkCommandWindow(command, win)
+    if (win.getWindowStatus() !== window.WindowStatusType.FLOATING) throw new Error('移动期间窗口模式已更改')
+    if (before.virtualWindowManaged) return
+    const current = parseGameResolutionState(testNapi.mcGetResolutionState())
+    if (current.phase === 'unavailable') throw new Error('分辨率政策不可用，暂不改变系统窗口尺寸')
+    if (current.virtualWindowManaged) return
+    const moved = win.getWindowProperties()
+    await win.resize(command.c + moved.windowRect.width - moved.drawableRect.width,
+      command.d + moved.windowRect.height - moved.drawableRect.height)
+    this.checkCommandWindow(command, win)
+  }
+
   private async execute(command: DesktopHostCommand, win: window.Window): Promise<void> {
     const status: window.WindowStatusType = win.getWindowStatus()
     switch (command.kind) {
@@ -451,6 +491,9 @@ export class DesktopSystemBridge {
             throw new Error('Clipboard permission denied or missing from signing Profile')
           }
         }
+        break
+      case 15:
+        await this.restoreWindowed(command, win)
         break
       default: throw new Error('Unsupported desktop command')
     }

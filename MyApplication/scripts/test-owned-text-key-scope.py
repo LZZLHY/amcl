@@ -44,7 +44,9 @@ hooks=r'''
 #include <chrono>
 std::atomic<bool> testFinished{false};std::thread retireThread,watchdog;
 uint64_t hookScope=0;bool enableRetireHook=false,rollbackHook=false,endBudgetFail=false;
-extern "C" bool ownedRollbackHook(){return rollbackHook;}
+unsigned rollbackHits=0;
+extern "C" uint32_t ownedPressureCount();
+extern "C" bool ownedRollbackHook(){if (!rollbackHook) return false;++rollbackHits;return true;}
 extern "C" bool ownedTextEndBudgetFail(){return endBudgetFail;}
 extern "C" void ownedTextAfterReserve(){
  if(!enableRetireHook)return;enableRetireHook=false;
@@ -88,7 +90,12 @@ rollback=r'''
     event.header.eventType=AMCL_INPUT_EVENT_PHYSICAL_KEY;event.header.source=AMCL_INPUT_SOURCE_IME;
     event.header.deviceId=kPlatformInputTextKeyDeviceId;event.payload.physicalKey.physicalKey=2055;
     event.payload.physicalKey.action=AMCL_INPUT_ACTION_DOWN;
-    rollbackHook=true;CHECK(api->submitBatch(&event,1)==AMCL_INPUT_ERROR_INVALID_ARGUMENT);rollbackHook=false;
+    // 容量来自当前编译的 Core。多一项保证走完整压力快照，不依靠其他样本残留的队列深度。
+    std::vector<AmclInputEvent> batch(ownedPressureCount(), event);
+    rollbackHook=true;
+    CHECK(api->submitBatch(batch.data(),static_cast<uint32_t>(batch.size()))==AMCL_INPUT_ERROR_INVALID_ARGUMENT);
+    rollbackHook=false;
+    CHECK(rollbackHits==1);
     AmclInputTextCoreResourceV1 restored{};CHECK(amclInputOwnerReadTextResourceV1(&restored)==1);
     CHECK(restored.scope==original.scope&&amclInputOwnerValidateTextScopeV1(original.scope)==1);
     CHECK(SourceOwnedTextKeyTap(original,259));pumpLegacy();CHECK((legacyKeys==std::vector<int>{1,0}));
@@ -146,11 +153,20 @@ def run_mode(name,body,negative=False,variant=''):
         needle='!amclInputOwnerValidateTextScopeV1(textResource.scope)';assert source.count(needle)==1
         source=source.replace(needle,'!([&](){AmclInputTextCoreResourceV1 current{};return amclInputOwnerReadTextResourceV1(&current)&&current.scope==textResource.scope;}())')
     if variant in ('rollback','rollback-negative'):
-        needle='    const uint64_t now = NowNs();\n    for (uint32_t i = 0; i < count; ++i) {';assert core.count(needle)==1
-        core='extern "C" bool ownedRollbackHook();\n'+core.replace(needle,
-          '    if(ownedRollbackHook()){impl_->DropTextPackets();restore();return AMCL_INPUT_ERROR_INVALID_ARGUMENT;}\n'+needle)
+        # 普通批次使用局部撤销日志，压力分支才持有文字快照。只在该分支首个真实事件
+        # 已提交后模拟文字退休和后续失败，外层仍由 SubmitBatch 自己恢复会话、持有与队列。
+        needle='const int32_t result = impl_->SubmitLocked(known[i], now, undo);'
+        assert core.count(needle)==1
+        retire='''
+                if (undo == nullptr && i == 0 && result == AMCL_INPUT_OK && ownedRollbackHook()) {
+                    impl_->DropTextPackets();
+                    return AMCL_INPUT_ERROR_INVALID_ARGUMENT;
+                }'''
+        core='extern "C" bool ownedRollbackHook();\n'+core.replace(needle,needle+retire)
+        core+='\nextern "C" uint32_t ownedPressureCount(){return AMCL_INPUT_QUEUE_CAPACITY+1u;}\n'
         if variant=='rollback-negative':
-            needle='impl_->textKeyScope.store(textKeyScope,std::memory_order_release);';assert core.count(needle)==2
+            needle='impl_->textKeyScope.store(textKeyScope,std::memory_order_release);'
+            assert core.count(needle)==1
             core=core.replace(needle,'/* external negative: original published scope restore removed */')
     if variant in ('max','max-negative'):
         needle='uint64_t nextTextKeyScope = 1;';assert core.count(needle)==1;core=core.replace(needle,'uint64_t nextTextKeyScope = UINT64_MAX-1u;')
@@ -198,6 +214,9 @@ def run_mode(name,body,negative=False,variant=''):
     (out/(name+'.log')).write_bytes(result.stdout+result.stderr);print((result.stdout+result.stderr).decode(errors='replace'),flush=True)
     if negative:
         assert result.returncode!=0 and (b'TEXT KEY ORDER FAIL' in result.stderr or b'OWNED TEXT LOCK ORDER FAIL' in result.stderr)
+        if variant=='rollback-negative':
+            # 必须是恢复后的原资格失效。拼装未命中、压力分支未进入等其他失败均不能充作反证。
+            assert b'restored.scope==original.scope' in result.stderr or b'amclInputOwnerReadTextResourceV1(&restored)' in result.stderr,result.stderr
     else:assert result.returncode==0,result.stdout+result.stderr
     checks.append({'name':name,'negative':negative,'compileExitCode':made.returncode,'exitCode':result.returncode})
 run_mode('normal',normal)

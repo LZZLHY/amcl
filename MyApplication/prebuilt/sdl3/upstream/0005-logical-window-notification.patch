@@ -1,0 +1,84 @@
+diff --git a/src/video/openharmony/SDL_openharmonywindow.c b/src/video/openharmony/SDL_openharmonywindow.c
+--- a/src/video/openharmony/SDL_openharmonywindow.c
++++ b/src/video/openharmony/SDL_openharmonywindow.c
+@@ -489,8 +489,13 @@
+      * this callback returns.  A watcher is allowed to destroy a window
+      * synchronously, so publish the host geometry directly; core's normal
+      * post-create pixel-size check and later host-generation events announce
+      * it at a safe lifecycle boundary. */
++    /* 不在构造期调用窗口监听者。游戏仍可能持有启动时的小窗口参数。 */
++    if (!data->native_xcomponent && (window->w != win_w || window->h != win_h)) {
++        data->amcl_sync_width = win_w;
++        data->amcl_sync_height = win_h;
++    }
+     window->w = win_w;
+     window->h = win_h;
+     window->windowed.w = win_w;
+     window->windowed.h = win_h;
+@@ -673,8 +678,17 @@
+ }
+ 
+ void OPENHARMONY_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
+ {
++    /* 先记下 SDL 缓存已与宿主相等、但游戏请求不同的情况。一般 resize 仍走 SDL 原事件。 */
++    if (window && window->internal && !window->internal->native_xcomponent &&
++        window->internal->role == OPENHARMONY_WINDOW_PRESENTED &&
++        (window->pending.w != window->w || window->pending.h != window->h)) {
++        window->internal->amcl_sync_width = window->w;
++        window->internal->amcl_sync_height = window->h;
++        window->internal->amcl_sync_attempts = 0;
++        window->internal->amcl_sync_command = 0;
++    }
+     if (window && OPENHARMONY_DesktopCommand(window,1,window->pending.w,window->pending.h,0,0,NULL)) return;
+     if (!window || !window->internal) {
+         return;
+     }
+diff --git a/src/video/openharmony/SDL_openharmonywindow.h b/src/video/openharmony/SDL_openharmonywindow.h
+--- a/src/video/openharmony/SDL_openharmonywindow.h
++++ b/src/video/openharmony/SDL_openharmonywindow.h
+@@ -85,8 +85,15 @@
+     bool requested_hidden;
+     bool shown;
+     bool auxiliary_show_notified;
+     bool construction_committed;
++    /* 仅主窗事件线程访问。已采用的宿主尺寸与调用者认为的尺寸不同，待显示后补一次逻辑通知。 */
++    int amcl_sync_width;
++    int amcl_sync_height;
++    Uint64 amcl_sync_command;
++    Uint64 amcl_notified_generation;
++    unsigned int amcl_sync_attempts;
++    bool amcl_sync_dispatching;
+     /* 桌面异步全屏的实际模式只在当前宿主代次确认后推进。 */
+     SDL_DisplayMode desktop_confirmed_fullscreen_mode;
+     Uint64 desktop_fullscreen_host_generation;
+     Sint32 desktop_fullscreen_host_window;
+diff --git a/src/video/openharmony/SDL_amcldesktop.c b/src/video/openharmony/SDL_amcldesktop.c
+--- a/src/video/openharmony/SDL_amcldesktop.c
++++ b/src/video/openharmony/SDL_amcldesktop.c
+@@ -76,8 +76,12 @@
+ {
+     const AmclDesktopHostV1 *api = DesktopHost();
+     if (!api || !Presented(window)) return 0;
+     const Uint64 sequence = api->submit(kind,a,b,c,d,text);
++    /* 桌面请求异步完成。不要在窗口管理器处理请求前把旧客户区通知给游戏。 */
++    if (kind == AMCL_DESKTOP_RESIZE && window->internal->amcl_sync_width) {
++        window->internal->amcl_sync_command = sequence;
++    }
+     if (kind == AMCL_DESKTOP_SHOW || kind == AMCL_DESKTOP_HIDE) {
+         visibility_sequence = sequence;
+         visibility_pending = true;
+         visibility_window = window->id;
+@@ -394,8 +398,13 @@
+     if (!window) return;
+     const SDL_WindowID window_id = window->id;
+     AmclDesktopSnapshot f;api->snapshot(&f);
+     if(!f.active)return;
++    if (window->internal && window->internal->amcl_sync_command &&
++        f.completed >= window->internal->amcl_sync_command) {
++        /* 结束等待不代表请求值已生效。尺寸始终取 SDL 对主画布的实际采纳值。 */
++        window->internal->amcl_sync_command = 0;
++    }
+     if (visibility_pending && f.completed >= visibility_sequence) {
+         visibility_pending = false;
+         if (window->id == visibility_window && window->internal) {
+             const bool shown = f.status != 3;

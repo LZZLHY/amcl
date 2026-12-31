@@ -14,6 +14,9 @@
 #include "ohos_native_window_telemetry.h"
 #include "render_scale.h"
 #include "render_resolution_state.h"
+#include "resolution_delivery.h"
+#include "window_adoption.h"
+#include "../jvm/game_gui_observation.h"
 #include "surface_republish_policy.h"
 #include "touch_input.h"
 #if AMCL_INPUT_GATE0_TELEMETRY
@@ -68,24 +71,32 @@ static amcl::renderscale::ResolutionState g_resolution;
 static std::atomic<uint32_t> g_resolutionWork{0};
 static bool g_geometryClientRegistered = false;
 static bool g_haveDrawableObservation = false;
-static bool g_runtimeResolutionRequest = false;
-static uint64_t g_timedRevision = 0;
-static std::atomic<int64_t> g_resolutionChangedAtNs{0};
+// 只缓存由当前进程注册的宿主表。资格更新允许从帧率锁域撤销，不在那里反向获取 surface gate。
+static std::atomic<const AmclDrawableReviewV1*> g_drawableReview{nullptr};
+static std::atomic<bool> g_reviewForeground{false};
+static std::atomic<bool> g_resumeBoundary{false};
+// 无回调的 Home，或读取与换链交错时，下一次现有心跳查当前目标。多次边沿合并，不持有旧指针。
+static std::atomic<bool> g_bufferReviewPending{false};
+static bool g_surfaceVisible = false;
+static amcl::renderscale::RecoveryDeadline g_recoveryDeadline;
+// 只在现有 surface 锁内推进。图像确认不能替代游戏已消费的逻辑尺寸。
+static amcl::window::WindowAdoption g_clientWindow;
+static void InvalidateDrawable() {
+    if (const auto* api = g_drawableReview.load(std::memory_order_acquire)) api->invalidate(0);
+}
+static void MaintainResolutionLocked();
 static int64_t ResolutionNowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 static uint32_t ResolutionWorkFlags() { return g_resolutionWork.load(std::memory_order_acquire); }
 static int ResolutionCheckpoint(void*, uint64_t, uint64_t);
 static void ResolutionDrawableObserved(void*, uint64_t, uint64_t, int, int, uint32_t);
-static const AmclWindowGeometryClientV1 g_geometryClient{
-    sizeof(AmclWindowGeometryClientV1), 1, ResolutionWorkFlags, ResolutionCheckpoint, ResolutionDrawableObserved};
+static int ResolutionPresented(void*, uint64_t, uint64_t, uint64_t, int, int, uint32_t);
+static const AmclWindowGeometryReviewClientV1 g_geometryClient{
+    {sizeof(AmclWindowGeometryReviewClientV1), 1, ResolutionWorkFlags, ResolutionCheckpoint, ResolutionDrawableObserved},
+    ResolutionPresented};
 static void PublishResolutionWork() {
-    const uint32_t flags = g_resolution.flags();
-    if (flags != g_resolutionWork.load(std::memory_order_relaxed) || g_timedRevision != g_resolution.revision()) {
-        g_timedRevision = g_resolution.revision();
-        g_resolutionChangedAtNs.store(ResolutionNowNs(), std::memory_order_release);
-    }
-    g_resolutionWork.store(flags, std::memory_order_release);
+    g_resolutionWork.store(g_resolution.flags(), std::memory_order_release);
 }
 
 namespace {
@@ -176,10 +187,15 @@ void PublishInputForegroundFocusState(amcl::ohos::ComponentFocus focus,
 void amcl::ohos::PublishInputForegroundGateForAbility(
         uint32_t abilityForegroundMask, const char* reason) {
     std::lock_guard<std::mutex> lock(g_inputForegroundGateMutex);
-    // 恢复前台重新给owner完整确认窗口；不把后台停帧时间算作几何失败。
-    // 只写单个原子时点，不在foreground锁内反向取得surface gate。
-    if (g_inputForegroundGate.abilityForegroundMask == 0 && abilityForegroundMask != 0)
-        g_resolutionChangedAtNs.store(ResolutionNowNs(), std::memory_order_release);
+    const bool foreground = abilityForegroundMask != 0u;
+    if ((g_inputForegroundGate.abilityForegroundMask != 0u) != foreground) {
+        // 离开先撤资格，回前台也要新证据。重复的来源投票不延长时限或停用正在进行的触点。
+        g_reviewForeground.store(false, std::memory_order_release);
+        InvalidateDrawable();
+        g_resumeBoundary.store(true, std::memory_order_release);
+        g_bufferReviewPending.store(foreground, std::memory_order_release);
+        g_reviewForeground.store(foreground, std::memory_order_release);
+    }
     g_inputForegroundGate.abilityForegroundMask = abilityForegroundMask;
     // 同一OR-mask同时驱动输入可见性和capture准入；只写原子位，不在frame-rate
     // 发布锁内调用窗口管理器。Unknown组件焦点在前台恢复后仍然有效。
@@ -310,22 +326,21 @@ static bool FirstOrPowerOfTwo(uint64_t count) {
 static void OnSurfaceCreated(OH_NativeXComponent* component, void* window) {
     SurfaceInputGateTransaction gateTransaction;
     AMCL_LOG_I(LOG_TAG, "OnSurfaceCreated");
-    if (!component || !window) {
-        OH_LOG_ERROR(LOG_APP,
-                     "Refusing malformed SurfaceCreated component=%{public}p ptr=%{public}p",
-                     component, window);
-        DisableCurrentInputSurfaceAfterLifecycleFailure(
-            component, "surface-create-malformed");
+    // 退休的旧组件和重复创建通知没有权限修改平台配置，更不能让正在显示的窗口退场。
+    const char* refused = ohos_surface_input_gate_refusal(component, window);
+    if (refused) {
+        OH_LOG_WARN(LOG_APP, "SurfaceCreated ignored reason=%{public}s", refused);
+        if (!g_window && g_geometryClientRegistered) {
+            g_resolution.requireRestart(refused);
+            PublishResolutionWork();
+        }
         return;
     }
     AmclWindowHostStats createdOwner{};
     amclWindowHostGetStats(&createdOwner);
-    if (ohos_surface_input_gate_accept(component, window) != 0 ||
-        (window == g_window && createdOwner.livePresentationToken != 0)) {
-        // 重复/歧义Create不能在UI线程配置一个已有producer的NativeWindow。
-        DisableCurrentInputSurfaceAfterLifecycleFailure(component, "surface-create-occupied");
-        g_resolution.requireRestart("surface-create-occupied");
-        PublishResolutionWork();
+    if (window == g_window && createdOwner.livePresentationToken != 0) {
+        // 另一组件试图使用尚有 producer 的同一窗口。只撤回本次申请，不冒领旧引用或覆盖原窗。
+        OH_LOG_WARN(LOG_APP, "SurfaceCreated ignored reason=surface-create-occupied");
         return;
     }
 
@@ -342,7 +357,12 @@ static void OnSurfaceCreated(OH_NativeXComponent* component, void* window) {
     //  由 amclRenderScaleReapplyForLaunch 在 env 写入后重放，见 render_scale.h。）
     int publishWidth = createdWidth;
     int publishHeight = createdHeight;
-    g_geometryClientRegistered = amclWindowHostRegisterGeometryClient(&g_geometryClient) == 1;
+    const auto* review = amclWindowReviewFor(amclWindowHostGetBroker());
+    g_geometryClientRegistered = review && amclWindowHostRegisterGeometryClient(&g_geometryClient.base) == 1;
+    if (g_geometryClientRegistered) {
+        g_drawableReview.store(review, std::memory_order_release);
+        ohos_surface_input_gate_bind_review(review);
+    }
     if (!g_geometryClientRegistered) {
         DisableCurrentInputSurfaceAfterLifecycleFailure(component, "geometry-client-conflict");
         g_resolution.requireRestart("geometry-client-conflict");
@@ -370,9 +390,7 @@ static void OnSurfaceCreated(OH_NativeXComponent* component, void* window) {
     const uint64_t generation = ohos_surface_input_gate_publish_transaction(
         component, window, PublishSurfaceMutation, &mutationContext);
     if (generation == 0) {
-        // Publication failure, a duplicate create, or reuse of a retired exact
-        // pointer pair cannot establish a trustworthy new identity. The outer
-        // lifecycle transaction therefore disables any previous input surface.
+        // 已实际执行过平台设置。若发布失败，旧输入不能再假设原绘制区域仍有效。
         OH_LOG_ERROR(LOG_APP,
                      "NativeWindow publication failed; disabling previous "
                      "input surface ptr=%{public}p",
@@ -391,6 +409,7 @@ static void OnSurfaceCreated(OH_NativeXComponent* component, void* window) {
     g_realWidth = createdWidth;
     g_realHeight = createdHeight;
     g_component = component;
+    g_surfaceVisible = true;
     g_surfaceWidth = createdWidth;
     g_surfaceHeight = createdHeight;
     g_haveDrawableObservation = false;
@@ -428,10 +447,10 @@ static void SuspendInputForGeometry() {
     ohos_cancel_all_input(AMCL_INPUT_CANCEL_GEOMETRY_CHANGED);
 }
 
-// 旧图像仍对应同一物理区域时可以恢复输入；终局退休捕获资格，等待新 surface。
+// 已出现平台副作用时不允许恢复旧资格。可恢复分支也要等 owner 重配、重新交付和确认。
 static void RejectGeometryConfiguration(int displayWidth, int displayHeight) {
     g_resolution.rejected("geometry-configure-failed");
-    if (g_realWidth != displayWidth || g_realHeight != displayHeight || !g_resolution.hasConfirmedDrawable()) {
+    if (g_realWidth != displayWidth || g_realHeight != displayHeight) {
         g_resolution.requireRestart("physical-geometry-unconfirmed");
     }
     const bool restartRequired = g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRestartRequired;
@@ -439,7 +458,7 @@ static void RejectGeometryConfiguration(int displayWidth, int displayHeight) {
         static_cast<unsigned long long>(g_resolution.revision()), static_cast<unsigned long long>(g_resolution.generation()),
         displayWidth, displayHeight, g_resolution.reason());
     if (restartRequired) amcl_cursor_lock_set_surface(false);
-    ohos_surface_input_gate_set_geometry_pending(restartRequired);
+    ohos_surface_input_gate_set_geometry_pending(true);
     PublishResolutionWork();
 }
 
@@ -463,7 +482,10 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
     const int newHeight = ownerCheckpoint ? suppliedHeight : CheckedSurfaceDimension(h, "height");
     g_surfaceWidth = newWidth;
     g_surfaceHeight = newHeight;
+    const auto previousPhase = g_resolution.phase();
+    const auto previousRequest = g_resolution.revision();
     g_resolution.displayChanged(newWidth, newHeight);
+    if (previousRequest != g_resolution.revision() || previousPhase != g_resolution.phase()) InvalidateDrawable();
     if (newWidth <= 0 || newHeight <= 0) {
         SuspendInputForGeometry();
         g_haveDrawableObservation = false;
@@ -479,7 +501,6 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
         newWidth > 0 && newHeight > 0 && ownerStats.livePresentationToken != 0) {
         // producer token 也会在首次 shader/资源加载前建立。只有本局曾确认目标 drawable
         // 才把系统尺寸变化视为有界运行事务；首帧前转向不能意外启用 30 秒终局。
-        g_runtimeResolutionRequest = g_resolution.hasConfirmedDuringLaunch();
         // 物理区域已变时先退休旧held并暂停新输入；producer在下一安全点配置和发布。
         if (g_realWidth != newWidth || g_realHeight != newHeight) {
             SuspendInputForGeometry();
@@ -508,7 +529,7 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
     }
     if (newWidth > 0 && newHeight > 0) {
         // prelaunch 重放和无 producer 的初始化也遵守“确认后恢复”规则。这里仍持 gate，
-        // 先退休 held，再配置/发布；SET 失败分支只在旧 actual 仍有效时允许继续输入。
+        // 先退休 held，再配置和发布。SET 失败分支保持关闭，等独立交付。
         SuspendInputForGeometry();
     }
     int publishWidth = newWidth;
@@ -610,20 +631,70 @@ static void RefreshPublishedSurfaceGeometry(OH_NativeXComponent* component,
     if (!ownerCheckpoint) amcl::ohos::ApplyExpectedFrameRateHint(component, reason);
 }
 
-static void OnSurfaceChanged(OH_NativeXComponent* component, void* window) {
-    SurfaceInputGateTransaction gateTransaction;
-    const uint64_t expectedGeneration =
-        ohos_surface_input_gate_accept(component, window);
-    if (expectedGeneration == 0) {
-        OH_LOG_WARN(LOG_APP,
-                    "Ignoring stale SurfaceChanged gate identity "
-                    "component=%{public}p ptr=%{public}p",
-                    component, window);
-        return;
+/** 只由窗口变化和恢复边沿调用。GET 按平台约定先高后宽，使用实际窗口的独立强引用。
+ * 不在 surface gate 或发布锁中查询平台。读取后同时核对资源、请求和当前活动组件。 */
+static void ReviewScaledBuffer() {
+    uint64_t generation = 0, revision = 0, stamp = 0;
+    const auto* review = g_drawableReview.load(std::memory_order_acquire);
+    if (!review) return;
+    {
+        SurfaceInputGateTransaction gate;
+        if (!g_window || !g_component || !g_surfaceVisible || !g_resolution.needsBufferCheck() ||
+            !g_reviewForeground.load(std::memory_order_acquire)) return;
+        generation = g_resolution.generation();
+        revision = g_resolution.revision();
+        stamp = review->read();
+        if (!amclReviewOpen(stamp) && !amclReviewWaiting(stamp)) {
+            // 实际配置或换链尚未交还。期间既不查询驱动，也不丢弃唯一一次窗口通知。
+            if (stamp && (stamp & AMCL_REVIEW_PHASE_MASK) != AMCL_REVIEW_TERMINAL)
+                g_bufferReviewPending.store(true, std::memory_order_release);
+            return;
+        }
     }
-    RefreshPublishedSurfaceGeometry(component, window, expectedGeneration,
-                                    SurfaceRefreshCause::kSurfaceChanged,
-                                    "surface-changed");
+    const auto* broker = amclWindowHostGetBroker();
+    void* held = nullptr;
+    uint64_t acquired = 0;
+    int width = 0, height = 0;
+    const bool retained = broker && broker->acquire(nullptr, 0, &held, &width, &height, &acquired) == 1;
+    int32_t configuredHeight = 0, configuredWidth = 0;
+    const bool valid = retained && acquired == generation &&
+        OH_NativeWindow_NativeWindowHandleOpt(static_cast<OHNativeWindow*>(held),
+            GET_BUFFER_GEOMETRY, &configuredHeight, &configuredWidth) == 0 && configuredHeight > 0 && configuredWidth > 0;
+    {
+        SurfaceInputGateTransaction gate;
+        // 引用失败与查询失败都是未知。只在原组件和请求仍然有效时撤销旧图，不能裸读或释放借来的指针。
+        const bool current = g_component && g_window && g_surfaceVisible &&
+            g_reviewForeground.load(std::memory_order_acquire) &&
+            (!retained || (held == g_window && acquired == generation)) &&
+            ohos_surface_input_gate_accept(g_component, g_window) == generation &&
+            generation == g_resolution.generation() && revision == g_resolution.revision();
+        if (current && stamp != review->read()) {
+            // 状态在锁外查询中推进，读数不再生效。只登记新复查，不能把旧读数放到新一轮。
+            g_bufferReviewPending.store(true, std::memory_order_release);
+        } else if (current && g_resolution.inspectBuffer(valid ? configuredWidth : 0, valid ? configuredHeight : 0)) {
+            InvalidateDrawable();
+            SuspendInputForGeometry();
+            PublishResolutionWork();
+            AMCL_LOG_I(LOG_TAG, "[AMCL-RESOLUTION] buffer-check logical=%{public}dx%{public}d read=%{public}dx%{public}d reapply=%{public}u",
+                width, height, valid ? configuredWidth : 0, valid ? configuredHeight : 0, g_resolution.flags() & 1u);
+        }
+    }
+    if (retained) broker->release(held);
+}
+
+static void OnSurfaceChanged(OH_NativeXComponent* component, void* window) {
+    {
+        SurfaceInputGateTransaction gateTransaction;
+        const uint64_t expectedGeneration = ohos_surface_input_gate_accept(component, window);
+        if (expectedGeneration == 0) {
+            OH_LOG_WARN(LOG_APP, "Ignoring stale SurfaceChanged gate identity component=%{public}p ptr=%{public}p",
+                        component, window);
+            return;
+        }
+        RefreshPublishedSurfaceGeometry(component, window, expectedGeneration,
+                                        SurfaceRefreshCause::kSurfaceChanged, "surface-changed");
+    }
+    ReviewScaledBuffer();
 }
 
 // 启动时机补偿入口（mc_launcher 在写完 AMCL_RENDER_SCALE 后同步调用，见
@@ -631,9 +702,12 @@ static void OnSurfaceChanged(OH_NativeXComponent* component, void* window) {
 extern "C" void amclRenderScaleReapplyForLaunch(void) {
     SurfaceInputGateTransaction gateTransaction;
     bool valid = false;
+    g_clientWindow.reset();
+    ohos_set_menu_geometry_blocked(false);
     g_resolution.beginLaunch(amcl::renderscale::ParseScale(getenv("AMCL_RENDER_SCALE"), &valid));
     g_haveDrawableObservation = false;
-    g_runtimeResolutionRequest = false;
+    g_recoveryDeadline.reset();
+    InvalidateDrawable();
     PublishResolutionWork();
     if (g_component == nullptr || g_window == nullptr) {
         // surface 尚未创建（或已销毁）：之后的 OnSurfaceCreated 会读到刚写的 env。
@@ -663,6 +737,15 @@ static int ResolutionCheckpoint(void* window, uint64_t generation, uint64_t toke
     }
     // 调用方仍持强引用和当前呈现资格。驱动操作不占surface/input gate，UI不会因
     // producer配置等待而被锁住。期间UI可合并新请求/退休窗口；下面必须重新CAS。
+    // 工作持有期横跨锁外 SET 与后续提交。晚到的配置可能已写入生产者，必须由最新 owner 复核。
+    const auto* api = g_drawableReview.load(std::memory_order_acquire);
+    const auto change = api ? api->beginChange() : 0;
+    if (!change) return -1;
+    struct ChangeScope {
+        const AmclDrawableReviewV1* api;
+        uint64_t ticket;
+        ~ChangeScope() { api->endChange(ticket); }
+    } changeScope{api, change};
     const bool configured = ApplyRenderScaleGeometry(window, candidate, revision);
     SurfaceInputGateTransaction transaction;
     AmclWindowHostStats stats{};
@@ -681,22 +764,39 @@ static int ResolutionCheckpoint(void* window, uint64_t generation, uint64_t toke
         g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRestoring ? 1 : -1;
 }
 
-/** 只在变化事务中接收同代实际图像；正常稳定帧不查询EGL、不加本gate锁。 */
-static void ResolutionDrawableObserved(void* window, uint64_t generation, uint64_t token,
-                                       int width, int height, uint32_t source) {
+// V1 保留二进制前缀。缺少复查号的旧回报没有给本次受管会话放行的权限。
+static void ResolutionDrawableObserved(void*, uint64_t, uint64_t, int, int, uint32_t) { }
+
+/** 只有原窗口所有者带回的当次实际结果能提交。发布交互前还会核对最终复查值。 */
+static int ResolutionPresented(void* window, uint64_t generation, uint64_t token, uint64_t stamp,
+                               int width, int height, uint32_t source) {
     SurfaceInputGateTransaction transaction;
+    const auto* api = g_drawableReview.load(std::memory_order_acquire);
+    if (!api || !g_surfaceVisible || !g_reviewForeground.load(std::memory_order_acquire) ||
+        !g_component || window != g_window || stamp != api->read() ||
+        ohos_surface_input_gate_accept(g_component, window) != generation) return 0;
     AmclWindowHostStats stats{};
     amclWindowHostGetStats(&stats);
-    if (!g_component || window != g_window || token != stats.livePresentationToken ||
-        ohos_surface_input_gate_accept(g_component, window) != generation) return;
-    if (!g_resolution.observe(generation, width, height, source)) return;
-    // 正尺寸但不匹配目标不能开放第一笔手动事务；先让初始确认/有限恢复闭环。
-    if (g_resolution.hasConfirmedDrawable()) g_haveDrawableObservation = true;
+    if (!token || token != stats.livePresentationToken) return 0;
+    MaintainResolutionLocked();
+    const auto verdict = amcl::renderscale::CommitDrawable(g_resolution, *api, stamp, generation, width, height, source);
+    using amcl::renderscale::DeliveryResult;
+    if (verdict == DeliveryResult::kIgnored) return 0;
+    const auto& target = g_resolution.applied();
+    const uint64_t after = api->read();
+    // 只有本次条件提交的直接后继可以续接已采用的帧。夹进来的撤销由下轮重新观察。
+    if (after / AMCL_REVIEW_SERIAL == stamp / AMCL_REVIEW_SERIAL + 1 &&
+        (verdict == DeliveryResult::kConfirmed || verdict == DeliveryResult::kWaiting)) {
+        g_clientWindow.presented(stamp, after, generation, target.width, target.height);
+        ohos_set_menu_geometry_blocked(g_clientWindow.blocked());
+    }
     PublishResolutionWork();
     const auto phase = g_resolution.phase();
-    if (phase == amcl::renderscale::ResolutionPhase::kConfirmed || phase == amcl::renderscale::ResolutionPhase::kRejected)
+    if (verdict == DeliveryResult::kConfirmed) {
+        g_haveDrawableObservation = true;
+        g_recoveryDeadline.reset();
         ohos_surface_input_gate_set_geometry_pending(false);
-    else if (phase == amcl::renderscale::ResolutionPhase::kRestartRequired) {
+    } else if (verdict == DeliveryResult::kFailed) {
         ohos_cancel_all_input(AMCL_INPUT_CANCEL_SURFACE_LOST);
         ohos_surface_input_gate_set_geometry_pending(true);
     }
@@ -710,6 +810,7 @@ static void ResolutionDrawableObserved(void* window, uint64_t generation, uint64
             applied.width, applied.height, g_resolution.attempts(),
             g_resolution.needsEglRebuild() ? "renew-egl" : (g_resolution.flags() & 1u) ? "restore-scale" : "none");
     }
+    return verdict == DeliveryResult::kConfirmed && amclReviewOpen(api->read()) ? 1 : 0;
 }
 
 /** 电脑的比例在启动时冻结。只限制手动请求，窗口调整和 Surface 恢复仍走原事务。 */
@@ -728,41 +829,155 @@ extern "C" bool amclResolutionRequestPercent(double percent) {
         g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRestartRequired ||
         ohos_surface_input_gate_accept(g_component, g_window) == 0) return false;
     const bool accepted = g_resolution.request(percent / 100.0, g_surfaceWidth, g_surfaceHeight);
-    if (accepted) g_runtimeResolutionRequest = true;
+    if (accepted) {
+        InvalidateDrawable();
+        SuspendInputForGeometry();
+    }
     PublishResolutionWork();
     return accepted;
 }
 
-extern "C" const char* amclResolutionStatusJson(void) {
-    SurfaceInputGateTransaction transaction;
-    // 手动/活动窗口事务不能无限挂起。只在Ability确实前台时计入此结束边界；
-    // 首次游戏加载的shader/资源准备不受30秒限制，也不因后台停帧误判失败。
-    bool foreground = false;
-    { std::lock_guard<std::mutex> lock(g_inputForegroundGateMutex); foreground = g_inputForegroundGate.abilityForegroundMask != 0; }
-    if (g_runtimeResolutionRequest && g_resolution.flags() != 0u && foreground &&
-        ResolutionNowNs() - g_resolutionChangedAtNs.load(std::memory_order_acquire) > INT64_C(30000000000)) {
-        const auto& target = g_resolution.target();
-        AMCL_LOG_E(LOG_TAG, "[AMCL-RESOLUTION] reason=geometry-confirmation-timeout request=%{public}llu generation=%{public}llu phase=%{public}d logical=%{public}dx%{public}d actual=%{public}dx%{public}d failures=%{public}u",
-            static_cast<unsigned long long>(g_resolution.revision()), static_cast<unsigned long long>(g_resolution.generation()),
-            static_cast<int>(g_resolution.phase()), target.width, target.height, g_resolution.actualWidth(),
-            g_resolution.actualHeight(), g_resolution.attempts());
-        g_resolution.requireRestart("geometry-confirmation-timeout");
-        ohos_cancel_all_input(AMCL_INPUT_CANCEL_SURFACE_LOST);
-        ohos_surface_input_gate_set_geometry_pending(true);
+// 只有显式维护工作推进时间和触发结束。UI 读取 JSON 没有状态机副作用。
+// Ability 前台边沿来自帧率锁域，只允许原子撤销。此处拿到 surface gate 后再处理输入释放。
+static void MaintainResolutionLocked() {
+    const auto* api = g_drawableReview.load(std::memory_order_acquire);
+    const uint64_t stamp = api ? api->read() : 0;
+    const bool foreground = g_reviewForeground.load(std::memory_order_acquire);
+    const bool visible = foreground && g_surfaceVisible && g_component && g_window &&
+        g_surfaceWidth > 0 && g_surfaceHeight > 0;
+    const int64_t now = ResolutionNowNs();
+    if (g_resumeBoundary.exchange(false, std::memory_order_acq_rel)) g_recoveryDeadline.reset();
+    if (stamp && !amclReviewOpen(stamp) && g_resolution.recheck()) {
+        SuspendInputForGeometry();
         PublishResolutionWork();
     }
+    g_recoveryDeadline.observe(visible && g_resolution.flags() && g_resolution.hasConfirmedDuringLaunch(), now);
+    const bool exhausted = (stamp & AMCL_REVIEW_PHASE_MASK) == AMCL_REVIEW_TERMINAL;
+    if (g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRestartRequired) return;
+    if (exhausted || g_recoveryDeadline.elapsed(now)) {
+        g_resolution.requireRestart(exhausted ? "drawing-review-exhausted" : "geometry-confirmation-timeout");
+        if (api) api->invalidate(0);
+        SuspendInputForGeometry();
+        amcl_cursor_lock_set_surface(false);
+        g_recoveryDeadline.reset();
+        PublishResolutionWork();
+        AMCL_LOG_E(LOG_TAG, "[AMCL-RESOLUTION] reason=%{public}s request=%{public}llu generation=%{public}llu",
+            g_resolution.reason(), static_cast<unsigned long long>(g_resolution.revision()),
+            static_cast<unsigned long long>(g_resolution.generation()));
+    }
+}
+
+extern "C" void amclResolutionMaintain(void) {
+    if (g_bufferReviewPending.exchange(false, std::memory_order_acq_rel)) ReviewScaledBuffer();
+    SurfaceInputGateTransaction transaction;
+    MaintainResolutionLocked();
+}
+
+/** 在既有 Host 心跳中按需领取一次真实游戏读数。持锁期间只交换小型请求，不进 JNI 或等待游戏线程。 */
+extern "C" void amclMaintainClientWindow(uint32_t scope) {
+    if (!scope) return;
+    SurfaceInputGateTransaction transaction;
+    if (scope != amcl_game_gui_capture_session()) return;
+    const auto* api = g_drawableReview.load(std::memory_order_acquire);
+    const bool visible = api && g_window && g_component && g_surfaceVisible &&
+        g_reviewForeground.load(std::memory_order_acquire) && g_surfaceWidth > 0 && g_surfaceHeight > 0;
+    g_clientWindow.attach(scope);
+    const auto before = g_clientWindow.phase();
+    const auto pending = g_clientWindow.pendingId();
+    g_clientWindow.maintain(visible, ResolutionNowNs());
+    if (pending && !g_clientWindow.pendingId()) amcl::gui::CancelClientSize(pending);
+    if (!visible || !g_resolution.hasConfirmedDrawable()) return;
+    const uint64_t stamp = api->read();
+    if (!amclReviewOpen(stamp)) return;
+    const auto& target = g_resolution.applied();
+    // 首次心跳可能晚于真实首帧，补登记当前已确认的目标。相同提交不会重复发起读取。
+    g_clientWindow.presented(0, stamp, g_resolution.generation(), target.width, target.height);
+    const auto job = g_clientWindow.request(api);
+    amcl::window::ClientSizeSample sample{};
+    const bool received = job.id && amcl::gui::PollClientSize(job, sample) && g_clientWindow.accept(job, sample);
+    if (received || before != g_clientWindow.phase()) {
+        const auto& actual = g_clientWindow.sample();
+        AMCL_LOG_I(LOG_TAG, "[AMCL-RESOLUTION] client=%{public}s generation=%{public}llu window=%{public}u "
+            "logical=%{public}dx%{public}d game=%{public}dx%{public}d framebuffer=%{public}dx%{public}d "
+            "gui=%{public}dx%{public}d result=%{public}d",
+            g_clientWindow.status(), static_cast<unsigned long long>(g_resolution.generation()), actual.windowId,
+            target.width, target.height, actual.width, actual.height, actual.framebufferWidth, actual.framebufferHeight,
+            actual.guiWidth, actual.guiHeight, actual.status);
+    }
+    ohos_set_menu_geometry_blocked(g_clientWindow.blocked());
+    if (received && g_clientWindow.phase() == amcl::window::WindowAdoption::Phase::Redraw) {
+        // 使用现有主目标复查及过渡图保护。绝不由 Java 回执直接解锁输入。
+        MaintainResolutionLocked();
+    }
+}
+
+/** 只申请复核本轮活动窗口，不改比例、分辨率、绑定或玩家设置。 */
+extern "C" bool amclResolutionRecheck(void) {
+    ReviewScaledBuffer();
+    SurfaceInputGateTransaction transaction;
+    const auto* api = g_drawableReview.load(std::memory_order_acquire);
+    if (!api || !g_component || !g_window || !g_surfaceVisible ||
+        !g_reviewForeground.load(std::memory_order_acquire) ||
+        g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRestartRequired) return false;
+    // 重复复查不触发无依据的 SET，不重新授予故障额度或抢走在途帧。
+    const auto stamp = api->read();
+    if (amclReviewOpen(stamp) && !api->invalidate(stamp)) return false;
+    g_clientWindow.retryFailed();
+    MaintainResolutionLocked();
+    return g_resolution.phase() != amcl::renderscale::ResolutionPhase::kRestartRequired;
+}
+
+/** Show/Hide 只为当前组件与物理窗口登记。零面积和销毁仍由原发布流程负责。 */
+static bool SurfaceVisibilityChanged(OH_NativeXComponent* component, void* window, bool visible) {
+    SurfaceInputGateTransaction transaction;
+    if (!component || !window || component != g_component || window != g_window ||
+        !ohos_surface_input_gate_accept(component, window) || g_surfaceVisible == visible) return false;
+    g_surfaceVisible = visible;
+    InvalidateDrawable();
+    MaintainResolutionLocked();
+    if (visible) {
+        // 仅在 UI 系统回调内重采实际显示区域，不能在呈现线程或 ArkTS 心跳中调用组件。
+        RefreshPublishedSurfaceGeometry(component, window, ohos_surface_input_gate_accept(component, window),
+            SurfaceRefreshCause::kSurfaceChanged, "surface-show");
+    }
+    return true;
+}
+static void OnSurfaceShown(OH_NativeXComponent* component, void* window) {
+    if (SurfaceVisibilityChanged(component, window, true)) ReviewScaledBuffer();
+}
+static void OnSurfaceHidden(OH_NativeXComponent* component, void* window) {
+    SurfaceVisibilityChanged(component, window, false);
+}
+
+extern "C" const char* amclResolutionStatusJson(void) {
+    SurfaceInputGateTransaction transaction;
+    const auto* review = g_drawableReview.load(std::memory_order_acquire);
+    const uint64_t stamp = review ? review->read() : 0;
+    const bool drawable = amclReviewOpen(stamp) && g_resolution.hasConfirmedDrawable();
+    const bool valid = drawable && !g_clientWindow.blocked();
+    // 旧窗口即使同尺寸也不可对外显示为本次已核实。
+    const bool sameMapping = g_clientWindow.belongsTo(g_resolution.generation(), stamp);
+    const auto sample = sameMapping ? g_clientWindow.sample() : amcl::window::ClientSizeSample{};
+    const bool awaiting = !valid && (g_resolution.phase() == amcl::renderscale::ResolutionPhase::kConfirmed ||
+        g_resolution.phase() == amcl::renderscale::ResolutionPhase::kRejected);
     static thread_local std::string result;
     const char* phaseNames[] = {"idle", "pending", "awaiting-drawable", "confirmed", "rejected", "restoring", "restart-required", "suspended"};
     const auto& applied = g_resolution.applied();
     std::ostringstream json;
     json << "{\"schema\":1,\"requestId\":\"" << g_resolution.revision() << "\",\"generation\":\"" << g_resolution.generation()
-         << "\",\"phase\":\"" << phaseNames[static_cast<unsigned>(g_resolution.phase())]
-         << "\",\"requestedPercent\":" << g_resolution.desiredScale() * 100.0
+         << "\",\"phase\":\"" << (awaiting ? "awaiting-drawable" : phaseNames[static_cast<unsigned>(g_resolution.phase())])
+         << "\",\"reviewId\":\"" << stamp << "\",\"everConfirmed\":" << (g_resolution.hasConfirmedDuringLaunch() ? "true" : "false")
+         << ",\"interactive\":" << (valid ? "true" : "false")
+         << ",\"drawableConfirmed\":" << (drawable ? "true" : "false")
+         << ",\"coordinateState\":\"" << (sameMapping ? g_clientWindow.status() : "compatible") << "\""
+         << ",\"gameWindowWidth\":" << sample.width
+         << ",\"gameWindowHeight\":" << sample.height
+         << ",\"requestedPercent\":" << g_resolution.desiredScale() * 100.0
          << ",\"configuredPercent\":" << applied.scale * 100.0
          << ",\"displayWidth\":" << g_surfaceWidth << ",\"displayHeight\":" << g_surfaceHeight
          << ",\"logicalWidth\":" << applied.width << ",\"logicalHeight\":" << applied.height
-         << ",\"actualWidth\":" << g_resolution.actualWidth() << ",\"actualHeight\":" << g_resolution.actualHeight()
-         << ",\"actualSource\":" << g_resolution.observationSource()
+         << ",\"actualWidth\":" << (awaiting && !drawable ? 0 : g_resolution.actualWidth()) << ",\"actualHeight\":" << (awaiting && !drawable ? 0 : g_resolution.actualHeight())
+         << ",\"actualSource\":" << (awaiting && !drawable ? 0 : g_resolution.observationSource())
          << ",\"canRequest\":" << (AllowsManualResolutionChange() && g_geometryClientRegistered &&
                                      g_haveDrawableObservation ? "true" : "false")
          << ",\"virtualWindowManaged\":" << (g_resolution.virtualWindowManaged() ? "true" : "false")
@@ -789,6 +1004,8 @@ static void OnSurfaceDestroyed(OH_NativeXComponent* component, void* window) {
         return;
     }
 
+    g_surfaceVisible = false;
+    InvalidateDrawable();
     SurfacePublicationMutationContext mutationContext{window, 0, 0};
     const uint64_t generation = ohos_surface_input_gate_clear_transaction(
         component, window, ClearSurfaceMutation, &mutationContext);
@@ -1006,6 +1223,12 @@ extern "C" void RegisterXComponent(napi_env env, napi_value exports) {
 
     amcl::ohos::RegisterFrameRateComponent(nativeXComponent);
     OH_NativeXComponent_RegisterCallback(nativeXComponent, &g_xcomponentCallbacks);
+    // API 12 起提供。即便注册失败，Ability 的真实前后台边沿仍能使旧交付失效。
+    const int show = OH_NativeXComponent_RegisterSurfaceShowCallback(nativeXComponent, OnSurfaceShown);
+    const int hide = OH_NativeXComponent_RegisterSurfaceHideCallback(nativeXComponent, OnSurfaceHidden);
+    if (show || hide) {
+        AMCL_LOG_W(LOG_TAG, "Surface visibility registration incomplete show=%{public}d hide=%{public}d", show, hide);
+    }
     // Phase E.2：注册 native 鼠标 / 悬浮通道。部分 API 24 设备会注册成功却为按钮
     // 上报 NONE/NONE；按钮边沿因此还要与 ArkUI onMouse 做 first-valid-source 仲裁，
     // 不能再把 mr==0 当作 native 按钮一定可用。

@@ -37,7 +37,7 @@ const downloadManager={initializeCaBundle:()=>{},purgeTask:id=>{
     while(!downloadManager.purgeTask(id))await new Promise(resolve=>setTimeout(resolve,5));},
   createAndWait:async(spec,progress)=>{const file=spec.files[0],url=file.urls[0];requests.push(url);
     if(mode==='source-switch-on-failure'&&url.startsWith('https://gitee.com/')){gateway=true;throw Error('first group failed after gateway enabled');}
-    if(mode==='source-switch-on-failure'&&url.startsWith('https://github.com/'))throw Error('origin group unavailable');
+    if(mode==='source-switch-on-failure'&&!gateway&&url.startsWith('https://github.com/'))throw Error('origin group unavailable');
     if(mode==='settling-parts'&&[...nativeOwners.values()].some(owner=>owner.path===file.localPath))throw Error('native path still owned');
     let body=url.endsWith('part1')?data.subarray(0,8):url.endsWith('part2')?data.subarray(8):data;
     if(mode==='part'&&url.endsWith('part2'))body=Buffer.alloc(body.length);
@@ -107,22 +107,26 @@ await test('oversized produced receipt cannot publish unreadable installation',a
   const c=config();c.build.notes=['x'.repeat(1048576)];const task=installer(c);assert.equal(await task.downloadAndInstall(),false);
   assert.equal(files.get('/app/jdk/17/valid').toString(),'old');assert.equal(files.has('/app/jdk/17/.amcl-runtime-receipt.json'),false);assert.match(task.getFailureReason(),/UTF-8预算/);
 });
-await test('frozen descriptor, web default off, receipt committed with directory',async()=>{
+await test('frozen descriptor, web disabled, receipt committed with directory',async()=>{
   const c=config(),task=installer(c);c.sha256='0'.repeat(64);c.downloads[1].url='https://amcl.lovedhy.cn/unexpected';
   assert.equal(await task.downloadAndInstall(),true);assert.deepEqual(requests,['https://github.com/test.zip']);
   const receipt=JSON.parse(files.get('/app/jdk/17/.amcl-runtime-receipt.json'));
   assert.equal(receipt.archiveSha256,hash(data));assert.equal(receipt.buildId,'new-build');assert.equal(files.get('/app/jdk/17/valid').toString(),'new');
 });
 await test('explicit web source only after opt-in',async()=>{const c=config();c.webEnabled=true;c.downloadSource='web';assert.equal(await installer(c).downloadAndInstall(),true);assert.deepEqual(requests,['https://amcl.lovedhy.cn/test.zip']);});
-await test('gateway default uses official-bound first-party cache without enabling independent web or probing mirrors',async()=>{
- gateway=true;const c=gatewayConfig();assert.equal(c.webEnabled,false);assert.equal(await installer(c).downloadAndInstall(),true);
- assert.deepEqual(requests,['https://amcl.lovedhy.cn/runtimes/packages/runtime.zip']);assert.equal(probeCalls.length,0);assert.equal(c.webEnabled,false);
-});
-await test('gateway cache identity failure falls back only to canonical official origin and keeps old data until verified',async()=>{
- gateway=true;mode='cache-corrupt';assert.equal(await installer(gatewayConfig()).downloadAndInstall(),true);
- assert.deepEqual(requests,['https://amcl.lovedhy.cn/runtimes/packages/runtime.zip','https://github.com/LZZLHY/mc-ohos-resources/releases/download/v7/runtime.zip']);
- assert.equal(probeCalls.length,0);assert.deepEqual(unsafeCleanup,[]);
-});
+// 在真实安装器中验证官网成功不探外网，错误字节必须换回相同签名归档的 GitHub 原件。
+for(const relay of [false,true]) {
+ await test('website preferred without probing mirrors, gateway='+relay,async()=>{
+   gateway=relay;const c=gatewayConfig();c.webEnabled=true;assert.equal(await installer(c).downloadAndInstall(),true);
+   assert.deepEqual(requests,['https://amcl.lovedhy.cn/runtimes/packages/runtime.zip']);assert.equal(probeCalls.length,0);
+ });
+ await test('website corruption falls back to identical official build, gateway='+relay,async()=>{
+   gateway=relay;mode='cache-corrupt';const c=gatewayConfig();c.webEnabled=true;
+   assert.equal(await installer(c).downloadAndInstall(),true);
+   assert.deepEqual(requests,['https://amcl.lovedhy.cn/runtimes/packages/runtime.zip','https://github.com/LZZLHY/mc-ohos-resources/releases/download/v7/runtime.zip']);
+   assert.equal(probeCalls.length,0);assert.deepEqual(unsafeCleanup,[]);
+ });
+}
 await test('explicit origin with gateway off never probes or downloads cache/mirror even when independently allowed',async()=>{
  const c=gatewayConfig();c.downloadSource='github';c.webEnabled=true;assert.equal(await installer(c).downloadAndInstall(),true);
  assert.deepEqual(requests,['https://github.com/LZZLHY/mc-ohos-resources/releases/download/v7/runtime.zip']);assert.equal(probeCalls.length,0);
@@ -131,17 +135,17 @@ await test('cancel during real group selection creates no file download or chang
  mode='probe-cancel';const task=installer(gatewayConfig());cancelHook=()=>task.requestCancel();
  assert.equal(await task.downloadAndInstall(),false);assert.equal(requests.length,0);assert.equal(files.get('/app/jdk/17/valid').toString(),'old');
 });
-await test('gateway enabled during probing revokes old mirror ranking and replans official cache once',async()=>{
+await test('gateway enabled during probing revokes old mirror ranking and replans official origin without re-enabling website',async()=>{
  mode='probe-switch';cancelHook=()=>{gateway=true;};assert.equal(await installer(gatewayConfig()).downloadAndInstall(),true);
- assert.deepEqual(requests,['https://amcl.lovedhy.cn/runtimes/packages/runtime.zip']);assert.ok(probeCalls.length>0);
+ assert.deepEqual(requests,['https://github.com/LZZLHY/mc-ohos-resources/releases/download/v7/runtime.zip']);assert.ok(probeCalls.length>0);
 });
 await test('gateway enabled after a file group failed cannot start an old third-party proxy fallback',async()=>{
  mode='source-switch-on-failure';assert.equal(await installer(gatewayConfig()).downloadAndInstall(),true);
- assert.deepEqual(requests,['https://gitee.com/runtime.zip','https://amcl.lovedhy.cn/runtimes/packages/runtime.zip']);
+ assert.deepEqual(requests,['https://gitee.com/runtime.zip','https://github.com/LZZLHY/mc-ohos-resources/releases/download/v7/runtime.zip']);
  assert.equal(requests.some(url=>url.startsWith('https://proxy.example/')),false);assert.deepEqual(unsafeCleanup,[]);
 });
 await test('automatic real sample can select Gitee parts without downloading other groups',async()=>{
-  const c=config();c.webEnabled=true;c.downloads.push({sourceId:'gitee',transport:'concat-parts',parts:[
+  const c=config();c.webEnabled=false;c.downloads.push({sourceId:'gitee',transport:'concat-parts',parts:[
     {url:'https://gitee.com/part1',sizeBytes:8,sha256:hash(data.subarray(0,8))},
     {url:'https://gitee.com/part2',sizeBytes:data.length-8,sha256:hash(data.subarray(8))}]});
   // 输入故意让web/GitHub排在前面；来源排序、逐卷SHA、合并、发布仍由真实安装器完成。

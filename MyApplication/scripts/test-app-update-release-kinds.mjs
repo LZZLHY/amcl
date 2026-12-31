@@ -1,5 +1,5 @@
 /**
- * 三类App发行的真实策略、官网精确原件和Coordinator集成回归。Kit、Java处理器、BMS
+ * 三类App发行的真实策略、官网精确原件和Coordinator集成回归。Kit、原生签名平台、BMS
  * 与JDK跨域桥由既有受控夹具承接；不联网、不接真机，不把替身当成系统安装证据。
  */
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import compiler from './lib/ets-compiler.mjs';
-import { fixture, record, settle, target, payload } from './lib/sideload-coordinator-fixture.mjs';
+import { fixture, record, settle, target, payload, manifest } from './lib/sideload-coordinator-fixture.mjs';
 
 /** 使用真实官网约定构造不可变开发原件；仅数据生成，不复制生产准入或恢复算法。 */
 function developer(versionName='2.0.0-dev1') {
@@ -158,12 +158,12 @@ console.log('PASS JDK dependency: compatible recommendation filter and actual-HA
 
 {
   const f=await fixture({usableSigningJdks:[]});
-  assert.equal(f.kitfs.accessSync('/sandbox/jdk/17/lib/server/libjvm.so'),true,'file presence is deliberately insufficient');
-  const ui=f.render();await settle();assert.equal(f.counters.sign,0);assert.equal(f.counters.dispatch,0);
-  assert(f.counters.jdkEligibilityChecks>=3);assert.match(f.coordinator.snapshot().message,/JDK 17/);
+  assert.equal(f.kitfs.accessSync('/sandbox/jdk/17/lib/server/libjvm.so'),false,'模拟未安装游戏的全新环境');
+  const ui=f.render();await settle();assert.equal(f.counters.sign,1);assert.equal(f.counters.dispatch,1);
+  assert.equal(f.counters.jdkEligibilityChecks??0,0);assert(f.counters.inspections>0);
   ui.dispose();f.coordinator.setAbilityForeground(false);
 }
-console.log('PASS signing JDK eligibility: physical libjvm alone cannot bypass the manager host/structure decision');
+console.log('PASS native signing: fresh install proceeds without any game JDK or Java processor');
 
 {
   // 直接提取真实页面业务方法，平台只提供router和偏好。不能只在测试里重写“退出dev”规则。
@@ -181,7 +181,7 @@ console.log('PASS signing JDK eligibility: physical libjvm alone cannot bypass t
   vm.runInNewContext(js,{exports:exported,UpdateChecker:{
     checkForUpdate:(_urls,product,channel,exit)=>c.checkForUpdate(['https://fixture.invalid/manifest'],product,channel,exit),
     supportsHosts:c.supportsHosts,canInstall:c.canInstall,isStableReturn:c.isStableReturn,targetKey:c.targetKey},
-    DistributionPolicy:{isStore:()=>false},ProductBuildProfile:{product:'sideload'},Number,Array,JSON});
+    DistributionPolicy:{isStore:()=>false,isDesktopInstaller:()=>false,allowSideloadUpdates:()=>true},ProductBuildProfile:{product:'sideload'},Number,Array,JSON});
   const page=new exported.PageHarness();Object.assign(page,{preferences,channel:'preview',candidate:undefined,
     generation:0,channelSelectionGeneration:0,visible:true,importing:false,checking:false,developerInstalled:true,developerExitRequested:false,
     requirementValid:true,requiredHostProtocol:1,requiredHostProtocols:[1],getUIContext:()=>({getRouter:()=>({pushUrl:value=>{routes.push(value);return Promise.resolve();}})})});
@@ -205,8 +205,8 @@ for(const options of [{runtimePlanPending:true},{runtimePlanUnreadable:true}]) {
 console.log('PASS pending compatibility plan: unreadable or different-target requests preserve the original app transaction and never start a new effect');
 
 {
-  // 单槽journal的真实rename恢复由JDK域验证；这里将“恢复前不可选签名JDK”作为明确跨域
-  // 边界，证明真实Coordinator先以原owner调用早恢复，再选JDK/inspect/签名/安装。
+  // 单槽journal的真实rename恢复由JDK域验证；这里将“恢复前不可检查新目标”作为明确跨域
+  // 边界，证明真实Coordinator先以原owner调用早恢复，再检查原件、签名和安装。
   const original={...record('failed'),asset:{...target},beforeVersionCode:1,beforeVersionName:'1.0.0',updateChannel:'stable'},
     f=await fixture({journal:original,runtimePlanPending:true,signingJdkNeedsPlanRecovery:true});
   const ui=f.render();await settle();assert.equal(f.coordinator.state().id,original.id);
@@ -214,7 +214,7 @@ console.log('PASS pending compatibility plan: unreadable or different-target req
   assert.equal(f.counters.sign,1);assert.equal(f.counters.dispatch,1);
   ui.dispose();f.coordinator.setAbilityForeground(false);
 }
-console.log('PASS early signing recovery: same-HAP retry retains original owner and recovers pending slots before choosing the signing JDK');
+console.log('PASS early signing recovery: same-HAP retry retains original owner and recovers pending slots before native inspection');
 
 for(const proofKind of ['pre-install-failed','revoked','']) {
   // 真实Coordinator推进到restore；JDK边界模拟已进入restoring但在第一槽切换前因撤回失败。
@@ -246,3 +246,49 @@ for(const proofKind of ['pre-install-failed','revoked','']) {
   assert.equal(f.counters.dispatch,0);f.coordinator.setAbilityForeground(false);
 }
 console.log('PASS NoInvocation plan closure: pre-first-slot failure and trusted revoke release unchanged plan; unknown outcome retains fence; cold reconcile uses the same authority');
+
+/** default 由本人从软件更新页兑换。没有真实账号或凭据，网络只提供隔离的票据和响应字节。 */
+{
+  const code='1A'.repeat(16),ticket='e4'.repeat(32);
+  const offer={schema:1,kind:'default-update-trial',id:'1'.repeat(32),sha256:target.sha256,sizeBytes:target.sizeBytes,ticket,validForMs:1200000,
+    baseStable:{tag:'v1.0.0',versionName:'1.0.0',versionCode:2},
+    audit:{product:'default',packagedProduct:'default',bundleName:'com.amcl.launcher',versionName:'2.0.0-pre2',versionCode:2,sourceRevision:payload,
+      abi:'arm64-v8a',minApi:20,deviceTypes:['phone','tablet'],runtimeHostProtocols:[1],runtimePlanProtocol:0}};
+  const candidate={...manifest,tag:'v2.0.0-pre2',versionName:'2.0.0-pre2',prerelease:true,updateChannel:'preview',
+    delivery:{schema:1,ready:true,assets:[{...target,tag:'v2.0.0-pre2',versionName:'2.0.0-pre2'}]}};
+  const make=(productName,trialReply=offer,extra={})=>fixture({productName,trialReply,candidate,usableSigningJdks:[],
+    initialEnvironment:{version:2,versionName:'2.0.0-pre1',product:productName},...extra});
+  for(const product of ['sideload','desktop','store']){
+    const f=await make(product);
+    await assert.rejects(f.coordinator.preparePrivateTrial(code));
+    assert.equal(f.trialRequests.length,0);assert.equal(f.counters.sign,0);assert.equal(f.counters.dispatch,0);
+  }
+  const f=await make('default');
+  await assert.rejects(f.coordinator.preparePrivateTrial('wrong'));assert.equal(f.trialRequests.length,0);
+  const Trial=f.load('entry/src/main/ets/sideload/PrivateUpdateTrial.ets').PrivateUpdateTrial;
+  for(const mutate of [x=>x.audit.versionCode=3,x=>x.audit.product='sideload',x=>x.baseStable.versionCode=3,x=>x.audit.versionName='2.0.0-pre1',
+    x=>x.audit.sourceRevision='bad',x=>x.sha256='1',x=>x.audit.deviceTypes=['2in1'],x=>x.ticket='bad',x=>x.validForMs=0,x=>x.audit.runtimeHostProtocols=[1,1]]){
+    const copy=structuredClone(offer);mutate(copy);assert.throws(()=>Trial.parse(JSON.stringify(copy),'2.0.0-pre1',2,performance.now()));
+  }
+  const prepared=await f.coordinator.preparePrivateTrial(code);
+  assert.equal(f.trialRequests.length,1);assert.equal(f.trialRequests[0].options.header.Authorization,'Bearer '+code);
+  assert.equal(f.trialRequests[0].options.maxRedirects,0);
+  assert(!JSON.stringify(prepared).includes(code)&&!JSON.stringify(prepared).includes(ticket));
+  assert.equal(f.counters.dispatch,0,'兑换不代替确认');
+  assert.equal(f.coordinator.requestUpdate({manifest:prepared.manifest,importToken:'f'.repeat(32),autoStart:true}),'rejected');
+  const {SideloadUpdateViewModel:ViewModel}=f.load('entry/src/main/ets/sideload/SideloadUpdateViewModel.ets');
+  const ui=new ViewModel();ui.initialize(f.context,{manifest:prepared.manifest,importToken:prepared.token,autoStart:true});
+  f.coordinator.setAbilityForeground(true);ui.onForeground();ui.onShown();await settle();
+  assert.equal(f.trialDownloads.length,1,JSON.stringify(f.coordinator.snapshot()));
+  assert.equal(f.trialDownloads[0].urls[0],'https://amcl.lovedhy.cn/api/packages/trials/file/'+target.sha256);
+  assert.equal(f.trialDownloads[0].bearerToken,ticket);assert.equal(f.trialDownloads[0].maxConnections,1);
+  assert.equal(f.counters.sign,1);assert.equal(f.counters.dispatch,1);
+  const exported=JSON.stringify([f.coordinator.state(),f.coordinator.snapshot(),f.diagnostics,...f.rows.values()]);
+  assert(!exported.includes(ticket)&&!exported.includes(code)&&!exported.includes('test-only'));
+  for(const marker of ['stage=target result=trial','stage=integrity result=verified','stage=sign result=native','stage=verify result=app-id','stage=dispatch result=started'])assert(exported.includes(marker),marker);
+  ui.dispose();f.coordinator.setAbilityForeground(false);
+  const failed=await make('default',offer,{trialNetworkError:true});
+  await assert.rejects(failed.coordinator.preparePrivateTrial(code),e=>!e.message.includes('forbidden-raw-network-payload'));
+  assert.equal(failed.counters.dispatch,0);
+}
+console.log('PASS default trial: explicit confirmation, scoped download, no JDK, native sign, single dispatch, no credentials in journal or activity');

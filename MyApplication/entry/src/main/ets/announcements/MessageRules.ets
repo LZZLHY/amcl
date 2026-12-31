@@ -6,6 +6,8 @@ import { AppUpdatePolicy } from 'update';
 
 export const DAY_MS: number = 86400000;
 export const MESSAGE_PREFIX: string = 'remote-';
+// 统一使用本地活动标识。更换后台公告、编辑天数和切换账号都不能重复打扰同一台设备。
+export const LOGIN_REMINDER_ID: string = 'a8cbb435-55be-4579-ab09-f11481e21030';
 export class ReminderSettings {
   enabled: boolean = true;
   dailyLimit: number = 1;
@@ -80,6 +82,8 @@ export class UpgradeRule extends Audience {
   publication: string = '';
   consequence: string = '';
   storeCode: number = 0;
+  /** 四段目标类型来自签名策略绑定的实际发行，旧声明继续从名称核定。 */
+  targetKind?: string;
   targetName: string = '';
   targetCode: number = 0;
   sha: string = '';
@@ -99,6 +103,7 @@ export class MessageReceipt {
   until: number = 0;
 }
 export class LocalAudience {
+  releaseKind?: string;
   product: string = '';
   channel: string = '';
   device: string = '';
@@ -109,6 +114,8 @@ export class LocalAudience {
   language: string = 'zh';
 }
 export class MessageUsage {
+  /** 仅记录首次发现待迁移身份的本机时刻，不持久化用户名、玩家档案或凭据。 */
+  loginFirstAt?: number;
   seed: string = '';
   newInstall: boolean = false;
   first: number = 0;
@@ -128,6 +135,8 @@ export class MessageFeed {
   sequence: number = 0;
   test: boolean = false;
   items: MessageRule[] = [];
+  // 与普通项分开，1.0.9 及更早的读取器可忽略扩展，不会因新动作整份拒绝普通清单。
+  loginReminders?: MessageRule[];
   settings: ReminderSettings = new ReminderSettings();
   pushReady: boolean = false;
 }
@@ -166,12 +175,17 @@ function validAudience(r: Audience, test: boolean): boolean {
     && (r.minVersion === '' || AppUpdatePolicy.validVersion(r.minVersion))
     && (r.maxVersion === '' || AppUpdatePolicy.validVersion(r.maxVersion));
 }
-function validMessage(r: MessageRule, test: boolean): boolean {
+function validMessage(r: MessageRule, test: boolean, login: boolean = false): boolean {
   return validAudience(r,test) && member(r.style,['inbox','dialog','toast','banner']) && member(r.category,['official','feature','community','support'])
     && member(r.theme,['notice','star','festival','feature','feedback','beta','warning','maintenance']) && member(r.language,['all','zh','en'])
-    && member(r.action,['close','github','changelog','update','feedback','sponsor','docs','market','settings','copy'])
+    && (login ? r.action === 'microsoftLogin' && r.category === 'official' && r.theme === 'notice' &&
+      r.style === 'dialog' && r.limit === 1 && r.keep && !r.newOnly && r.stopOnAction && r.push === false && !r.image &&
+      r.priority === 3 && r.minOpens === 1 && r.minVersionOpens === 0 && r.minCampaignOpens === 0 &&
+      r.minDays === 0 && r.minGames === 0 && r.minFinishes === 0 && !r.dismissible :
+      member(r.action,['close','github','changelog','update','feedback','sponsor','docs','market','settings','copy']))
     && (!['github','sponsor'].includes(r.action) && r.theme !== 'star' || r.category === 'support')
-    && shortText(r.value,256) && (r.action === 'copy' ? r.value.length > 0 : r.value === '')
+    && shortText(r.value,256) && (login ? new RegExp('^([1-9]|[12][0-9]|30)$').test(r.value) :
+      (r.action === 'copy' ? r.value.length > 0 : r.value === ''))
     && (r.image === '' || typeof r.image === 'string' && new RegExp('^[0-9a-f]{64}$').test(r.image))
     && shortText(r.primary,20) && shortText(r.secondary,20) && shortText(r.primaryEn,36) && shortText(r.secondaryEn,36)
     && (r.limit===1 || r.dismissible===true) && typeof r.keep === 'boolean' && typeof r.dismissible === 'boolean' && typeof r.stopOnAction === 'boolean' && typeof r.newOnly === 'boolean'
@@ -190,11 +204,60 @@ export function parseMessages(raw: string, test: boolean): MessageFeed {
     typeof c.enabled !== 'boolean' || typeof c.storeEnabled !== 'boolean' || !bounded(c.dailyLimit,1,3) ||
     !bounded(c.promoDays,7,365) || !bounded(c.refreshMinutes,5,120) || !bounded(c.returnMinutes,10,1440)) throw new Error('消息清单无效');
   for (const item of feed.items) {
-    if (!validMessage(item,test) || ids.has(item.id)) throw new Error('消息规则无效');
+    if (!validMessage(item,test) || item.id === LOGIN_REMINDER_ID || ids.has(item.id)) throw new Error('消息规则无效');
     ids.add(item.id);
+  }
+  if (feed.loginReminders !== undefined) {
+    if (!Array.isArray(feed.loginReminders) || feed.loginReminders.length > 80 ||
+      feed.loginReminders.length + feed.items.length > 80) throw new Error('登录提醒清单无效');
+    for (const r of feed.loginReminders) {
+      if (!validMessage(r,test,true) || r.id === LOGIN_REMINDER_ID || ids.has(r.id)) throw new Error('登录提醒规则无效');
+      ids.add(r.id);
+    }
   }
   return feed;
 }
+
+/** 登录提示文案固定在本机。后台只能配置展示条件和建议天数，不能指定认证地址或改变启动准入。 */
+export function loginReminder(feed: MessageFeed, a: LocalAudience, u: MessageUsage, kind: string,
+  now: number, fresh: boolean): MessageRule | null {
+  const first = u.loginFirstAt ?? 0;
+  if (!['microsoft','choose','retired','unreadable'].includes(kind) || !Number.isSafeInteger(first) ||
+    first <= 0 || first > now || !feed.settings.enabled || !u.options.official) return null;
+  const rules = feed.loginReminders;
+  // 升级离线首开也有一份本地说明。收到专项配置后尊重暂停、到期、灰度及撤回，不再退回本地默认。
+  let days = 7;
+  let delay = 3;
+  if (rules !== undefined) {
+    if (!fresh) return null;
+    const matched = rules.filter((row: MessageRule): boolean => matches(row,a,u.seed,now) &&
+      (row.language === 'all' || row.language === a.language));
+    matched.sort((left: MessageRule, right: MessageRule): number => right.start-left.start || left.id.localeCompare(right.id));
+    if (!matched.length) return null;
+    days = Number(matched[0].value);
+    delay = matched[0].delay;
+  }
+  const reminder = new MessageRule();
+  reminder.id = LOGIN_REMINDER_ID; reminder.style = 'dialog'; reminder.priority = 3;
+  reminder.action = 'microsoftLogin'; reminder.testOnly = a.test; reminder.start = first;
+  reminder.delay = delay; reminder.dismissible = false; reminder.value = days.toString();
+  const deadline = first + days * DAY_MS;
+  const date = new Date(deadline);
+  const zhDate = date.getFullYear().toString() + ' 年 ' + (date.getMonth()+1).toString() + ' 月 ' + date.getDate().toString() + ' 日';
+  const enDate = date.getFullYear().toString() + '-' + (date.getMonth()+1).toString().padStart(2,'0') + '-' + date.getDate().toString().padStart(2,'0');
+  const original = kind === 'microsoft' || kind === 'choose';
+  reminder.title = original ? '请重新登录微软账号' : '请登录微软账号';
+  reminder.titleEn = original ? 'Sign in to Microsoft again' : 'Sign in to Microsoft';
+  reminder.body = (now < deadline ? '建议在 ' + zhDate + '前完成，之后仍可登录。' : '现在仍可登录。') +
+    (original ? '使用原账号，存档和设置会保留。' : '旧数据已保留。更换玩家前请备份世界。');
+  reminder.bodyEn = (now < deadline ? 'Sign in by ' + enDate + ' if possible. You can still sign in later. ' : 'You can still sign in. ') +
+    (original ? 'Use the same account to keep your player identity. Your worlds and settings stay on this device.' :
+      'Your data is still here. Back up worlds before changing players.');
+  reminder.primary = kind === 'choose' ? '选择账号' : original ? '重新登录' : '去登录';
+  reminder.secondary = '稍后'; reminder.primaryEn = kind === 'choose' ? 'Choose account' : 'Sign in'; reminder.secondaryEn = 'Later';
+  return reminder;
+}
+
 export function parsePolicies(raw: string, test: boolean, now: number): PolicyFeed {
   const feed = JSON.parse(raw) as PolicyFeed;
   if (feed.schema !== 1 || feed.scope !== 'amcl.update.v1' || feed.test !== test || !bounded(feed.sequence,0,Number.MAX_SAFE_INTEGER) ||
@@ -209,7 +272,8 @@ export function parsePolicies(raw: string, test: boolean, now: number): PolicyFe
     if (r.product === 'store') {
       if (r.storeCode !== r.targetCode || r.channel !== 'stable' || r.publication !== '' || r.sha !== '') throw new Error('商店更新目标无效');
     } else if (!AppUpdatePolicy.validVersion(r.minimum) || !AppUpdatePolicy.validVersion(r.targetName) ||
-      AppUpdatePolicy.releaseKind(r.targetName) === 'developer' || AppUpdatePolicy.compare(r.targetName,r.minimum) < 0 ||
+      AppUpdatePolicy.releaseKind(r.targetName,r.targetKind) === 'invalid' ||
+      AppUpdatePolicy.releaseKind(r.targetName,r.targetKind) === 'developer' || AppUpdatePolicy.compare(r.targetName,r.minimum) < 0 ||
       !shortText(r.publication,128) || !r.publication || !new RegExp('^[0-9a-f]{64}$').test(r.sha)) throw new Error('更新目标无效');
     ids.add(r.id);
   }
@@ -217,7 +281,7 @@ export function parsePolicies(raw: string, test: boolean, now: number): PolicyFe
 }
 /** 分发行、订阅和设备独立匹配，禁用通道切换和未识别版本兜底。 */
 export function matches(r: Audience, a: LocalAudience, seed: string, now: number): boolean {
-  const kind = AppUpdatePolicy.releaseKind(a.version);
+  const kind = AppUpdatePolicy.releaseKind(a.version,a.releaseKind);
   return r.testOnly === a.test && kind !== 'invalid' && r.start <= now && (!r.end || now < r.end)
     && (r.product === 'all' || a.product === r.product) && (r.channel === 'all' || a.channel === r.channel)
     && (r.device === 'all' || a.device === r.device) && (r.release === 'all' || kind === r.release)
@@ -227,7 +291,7 @@ export function matches(r: Audience, a: LocalAudience, seed: string, now: number
 }
 export function needsUpgrade(r: UpgradeRule, a: LocalAudience, seed: string, now: number): boolean {
   return matches(r,a,seed,now) && AppUpdatePolicy.automaticAllowed(a.version) && (a.product === 'store' ? a.code < r.storeCode :
-    AppUpdatePolicy.compare(a.version,r.minimum) < 0 && AppUpdatePolicy.canInstall(a.code,a.version,r.targetCode,r.targetName,a.channel));
+    AppUpdatePolicy.compare(a.version,r.minimum) < 0 && AppUpdatePolicy.canInstall(a.code,a.version,r.targetCode,r.targetName,a.channel,false,a.releaseKind,r.targetKind));
 }
 export function mandatoryAt(r: UpgradeRule, now: number): boolean {
   return now >= r.start && now < r.end && (r.level === 'required' || r.level === 'deadline' && now >= r.deadline);
@@ -250,7 +314,7 @@ export function categoryAllowed(r: MessageRule, o: MessageOptions): boolean {
 export function qualified(r: MessageRule,a: LocalAudience,u: MessageUsage,c: ReminderSettings,now: number): boolean {
   if (!c.enabled || !matches(r,a,u.seed,now) || !categoryAllowed(r,u.options) || (r.language !== 'all' && r.language !== a.language)) return false;
   if (a.product === 'store' && (!u.options.storeService || !c.storeEnabled || r.category !== 'official' ||
-    !['close','settings','update','changelog'].includes(r.action))) return false;
+    !['close','settings','update','changelog','microsoftLogin'].includes(r.action))) return false;
   const receipt = getReceipt(u,r);
   return !receipt.cleared && (!r.newOnly || u.newInstall) && u.opens >= r.minOpens && u.versionOpens >= r.minVersionOpens &&
     u.opens - receipt.firstOpen + 1 >= r.minCampaignOpens && now-u.first >= r.minDays*DAY_MS &&

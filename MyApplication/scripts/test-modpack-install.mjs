@@ -698,6 +698,44 @@ assert.equal((await v.getVersions('10')).length,249);assert.equal(pages,5);
 passed('server distributions remain identified/excluded and CurseForge history continues beyond 200 files');
 
 const Controller=load('mods/src/main/ets/ModSearchController.ets').ModSearchController;
+// 同一页合并、中文直取或局部超时都不能用展示行数推算下一个源端位置。
+{
+  const {ModSourceRouter}=load('mods/src/main/ets/ModSourceRouter.ets');
+  const [mr,cf]=[Types.ModSource.MODRINTH,Types.ModSource.CURSEFORGE];
+  const project=(source,n,slug)=>({...Types.makeEmptyRemoteProject(),source,id:source+':'+n,slug,title:slug,downloads:200-n});
+  for (const mode of ['siblings','timeout','mapped','overlap']) {
+    const offsets=[],secondary=[];
+    const repo=(source,size,log)=>({source,isAvailable:()=>true,async search(req){
+      log.push(req.offset);
+      if(mode==='timeout' && source===cf && log.length===1)throw Error('timeout');
+      const rawCount=Math.max(0,Math.min(req.pageSize,size-req.offset));
+      const hits=Array.from({length:rawCount},(_,i)=>{
+        const n=req.offset+i;
+        const slug=mode==='siblings' && n<2 ? (n===0?'series-fabric':'series-forge') :
+          mode==='overlap'?'shared-'+n:source+'-project-'+n;
+        return project(source,n,slug);
+      });
+      if(mode==='mapped' && req.offset===0)hits.shift();
+      return {hits,rawCount,totalHits:size,offset:req.offset,pageSize:req.pageSize};
+    }});
+    const ctrl=new Controller(new ModSourceRouter([repo(mr,41,offsets),repo(cf,['timeout','overlap'].includes(mode)?41:0,secondary)]));
+    await ctrl.loadFirstPage();
+    assert.equal(ctrl.getState().errorMessage,null);
+    assert.equal(ctrl.getState().hasMore,true);
+    for (let n=0;n<6 && ctrl.getState().hasMore;n++)await ctrl.loadNextPage();
+    const end=ctrl.getState();
+    assert.equal(end.errorMessage,null);
+    assert.equal(end.hasMore,false);
+    assert.deepEqual(offsets,[0,20,40]);
+    assert.deepEqual(secondary,mode==='timeout'?[0,0,20,40]:mode==='overlap'?[0,20,40]:[0]);
+    assert.equal(end.hits.length,mode==='timeout'?82:mode==='mapped'?40:41,mode);
+    if(mode==='overlap')assert.ok(end.hits.every(row=>row.altSource===cf && row.altId));
+    if(mode==='siblings')assert.ok(end.hits.some(row=>row.slug==='series-forge'));
+    ctrl.setQuery('new-query');await ctrl.loadFirstPage();
+    assert.equal(secondary.at(-1),0);assert.equal(offsets.at(-1),0);
+  }
+  passed('multi-source search preserves distinct IDs and retries a failed source from its actual raw offset');
+}
 const supportsCustomResourceSave=kind=>['mod','resourcepack','shader'].includes(kind);
 const Filter=methodClass('entry/src/main/ets/pages/ModBrowsePage.ets',
   ['applyFiltersToController','resourceContext_','usesCustomResourceSave_','currentBrowseKind_','activeLoaderFilter_'],{...Types,...Repo,supportsCustomResourceSave});
@@ -727,6 +765,7 @@ passed('keyword relevance and explicit sort survive page projection; import prec
 // 原独立面板已移除。关页拒绝旧扫描、旧卡不重复登记、放弃需核对原活动等合同转到真实下载管理。
 assert.doesNotMatch(browseSource,/\.ModpackRecoveryRow\(|\.bindSheet\(\$\$this\.showModpackRecovery_/);
 const scans=[], releasedRecords=[], references=[];
+let recoveryRegistry;
 class RecoveryScanControl {
   cancelled=false;
   cancel(){this.cancelled=true;}
@@ -739,7 +778,14 @@ const queueModules=loader({feature_core:{...core,getRelayClient:()=>({isEnabled:
     createModpackFileResolver:()=>async()=>undefined,resolveCurseForgeFileSourcePreference:()=>C.CurseForgeFileSourceMode.MIRROR_FIRST,
     scanModpackRecovery(files,control){const job=deferred();scans.push({job,control});return job.promise;},
     async readModpackRecoveryKind(files,id){return id==='delivered'?'repair':'install';},
-    async abandonModpackRecovery(files,id,kind,valid){assert.ok(valid());releasedRecords.push({id,kind});return true;}}});
+    async abandonModpackRecovery(files,id,kind,valid){
+      assert.ok(valid());releasedRecords.push({id,kind});
+      if(id!=='cleanup-wait')return true;
+      // 暂存清理之前生产所有者先停止暂停任务，并提交不可再恢复的状态。
+      const task=recoveryRegistry.getAdapter('modpack:'+id);
+      await recoveryRegistry.cancel(task.view.id,false);await task.awaitRecoveryStop();task.markRecoveryDismissed(kind);
+      return false;
+    }}});
 const {ModpackQueue}=queueModules('entry/src/main/ets/runtime/ModpackQueue.ets');
 const restoreReg=new Registry();const queue=new ModpackQueue(restoreReg);
 const resumeRow={id:'persisted-pack',title:'Persisted',versionName:'',mcDir:'/original/instance-root',missingCount:0,confirmed:false};
@@ -767,6 +813,18 @@ assert.equal(await queue.dismiss(deliveredTask.view,async()=>true),'ready');
 assert.deepEqual(releasedRecords,[{id:'delivered',kind:'repair'}]);assert.equal(restoreReg.getAdapter('modpack:delivered'),null);
 assert.equal(restoreReg.getAdapter(persisted.view.id),persisted);
 const releaseUpdate=restoreReg.acquireReplacementLease();releaseUpdate();
+// 具名入口保留已提交和暂存清理两个独立结果，取消不提交。
+{
+  const reg=new Registry(), other=new ModpackQueue(reg);
+  recoveryRegistry=reg;
+  const opening=other.open('/sandbox','auto',true);
+  const id='cleanup-wait';
+  scans.at(-1).job.resolve([{...resumeRow,id}]);await opening;
+  assert.equal((await other.operation('dismissModpackRecovery',id,async()=>false)).state,'cancelled');
+  const reply=await other.operation('dismissModpackRecovery',id,async()=>true);
+  assert.equal(reply.state,'ready');assert.equal(reply.cleanupPending,true);
+  assert.equal(reg.getAdapter('modpack:'+id),null);other.close();
+}
 passed('download management restores paused and partial packs without a transfer, drops stale scans and keeps original storage');
 passed('dismissal rechecks open panel, preserves unrelated tasks and distinguishes completed-instance repair from an unfinished install');
 

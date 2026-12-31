@@ -6,6 +6,7 @@
 #include <arkui/ui_input_event.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "drawable_review_abi.h"
 #ifdef __cplusplus
 #include <string>
 #endif
@@ -26,7 +27,14 @@ void ohos_surface_input_gate_lock(void);
 void ohos_surface_input_gate_unlock(void);
 // 分辨率事务只暂停输入生产，不撤销surface身份；owner仍可在同一gate内提交新几何。
 // 调用者先通过现有cancel退休held，确认实际drawable后再恢复，不能用它伪造生命周期。
+// 注册进程窗口宿主的只读资格，不持有组件/窗口地址。
+void ohos_surface_input_gate_bind_review(const AmclDrawableReviewV1* review);
 void ohos_surface_input_gate_set_geometry_pending(bool pending);
+// 只限制使用游戏窗口坐标的菜单输入，保留已有按键的释放和相对视角。
+void ohos_set_menu_geometry_blocked(bool blocked);
+bool ohos_menu_geometry_blocked(void);
+// 只读准入检查。在同一生命周期事务内先拒绝旧/重复回调，避免触碰当前窗口配置。
+const char* ohos_surface_input_gate_refusal(OH_NativeXComponent* component, void* window);
 uint64_t ohos_surface_input_gate_accept(OH_NativeXComponent* component, void* window);
 uint64_t ohos_surface_input_gate_accept_component(OH_NativeXComponent* component);
 // Records an OnFocus/OnBlur callback at its entry, before the caller performs
@@ -89,7 +97,7 @@ bool ohos_native_wheel_channel_seen(void);
 // `scrollOut=19`），用户表现为"滚轮方向是反的，但快速滚动有时又正常"。
 bool ohos_wheel_channel_claim(int channel);
 
-// 发布屏幕像素密度（display.densityPixels）。
+// 发布内容所在 UI 实例的 vp→px 比例，实例未就绪时回退到同一显示器的 densityPixels。
 //
 // 用途：把"转换后的触摸流"里的位移（单位 = surface 物理 px）换算成与 ArkTS
 // `rawDeltaX/Y` 相同的量纲。官方文档明确 rawDelta「API 26 之前返回的并非原始数据，

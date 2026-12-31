@@ -29,6 +29,13 @@ function pageDisplayCallback(coordinator, notifications) {
 }
 
 /** 每次装载独立的生产事实源，系统只提供当前窗口所属 Display；禁止借默认屏幕掩盖方向错误。 */
+// Stage 装载方与 UI 页面可以拿到不同包装对象。两者只共享标量键值，绝不共享 JS 对象身份。
+function stageStorage() {
+  const values=new Map();
+  return { publisher:{setOrCreate:(key,value)=>{assert.equal(typeof value,'number');values.set(key,value);return true;}},
+    reader:()=>({get:key=>values.get(key)}) };
+}
+
 function fixture(rotation) {
   const pure = makePureEtsLoader();
   const surfaces = pure('gamecontrol/src/main/ets/InputSurfaceContext.ets');
@@ -56,14 +63,20 @@ function fixture(rotation) {
     } }
   });
   const { MobileGameWindowCoordinator } = load('entry/src/main/ets/window/MobileGameWindowCoordinator.ets');
-  return { coordinator: new MobileGameWindowCoordinator(), surfaces, geometry, layouts, gui,
+  const { GameContentWindow } = load('entry/src/main/ets/window/GameContentWindow.ets');
+  const storage = stageStorage();
+  const inputOwner = new GameContentWindow(storage.publisher);
+  const context = GameContentWindow.source(storage.reader());
+  assert.ok(context>0);
+  inputOwner.publish(win);
+  return { context, coordinator: new MobileGameWindowCoordinator(), surfaces, geometry, layouts, gui,
     orientations, events, currentDisplay };
 }
 
 // 两侧横持进入均使用同一个受系统锁控制的双向横屏策略，退出恢复进入前的启动器策略。
 for (const initialRotation of [1, 3]) {
   const f = fixture(initialRotation), notifications = [];
-  const first = await f.coordinator.enter({});
+  const first = await f.coordinator.enter(f.context);
   assert.deepEqual(f.orientations, [10], '游戏必须允许双向横屏并遵守系统旋转锁，不能放开四向旋转');
   assert.equal(first.transform, initialRotation);
   const displayChanged = pageDisplayCallback(f.coordinator, notifications);
@@ -102,3 +115,125 @@ for (const initialRotation of [1, 3]) {
   assert.equal(store.snapshot().validFields, 0, '离开后旧窗口坐标不能继续接收输入');
   console.log(`PASS landscape ${initialRotation}: restricted policy, same-size 180-degree display publication, touch geometry and restore`);
 }
+
+// 主窗口与应用顶层子窗独立。真实移动/桌面协调器应同时选择内容装载方、发布一致输入，旧 Stage 退场不能操作新窗。
+async function verifyContentWindow() {
+ const runtime = 'entry/src/main/ets/window/', surfacePath = 'gamecontrol/src/main/ets/InputSurfaceContext.ets';
+const stageOrientation={UNSPECIFIED:0,LANDSCAPE:2,AUTO_ROTATION_RESTRICTED:8,AUTO_ROTATION_LANDSCAPE_RESTRICTED:10};
+const stat={FULL_SCREEN:1,MAXIMIZE:2,MINIMIZE:3,FLOATING:4};
+let tested=0;const noop=()=>{};const flush=async()=>{for(let i=0;i<35;i++)await Promise.resolve()};
+for(const platform of ['mobile','desktop'])for(const api of [22,26])for(const mode of ['main-only','shown-child-before-enter','child-after-enter','reopen-with-child','stale-stage-lookup','orientation-failure','pending-load','stage-lost','reused-id','no-stage']){
+ if(mode==='orientation-failure'&&platform==='desktop')continue;
+ const changes=[],published=[],close=[],completed=[],caught=[],warnings=[];let ready=null,board=0,generation=0,lookups=0,mainLookups=0;
+ const queue=[],surfaces=makePureEtsLoader()(surfacePath);
+ const monitor={id:2,rotation:1,refreshRate:120,densityPixels:2,name:'test',width:2600,height:1700,xDPI:260,yDPI:260,on:noop,off:noop,async getAvailableArea(){return{left:0,top:0,width:2500,height:1600}}};
+ const display={on:noop,off:noop,getDefaultDisplaySync:()=>monitor,getDisplayByIdSync:id=>{assert.equal(id,2);return monitor},getAllDisplays:async()=>[monitor],convertRelativeToGlobalCoordinate:request=>request.position};
+ function win(id,width,height){
+  let current=stat.FLOATING;const updates=new Map();
+  return{number:id,getUIContext(){if(mode==='main-only')throw new Error('loading');return {vp2px:n=>n*(id===57?3:1.5)}},
+   getWindowProperties:()=>({id,displayId:2,isLayoutFullScreen:false,windowRect:{left:0,top:0,width,height},drawableRect:{left:0,top:0,width,height},globalDisplayRect:{left:0,top:0,width,height}}),
+   getWindowStatus:()=>current,getWindowLimits:()=>({maxHeight:2500,maxWidth:4000,minWidth:100,minHeight:100,minRatio:0,maxRatio:0}),getPreferredOrientation:()=>8,
+   setPreferredOrientation:async n=>{changes.push([id,'rotation',n]);if(n===10&&mode==='orientation-failure')throw new Error('intentional orientation rejection')},
+   setWindowLayoutFullScreen:async n=>changes.push([id,'layout',n]),setWindowSystemBarEnable:async n=>changes.push([id,'bars',n.length]),
+   maximize:async n=>{changes.push([id,'maximize',n]);current=n===7?stat.FULL_SCREEN:stat.MAXIMIZE},
+   recover:async()=>{changes.push([id,'recover']);current=stat.FLOATING},
+   on:(s,f)=>{if(!updates.has(s))updates.set(s,new Set());updates.get(s).add(f)},off:(s,f)=>updates.get(s)?.delete(f),
+   count:()=>[...updates.values()].reduce((n,x)=>n+x.size,0)};
+ }
+ const main=win(41,2400,1080),child=win(57,720,440),replacement=win(63,2100,1160);let top=mode==='shown-child-before-enter'?child:main,stage=main;
+ const ctx={windowStage:{getMainWindowSync:()=>{mainLookups++;return stage}}};
+ const window={Orientation:stageOrientation,WindowStatusType:stat,MaximizePresentation:{ENTER_IMMERSIVE:7,EXIT_IMMERSIVE:6},getLastWindow:async()=>{lookups++;return top}};
+ const ops={desktopAttach(fn){ready=fn;board=++generation;return board},desktopDetach(g){assert.equal(g,board);close.push(g);board=0},desktopPublishState(g,facts){published.push({g,window:facts[0],display:facts[1],width:facts[4],height:facts[5]});return true},desktopCompleteCommand(g,s,e){completed.push([g,s,e])},desktopTakeCommand:()=>queue.shift(),desktopRequestClose(){},mcIsRunning:()=>true};
+ const load=makePureEtsLoader({'@kit.ArkUI':{window,display},gamecontrol:surfaces,'@kit.AbilityKit':{},'@kit.BasicServicesKit':{},'@ohos.deviceInfo':{default:{sdkApiVersion:api}},'libentry.so':{default:ops},commons:{AppLogger:{warn(...args){warnings.push(args[1])}},LOG_DOMAIN_LAUNCH:1},'../runtime/GameResolutionState':makePureEtsLoader()('entry/src/main/ets/runtime/GameResolutionState.ets')});
+ const cls=platform==='desktop'?'DesktopGameWindowCoordinator':'MobileGameWindowCoordinator',Mod=load(runtime+cls+'.ets');
+
+ const {GameContentWindow}=load(runtime+'GameContentWindow.ets');
+ const make=()=>new Mod[cls]();
+ let c=make(); tested++;
+ if(mode==='no-stage'){
+   await assert.rejects(c.enter(GameContentWindow.source(undefined)), /unavailable/);await c.restore();assert.equal(lookups,0);continue;
+ }
+ const store=stageStorage(); const owner=new GameContentWindow(store.publisher);
+ let source=GameContentWindow.source(store.reader());
+ assert.ok(source>0); assert.equal(source,GameContentWindow.source(store.reader()));
+ assert.equal(GameContentWindow.source(undefined),0);
+ assert.equal(GameContentWindow.source({get:()=>Number.NaN}),0);
+ assert.equal(GameContentWindow.borrow(source),owner);
+ assert.throws(()=>new GameContentWindow({setOrCreate:()=>false}),/registered/);
+ if(mode==='pending-load'||mode==='stage-lost'){
+   const pending=c.enter(source);await flush();assert.deepEqual(changes,[]);
+   if(mode==='stage-lost'){
+     owner.retire();await assert.rejects(pending,/retired/);await c.restore();assert.equal(main.count(),0);
+     assert.throws(()=>owner.publish(main));assert.equal(board,0);continue;
+   }
+   owner.publish(ctx.windowStage.getMainWindowSync());await pending;
+ }else owner.publish(ctx.windowStage.getMainWindowSync());
+ if(mode==='stale-stage-lookup'||mode==='reused-id'){
+   const pending=c.enter(source);
+   stage=mode==='reused-id'?win(41,2100,1160):replacement;
+   const oldId=source; owner.retire();
+   const nextStore=stageStorage();
+   const newer=new GameContentWindow(nextStore.publisher);
+   source=GameContentWindow.source(nextStore.reader());
+   assert.notEqual(source,oldId);
+   assert.equal(GameContentWindow.source(store.reader()),oldId,'旧页面不能改签新 Stage');
+   assert.throws(()=>GameContentWindow.borrow(oldId),/unavailable/);
+   assert.equal(GameContentWindow.borrow(source),newer);
+   newer.publish(ctx.windowStage.getMainWindowSync());
+   await assert.rejects(pending,/retired|cancelled|closed|replaced/);
+   owner.retire();await c.restore();assert.equal(main.count(),0);
+   assert.equal(changes.length,0);assert.equal(board,0);
+   c=make();
+ }
+ if(mode==='reopen-with-child'){
+   const value=await c.enter(source);assert.equal(value.windowId,41);
+   await c.restore();c=make();top=child;
+ }
+ let seen;
+ if(mode==='orientation-failure'){
+   await assert.rejects(c.enter(source),/intentional orientation/);caught.push('failure');
+ }else seen=await c.enter(source);
+ if(mode==='child-after-enter'){top=child;seen=c.snapshot()}
+ if(platform==='desktop'){
+   queue.push({kind:3,generation:board,sequence:1,a:1,b:2,text:''});ready();await flush();
+   assert.equal(completed.length,1);assert.equal(completed[0][2],0);
+ }
+ const snapshot=surfaces.getInputSurfaceContextStore().snapshot();
+ if(!caught.length){
+   assert.equal(seen.windowId,stage.number);assert.equal(seen.windowId,snapshot.windowId);
+   assert.equal(snapshot.density,mode==='main-only'?2:1.5,'事件的 vp 随内容窗口，不能使用浮窗或默认显示器的密度');
+   assert.equal(c.inputWindow(),stage);assert.ok(changes.every(z=>z[0]===stage.number));
+   assert.ok(changes.some(z=>z[1]==='maximize'||z[1]==='rotation'));
+   if(platform==='desktop')assert.equal(published.at(-1).window,stage.number);
+ }
+ if(mode==='child-after-enter'){
+   owner.retire();assert.equal(c.inputWindow(),undefined);await flush();
+   assert.equal(board,0);assert.equal(stage.count(),0);
+ }
+ await c.restore();await c.restore();await flush();
+ assert.equal(main.count()+child.count()+stage.count()+replacement.count(),0);
+ assert.equal(board,0);assert.deepEqual(warnings,[]);assert.equal(lookups,0);
+ assert.equal(mainLookups,['reused-id','stale-stage-lookup'].includes(mode)?2:1);
+}
+assert.equal(tested,38);
+console.log('Content window PASS',tested);
+}
+await verifyContentWindow();
+
+// 同一进程中的两个 Stage 可以同时存活。原 UIAbilityContext 与响应式代理身份不同。
+// 这是平板旧版 Map<UIAbilityContext,...> 查找失败的反向对照，不允许回落到第一个、最后一个或同 ID 主窗。
+{
+  const {GameContentWindow}=makePureEtsLoader({'@kit.ArkUI':{}})('entry/src/main/ets/window/GameContentWindow.ets');
+  const a=stageStorage(),b=stageStorage(),ctx={},proxy=new Proxy(ctx,{});
+  assert.equal(new Map([[ctx,1]]).get(proxy),undefined);
+  const A=new GameContentWindow(a.publisher),B=new GameContentWindow(b.publisher);
+  const ai=GameContentWindow.source(a.reader()),bi=GameContentWindow.source(b.reader());
+  const winA={id:4},winB={id:4};
+  const pending=GameContentWindow.borrow(ai).acquire();B.publish(winB);A.publish(winA);
+  assert.equal(await pending,winA);assert.equal(await GameContentWindow.borrow(bi).acquire(),winB);
+  let count=0; A.bind(()=>++count); A.retire();A.retire();
+  assert.equal(count,1);assert.throws(()=>GameContentWindow.borrow(ai));
+  assert.equal(await GameContentWindow.borrow(bi).acquire(),winB);
+  B.retire();assert.throws(()=>GameContentWindow.borrow(bi));
+}
+console.log('PASS distinct Stage storage wrappers, concurrent same-ID main windows, retirement and stale callbacks');

@@ -9,6 +9,8 @@ export class SideloadUpdateSnapshot {
   runtimeGeneration: number = 0;
   message: string = '正在准备更新';
   version: string = '';
+  /** 恢复中的同名包也要展示实际发行类型。 */
+  releaseKind?: string;
   phase: string = 'idle';
   materialReady: boolean = false;
   working: boolean = false;

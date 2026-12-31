@@ -352,7 +352,8 @@ export struct DownloadTasksSheet {
           !current() || !this.skillAlive_) return { 'state':'failed','reason':'originalExportUnavailable' };
         page = 'pages/GameExportPage';
         params = { 'taskId':taskId, 'mcRoot':root, 'versionId':version, 'versionIsolation':view.exportVersionIsolation };
-      } else if (view.category === TaskCategory.APP_UPDATE && !DistributionPolicy.isStore()) {
+      // 原自签任务不能在直装版打开更新恢复面，更不能把页面路由成功当成原任务已接手。
+      } else if (view.category === TaskCategory.APP_UPDATE && DistributionPolicy.allowSideloadUpdates()) {
         if (!/^app-update:[0-9a-f]{64}$/i.test(id) || !Number.isSafeInteger(parent) || parent <= 0) {
           return { 'state':'failed','reason':'missingUpdateIdentity' };
         }

@@ -126,20 +126,37 @@ try {
   const start = source.indexOf('  private async recoverGraphics_('); const end = source.indexOf('\n  }', start) + 4;
   const code = compiler.transpileModule('class Parent {\n' + source.slice(start, end) + '\n}\nmodule.exports=Parent;',
     { compilerOptions: { target: compiler.ScriptTarget.ES2020 } }).outputText;
-  const policy = load('entry/src/main/ets/runtime/GraphicsRecoveryPolicy.ets');
-  for (const alive of [1, 0]) {
-    const directory = path.join(root, 'parent-' + alive); fs.mkdirSync(path.join(directory, 'graphics-recovery'), { recursive: true });
-    history.report(directory, outcome); let now = 3000;
-    const dependencies = { ...policy, Date: { now: () => now }, setTimeout: fn => { now += 100; fn(); },
-      // default历史学习没有store授权限制，继续由真实进程空闲与历史身份判据决定结果。
-      GameRunAdmission: { isAllowed: () => true, assertToken() {} },
-      GraphicsHistoryStore: history, GraphicsRecoveryStore: { ticket: () => ticket, failure: () => undefined },
-      testNapi: { desktopProcessId: () => 21, desktopGameProcessState: () => alive, desktopProcessAlive: () => alive },
-      AppLogger: { info() {}, warn() {} }, TAG: 'fixture', LOG_DOMAIN_LAUNCH: 1 };
-    const module = { exports: {} }; new Function('module', ...Object.keys(dependencies), code)(module, ...Object.values(dependencies));
-    const parent = new module.exports(); Object.assign(parent, { pendingGraphicsRecoveryId_: id, pendingRunAdmission_: '', graphicsRecoveryPolling_: false, context: { filesDir: directory } });
-    await parent.recoverGraphics_();
-    assert.equal(fs.existsSync(path.join(directory, 'graphics-history.json')), !alive, '真实父路径必须等子进程结束');
-  }
+  // 直接装载新的恢复所有者。只替换系统进程、授权、时钟和票据读取，历史仍真实落盘。
+  const savedTimer = globalThis.setTimeout;
+  const clock = Date.now;
+  try {
+    for (const [locked, alive] of [[1,0],[0,1],[1,1],[-1,0],[0,-1],[0,0]]) {
+      const directory = path.join(root,'parent-'+locked+'-'+alive);
+      fs.mkdirSync(path.join(directory, 'graphics-recovery'), { recursive: true });
+      history.report(directory, outcome);
+      let now = 3000, waits=0;
+      Date.now=()=>now;
+      globalThis.setTimeout=(fn, delay)=>{ assert.equal(delay,100); now+=delay; waits++; fn(); };
+      const imports={...ports, '@kit.AbilityKit':{},commons:{...commons,AppLogger:{warn(){}},LOG_DOMAIN_LAUNCH:1},
+        './GameRunAdmission':{GameRunAdmission:{isAllowed:()=>true,assertToken(_,v){assert.equal(v,'launch');}}},
+        './GraphicsHistoryStore':{GraphicsHistoryStore:history},
+        './GraphicsRecoveryStore':{GraphicsRecoveryStore:{ticket:()=>ticket,failure:()=>undefined,
+          claim:()=>assert.fail('单独的出帧历史不能触发恢复')}},
+        'libentry.so':{default:{desktopProcessId:()=>21,desktopGameProcessState:()=>locked,
+          desktopProcessAlive:pid=>{assert.equal(pid,22);return alive;}}}};
+      const {GraphicsRecoveryOwner}=makePureEtsLoader(imports)('entry/src/main/ets/runtime/GraphicsRecoveryOwner.ets');
+      const recovery=new GraphicsRecoveryOwner();
+      recovery.replace(id,'launch');
+      const module={exports:{}};
+      new Function('module','getGraphicsRecoveryOwner',code)(module,()=>recovery);
+      const parent=Object.assign(new module.exports(),{recoveryViewEpoch_:3,launcherWorkVisible_:true,
+        launcherWorkForeground_:true,launcherInitializationComplete_:true,context:{filesDir:directory},
+        performLaunch:()=>assert.fail('没有首帧失败证明，不得重新派发')});
+      await parent.recoverGraphics_();
+      const free=locked===0 && alive===0;
+      assert.equal(fs.existsSync(path.join(directory,'graphics-history.json')),free,'进程和锁必须同时确认结束');
+      assert.equal(waits,free?0:50,'真实所有者应有界重查');
+    }
+  } finally { Date.now=clock;globalThis.setTimeout=savedTimer; }
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
 console.log('Graphics history PASS: production encoding/atomic files, identity/expiry/diagnostic gates, repeat failures, canonical AUTO ordering, explicit/retry/admission preservation');

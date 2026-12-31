@@ -19,6 +19,8 @@ export class SideloadUpdateActivity {
   private title: string = '';
   private lastEvent: string = '';
   private running: boolean = false;
+  private traceStarted: number = 0;
+  private lastCheckpoint: string = '';
   /** 每次收尾冻结活动身份；失败清除Promise但保留事实，下一次核实或冷启可续作。 */
   private pendingTerminal: UpdateActivityTerminal | undefined = undefined;
   private finishing: Promise<void> | undefined = undefined;
@@ -83,6 +85,7 @@ export class SideloadUpdateActivity {
       throw new Error('无法建立更新活动记录，请检查可用存储后重试');
     }
     this.id = id; this.title = title; this.lastEvent = ''; this.running = true;
+    this.traceStarted = Date.now(); this.lastCheckpoint = '';
     try {
       if (this.checkpoint.length > 0) {
         const saved: UpdateActivityCheckpoint = { schema: 1, id: id, title: title };
@@ -107,6 +110,34 @@ export class SideloadUpdateActivity {
     if (!this.isRunning() || text === this.lastEvent) return;
     this.lastEvent = text;
     AppLogger.info('SideloadUpdate', text, LOG_DOMAIN_DOWNLOAD, this.id);
+  }
+
+  /** 进入活动自己的启动器日志，复用既有 LogShare 预览和脱敏。禁止拼接外部消息、请求、路径或设备身份。
+   * 固定阶段、结果和数值形成可查的失败位置。进程替换后的耗时从活动创建计算，墙钟回拨只影响展示。 */
+  recordCheck(step: string, outcome: string, metric: number = -1): void {
+    if (!this.isRunning()) return;
+    const steps: string[] = ['client', 'api', 'target', 'source', 'integrity', 'account', 'device', 'key',
+      'certificate', 'profile', 'inspect', 'runtime', 'sign', 'verify', 'transport', 'clock', 'clock-read',
+      'dispatch', 'bms', 'evidence', 'restart', 'cleanup', 'recovery', 'failure'];
+    const outcomes: string[] = ['default', 'sideload', 'desktop', 'phone', 'tablet', '2in1', 'other',
+      'started', 'ready', 'success', 'failed', 'missing', 'expired', 'cancelled', 'blocked', 'unavailable',
+      'refused', 'timeout',
+      'trial', 'local', 'public', 'cache', 'website', 'github', 'miawa', 'fyhub', 'online', 'retry',
+      'template-hokit', 'template-xiaobai', 'template-encoding', 'public-key-format', 'key-read',
+      'cached-key', 'generated', 'reused', 'requested', 'renewal',
+      'verified', 'native', 'app-id', 'cloud-identifier', 'identity', 'material', 'service', 'quota',
+      'permission', 'response', 'preparation', 'profile-certificate', 'profile-device', 'profile-acl',
+      'profile-invalid', 'source-mismatch', 'signature-invalid', 'no-invocation', 'same-clock', 'measured',
+      'incompatible', 'baseline', 'post', 'not-sealed', 'parsed', 'unmatched', 'bms-success', 'bms-failure',
+      'unknown', 'pre-install-failed', 'revoked', 'claimed', 'cli-returned', 'pending', 'confirmed', 'released'];
+    if (!steps.includes(step) || !outcomes.includes(outcome)) return;
+    const number = Number.isSafeInteger(metric) && metric >= 0 && metric <= 4294967295 ? ' value=' + metric : '';
+    const line = 'stage=' + step + ' result=' + outcome + number;
+    if (line === this.lastCheckpoint) return;
+    this.lastCheckpoint = line;
+    const elapsed = Math.max(0, Date.now() - (this.traceStarted || this.id));
+    try { this.event('自更新诊断', line + ' elapsedMs=' + elapsed); }
+    catch (_) { /* 诊断包不能改变安装执行权或原错误分类。 */ }
   }
 
   /** Void协调入口仍显式处理失败；原件与pending保留，安装核实用finishAsync真正等待。 */

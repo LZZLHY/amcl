@@ -35,6 +35,7 @@ import {
 import {
   IRemoteModRepository,
   SearchOptions,
+  SearchSourcePage,
   SearchResult,
   SortBy,
   ModRepoError,
@@ -49,6 +50,7 @@ const TAG = 'ModSourceRouter';
 // ============================================================
 
 interface SearchSettled {
+  keywordOffset?: number;
   source: ModSource;
   ok: boolean;
   result: SearchResult | null;
@@ -162,9 +164,12 @@ export class ModSourceRouter implements IRemoteModRepository {
 
     // 并发跑：每源可能贡献两条 settled（关键词搜索 + Modrinth 按 slug 直取）。
     // 用 then/catch 包成统一 SearchSettled，避免 Promise.allSettled 在 ArkTS 上的辨别难题。
+    const pages: SearchSourcePage[] = opt.sourcePages?.slice() ?? [];
     let pending: Promise<SearchSettled>[] = [];
     for (let r of actives) {
       let src = r.source;
+      const previous = pages.find((p: SearchSourcePage): boolean => p.source === src);
+      const offset = previous?.offset ?? (opt.sourcePages === undefined ? opt.offset : 0);
       // 决定本源的关键词 / 是否直取
       let effQuery = opt.query;
       let runKeyword = true;
@@ -173,7 +178,7 @@ export class ModSourceRouter implements IRemoteModRepository {
         if (src === ModSource.MODRINTH) {
           effQuery = resolution.mrKeyword;
           // 直取仅首页；上限 40（覆盖同名系列足够，避免 100 个 slug 的巨型请求拖慢首屏）
-          if (opt.offset === 0) directSlugs = resolution.mrSlugs.slice(0, 40);
+          if (opt.offset === 0 && opt.sourcePages === undefined) directSlugs = resolution.mrSlugs.slice(0, 40);
         } else if (src === ModSource.CURSEFORGE) {
           effQuery = resolution.cfKeyword;
         } else {
@@ -182,9 +187,11 @@ export class ModSourceRouter implements IRemoteModRepository {
         runKeyword = effQuery.length > 0;
       }
       // 关键词搜索
-      if (runKeyword) {
-        let kwOpt = (isChinese && resolution !== null) ? cloneOptWithQuery(opt, effQuery) : opt;
-        pending.push(this.settledOf_(src, r.search(kwOpt)));
+      if (runKeyword && !previous?.done) {
+        // 源请求拥有独立偏移。中文直取只用于补充首页，不能推进关键词页。
+        const kwOpt = cloneOptWithQuery(opt, effQuery);
+        kwOpt.offset = offset;
+        pending.push(this.settledOf_(src, r.search(kwOpt), offset));
       }
       // Modrinth 按 slug 直取（仅中文 + 首页 + 该源支持批量取）
       if (directSlugs.length > 0 && r.getProjectsByIds !== undefined) {
@@ -204,9 +211,23 @@ export class ModSourceRouter implements IRemoteModRepository {
     let totalHits = 0;
     let firstErr: Error | null = null;
     for (let s of settled) {
+      if (s.keywordOffset !== undefined) {
+        const index = pages.findIndex((p: SearchSourcePage): boolean => p.source === s.source);
+        // 失败不消耗该源。下一轮继续取失败页，即使另一个源已经翻到下一页或耗尽。
+        if (s.ok && s.result !== null) {
+          const count = s.result.rawCount ?? s.result.hits.length;
+          const next = s.keywordOffset + count;
+          const page: SearchSourcePage = { source: s.source, offset: next, total: s.result.totalHits,
+            done: count === 0 || next >= s.result.totalHits };
+          if (index < 0) pages.push(page);
+          else pages[index] = page;
+        } else if (index < 0) {
+          pages.push({ source: s.source, offset: s.keywordOffset, total: 0, done: false });
+        }
+      }
       if (s.ok && s.result !== null) {
         perSource.push(s.result.hits);
-        totalHits += s.result.totalHits;
+        if (s.keywordOffset === undefined) totalHits += s.result.totalHits;
       } else if (s.error !== null) {
         let msg = s.error.message !== undefined ? s.error.message : String(s.error);
         AppLogger.warn(TAG, `source ${s.source} failed: ${msg}`, null, LOG_DOMAIN_DOWNLOAD);
@@ -257,6 +278,7 @@ export class ModSourceRouter implements IRemoteModRepository {
       merged = sortMergedHits(merged, opt.sortBy, perSource, opt.kind, relevanceQuery);
     }
 
+    for (const page of pages) totalHits += page.total;
     // totalHits 是各源之和，去重后实际可能更少；仅作"约 N 条"提示用
     let adjustedTotalHits = totalHits;
     if (perSource.length > 1) {
@@ -270,18 +292,19 @@ export class ModSourceRouter implements IRemoteModRepository {
     return {
       hits: merged,
       totalHits: adjustedTotalHits,
+      sourcePages: pages,
       offset: opt.offset,
       pageSize: opt.pageSize,
     };
   }
 
   /** 把返回 SearchResult 的 promise 包成 SearchSettled（then/catch 归一，失败不阻塞其他源）。 */
-  private settledOf_(src: ModSource, p: Promise<SearchResult>): Promise<SearchSettled> {
+  private settledOf_(src: ModSource, p: Promise<SearchResult>, keywordOffset?: number): Promise<SearchSettled> {
     return p.then((sr: SearchResult): SearchSettled => {
-      let s: SearchSettled = { source: src, ok: true, result: sr, error: null };
+      let s: SearchSettled = { source: src, keywordOffset: keywordOffset, ok: true, result: sr, error: null };
       return s;
     }).catch((e: Error): SearchSettled => {
-      let s: SearchSettled = { source: src, ok: false, result: null, error: e };
+      let s: SearchSettled = { source: src, keywordOffset: keywordOffset, ok: false, result: null, error: e };
       return s;
     });
   }
@@ -600,13 +623,15 @@ function dedupCrossSource(merged: RemoteProject[]): RemoteProject[] {
     if (kept === undefined) {
       byKey.set(key, p);
       result.push(p);
-    } else if (kept.source !== p.source) {
+    } else if (kept.source !== p.source && (!kept.altId || kept.altId === p.id)) {
       // 同一资源的另一源行：挂真实 id/slug 为 alt（升级 enrich 的 slug-only alt），丢弃该行
       kept.altSource = p.source;
       kept.altId = p.id;
       kept.altSlug = p.slug;
+    } else if (kept.id !== p.id && !(kept.altSource === p.source && kept.altId === p.id)) {
+      // 译名库共用词条不代表同源 ID 相同，不能覆盖已有的真实备选项目。
+      result.push(p);
     }
-    // kept.source === p.source（同源重复）→ 直接丢弃 p
   }
   return result;
 }

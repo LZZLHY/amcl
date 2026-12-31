@@ -24,6 +24,8 @@ with workspace_temporary_directory(prefix='amcl-aux-input-') as temp:
     file = Path(temp)/'test.cpp'
     prefix = '#include "'+(root/'entry/src/main/cpp/glfw/glfw_compat.h').as_posix()+'"\n'
     prefix += '#include "'+(root/'entry/src/main/cpp/input/adapters/glfw_backend_lifecycle.h').as_posix()+'"\n'
+    # 直接复用桌面命令 ABI。隐藏窗口不得发恢复命令，取得呈现权后一次交还完整的目标几何。
+    prefix += '#include "'+(root/'entry/src/main/cpp/platform/desktop_host_api.h').as_posix()+'"\n'
     file.write_text(prefix+r'''
 #include <cassert>
 #include <iostream>
@@ -38,12 +40,16 @@ struct GLFWwindow {
 GLFWwindow* g_currentWindow=nullptr;
 GLFWerrorfun g_errorCallback=nullptr;
 struct GLFWmonitor { uint64_t desktopId=1; };
-enum { AMCL_DESKTOP_FULLSCREEN=1, AMCL_DESKTOP_MOVE=2, AMCL_DESKTOP_RESIZE=3 };
+int lastKind=0, lastA=0, lastB=0, lastC=0, lastD=0;
 int promotionCalls=0, systemCommands=0, errors=0;
 bool promotionAllowed=true;
 // 这里只记录跨到窗口事务/系统服务边界的请求；真实promotion事务另由设备与资源核心验收。
 bool glfwOHOS_PromoteWindow(GLFWwindow* value){++promotionCalls;if(!promotionAllowed)return false;value->auxiliary=false;return true;}
-bool desktopCommand(int,int=0,int=0,int=0,int=0){++systemCommands;return true;}
+bool desktopCommand(int kind,int a=0,int b=0,int c=0,int d=0){
+    ++systemCommands;
+    lastKind=kind;lastA=a;lastB=b;lastC=c;lastD=d;
+    return true;
+}
 int g_cursorMode=GLFW_CURSOR_NORMAL, bridgeWrites=0, envWrites=0, lookWrites=0;
 void* character=nullptr; void* characterMods=nullptr; void* cursorEnter=nullptr;
 void* inputBridge_replaceCharCallback(void* value){auto old=character;character=value;++bridgeWrites;return old;}
@@ -67,9 +73,13 @@ int main(){
     assert(!errors && !promotionCalls && !systemCommands && hidden.auxiliary);
     glfwSetWindowMonitor(&hidden,&monitor,0,0,640,480,60);
     assert(!errors && promotionCalls==1 && systemCommands==1 && !hidden.auxiliary);
+    assert(lastKind==AMCL_DESKTOP_FULLSCREEN && lastA==1 && lastB==static_cast<int>(monitor.desktopId));
+    glfwSetWindowMonitor(&hidden,nullptr,-122,93,831,649,60);
+    assert(!errors && promotionCalls==1 && systemCommands==2 && !hidden.auxiliary);
+    assert(lastKind==AMCL_DESKTOP_WINDOWED_RESTORE && lastA==-122 && lastB==93 && lastC==831 && lastD==649);
     hidden.auxiliary=true; promotionAllowed=false;
     glfwSetWindowMonitor(&hidden,&monitor,0,0,640,480,60);
-    assert(promotionCalls==2 && systemCommands==1 && hidden.auxiliary);
+    assert(promotionCalls==2 && systemCommands==2 && hidden.auxiliary);
     GLFWwindow presented, auxiliary; auxiliary.auxiliary=true; g_currentWindow=&presented;
     assert(!glfwSetCharCallback(&presented,callbackA)); glfwSetCharModsCallback(&presented,modsA); glfwSetCursorEnterCallback(&presented,enterA);
     assert(bridgeWrites==3);

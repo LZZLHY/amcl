@@ -210,3 +210,65 @@ if not globals().get('AMCL_TOUCH_RECIPE_ONLY', False):
         # 最终再编译/运行真实生产，不能把末尾仍为撤回算法的二进制当成恢复成功。
         check(production)
         print('PASS restored production: UI domain blocks world fallback; original contact/swipe/nearest and Source contributions retained')
+
+
+# 同尺寸重挂不改变 generation。单测时间判断函数不能证明回调确实调用了它。
+# 取完整生产入口、实际手势解释器及输出函数，在菜单事件入队前计数。
+def verify_resumed_contacts():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('extract', ROOT/'scripts/generate-desktop-review-tests.py')
+    extract = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(extract)
+    platform = ROOT/'entry/src/main/cpp/platform'
+    native = (platform/'touch_input.cpp').read_text(encoding='utf-8')
+
+    def block(start):
+        assert native.count(start)==1,start
+        return extract.block(native,native.index(start))
+
+    def span(start,end):
+        offset=native.index(start)
+        return native[offset:native.index(end,offset)]
+
+    gate=span('using SurfaceInputGateState =','static uint64_t s_surfaceFocusEntryCount')
+    gate+=span('static uint64_t acceptSurfaceInputGateLocked','extern "C" void ohos_surface_input_gate_log_focus_edge')
+    template=(platform.parent/'tests/host/touch_resume_dispatch.cpp.in').read_text(encoding='utf-8')
+    calls=template.replace('@GATE@',gate).replace('@SCOPE@',block('class SurfaceInputGateCallbackScope {')+';')
+    calls=calls.replace('@EMIT@',block('static void emitMenuInteraction(amcl::input::MenuTouchAction action, double x, double y) {'))
+    handler=block('extern "C" void OnDispatchTouchEvent(OH_NativeXComponent* component, void* window) {')
+    with temporary_directory(prefix='touch-resume-') as tmp:
+        cpp=Path(tmp)/'dispatch.cpp'
+        binary=Path(tmp)/'dispatch.exe'
+
+        def build(body):
+            cpp.write_text(calls.replace('@HANDLER@',body),encoding='utf-8',newline='\n')
+            compile_cpp(cpp,binary,includes=[platform])
+
+        def invoke(scenario):
+            proc=subprocess.run([str(binary),scenario],text=True,capture_output=True,timeout=10)
+            assert proc.returncode==0,(scenario,proc.stderr)
+            out=proc.stdout
+            values=list(map(int,out.strip().split()))
+            assert len(values)==8,(scenario,out)
+            return values
+
+        build(handler)
+        for case in ('fresh','late-up','clock-recovered'):
+            result=invoke(case)
+            assert result[0]==1 and result[2:]==[1,1,1,1,0,0],(case,result)
+        for case in ('still-paused','closed','wrong-window','layout-blocked','pause-flag','wrong-game-size',
+                     'delayed','equal','zero','negative','milliseconds','microseconds'):
+            result=invoke(case)
+            assert result[2:]==[0]*6,(case,result)
+        result=invoke('missing-terminal')
+        assert result[2:]==[1,1,0,0,1,0],result
+        # 只撤销真实回调接线。时间判断仍正确时，故障变体必须真的发出错误点击。
+        wire='!gate.acceptsEventTimestamp(touchEvent.timeStamp)'
+        assert handler.count(wire)==1
+        build(handler.replace(wire,'false'))
+        bad=invoke('delayed')
+        assert bad[0]==0 and bad[2:]==[1,1,1,1,0,0],bad
+        print('PASS touch resume: 16 production dispatch cases and stale-click withdrawal control')
+
+if not globals().get('AMCL_TOUCH_RECIPE_ONLY',False):
+    verify_resumed_contacts()

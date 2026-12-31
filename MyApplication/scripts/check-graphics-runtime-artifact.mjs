@@ -24,7 +24,7 @@ const glHostExports = ['glGetString', 'eglGetProcAddress', 'glXGetProcAddress', 
   'amclGlHostInitializeV1', 'amclGlHostGetInitReportV1', 'amclGlHostGetProcAddressV1', 'amclGlHostGetEglProcAddressV1',
   'amclGlHostSourceIdentityV1'];
 const runtimeExports = ['amclGraphicsBindRuntimeV1', 'amclGraphicsGlProcV1', 'amclGraphicsEglProcV1',
-  'amclGraphicsReadPresentSequenceV1', 'amclGraphicsDispatchPresentV1', 'amclGraphicsRegisterPresentSinkV1',
+  'amclGraphicsReadPresentSequenceV1', 'amclGraphicsDispatchPresentV1', 'amclGraphicsRegisterPresentSinkV1', 'amclGraphicsRegisterCheckedPresentSinkV2',
   'amclGraphicsBoundProfileV1', 'amclGraphicsBoundApiV1', 'amclGraphicsRuntimeOwnerV1',
   'amclGraphicsPublishObserverV1', 'amclGraphicsPresentedV1', 'amclGraphicsSwapV1',
   'amclGraphicsFatalV1', 'amclGraphicsForegroundV1', 'amclGraphicsRuntimeJsonV1', 'amclGraphicsFailureJsonV1', 'amclGraphicsObservationEnabledV1', 'amclGraphicsInspectContextV1', 'glXGetProcAddress', 'glXGetProcAddressARB'];
@@ -41,6 +41,9 @@ export function graphicsRuntimeIssues(images, options = {}) {
   const mobilegl = images['libmobilegl.so'];
   if (!mobilegl || mobilegl.machine !== 183 || !mobilegl.exports.includes('mobileglGetPresentedSequenceV1'))
     issues.push('MobileGL missing actual-presentation evidence ABI');
+  // 旧版只能确认尺寸，无法拒绝同一代内被撤销的换链。实际动态符号必须匹配调用者。
+  if (mobilegl && !mobilegl.exports.includes('mobileglBindWindowTargetV2'))
+    issues.push('MobileGL missing managed-window rebuild ABI');
   const requiredImages = { 'libamcl_vulkan_wsi.so': wsi, 'libamcl_window_host.so': windowHost,
     'libamcl_gl_host.so': glHost, 'libamcl_graphics_runtime.so': runtime, 'libglfw.so': glfw, 'libentry.so': entry };
   for (const [name, image] of Object.entries(requiredImages)) {

@@ -16,7 +16,7 @@ import unittest
 sys.dont_write_bytecode = True
 from lib.sdl_host_cache import (STAGES, cleanup_owned_build, content_key, exclusive_lock,
     controlled_environment, semantic_environment, external_dependencies, file_identity, publish_manifest, routed_path, validate_cached,
-    validate_execution, write_json)
+    SDK_NEGATIVES, validate_sdk_modes, validate_execution, write_json)
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_ROOT = None
@@ -107,6 +107,20 @@ class CachePolicyTests(unittest.TestCase):
         else:
             with self.assertRaisesRegex(ValueError, 'POSIX_LINK_RUNTIME_CLOSURE_UNAVAILABLE'):
                 external_dependencies(project, build)
+
+    def test_anonymous_physical_button_has_one_failing_control(self):
+        """交付脚本恢复丢弃零号来源的旧错误时，组合门必须收齐该反例且拒绝伪成功。"""
+        name = 'drop-anonymous-button'
+        self.assertIn(name, SDK_NEGATIVES)
+        rows = [{'mode': mode, 'exit': 0} for mode in ('production', 'restored-production')]
+        rows.extend({'mode': mode, 'exit': 1} for mode in SDK_NEGATIVES if mode != name)
+        bad = {'mode': name, 'exit': 1}
+        complete = {'sdkDynamicApi': 1, 'modes': [*rows, bad]}
+        self.assertEqual(validate_sdk_modes(complete)[name], 1)
+        for failure in ([], [dict(bad, exit=0)], [dict(bad, exit=False)], [bad, bad],
+                        [dict(bad, exit=0), bad], [dict(bad, mode='unknown')]):
+            with self.subTest(rows=failure), self.assertRaisesRegex(ValueError, 'FULL_SDK_BEHAVIOR_MATRIX_INCOMPLETE'):
+                validate_sdk_modes({**complete, 'modes': [*rows, *failure]})
 
     def test_empty_execution_commands_cannot_qualify_cache(self):
         """七个空对象或空编译文件不能冒充真实门执行；缺命令在资格入口即拒绝。"""

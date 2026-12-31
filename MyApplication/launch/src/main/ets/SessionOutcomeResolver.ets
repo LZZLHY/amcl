@@ -3,6 +3,7 @@ import { ledgerManifestAsync, ledgerEndAsync, ledgerNextLaunchAtAsync, LedgerSta
   EvidenceFileRecord, EvidenceFileState, EvidenceRole, EvidenceTextCursor, lineIsCrashMarker, lineIsClientStop } from 'commons';
 import { checkpointSessionCaptureAsync, readSessionCaptureAsync } from 'commons';
 import { SessionMarker } from './SessionMarker';
+import { readGraphicsRuntimeFailure } from './GraphicsRuntimeFailure';
 import { PHONE_JVM_EXIT_SOURCE, readJvmExitEvidenceAsync } from './JvmExitEvidence';
 
 /**
@@ -63,7 +64,7 @@ export async function prepareRecoveredSessionOutcome(filesDir: string, activityI
   const manifest = await ledgerManifestAsync(filesDir, activityId);
   if (manifest !== null && manifest.state !== LedgerState.RUNNING && manifest.state !== LedgerState.INTERRUPTED
     && !manifest.outcomeSource.startsWith('platform.') && manifest.outcomeSource !== 'session.full-evidence'
-    && manifest.outcomeSource !== 'session.jvm-exit') {
+    && manifest.outcomeSource !== 'session.jvm-exit' && manifest.outcomeSource !== 'session.graphics') {
     return { state: manifest.state, source: manifest.outcomeSource, summary: manifest.outcomeSummary, errorKind: manifest.errorKind };
   }
   // 恢复发现时刻不能覆盖旧局的采集边界。真实平台/JVM终点可升级，其他情况复用已保存边界；
@@ -140,6 +141,8 @@ export async function prepareRecoveredSessionOutcome(filesDir: string, activityI
       try { await cursor.close(); } catch (e) { readable = false; }
     }
   }
+  // 只有收口方在无活动游戏后读取运行故障。不能用独立故障把本次游戏提前封成准备失败。
+  const graphics = manifest === null ? undefined : await readGraphicsRuntimeFailure(filesDir, manifest);
   let outcome: LedgerOutcome;
   if (crash !== undefined || crashAt >= 0 && crashAt > stopAt) {
     outcome = { state: LedgerState.CRASHED, source: 'session.full-evidence', summary: summary || '游戏日志包含崩溃现场' };
@@ -151,6 +154,9 @@ export async function prepareRecoveredSessionOutcome(filesDir: string, activityI
     // 游戏进程发布的显式完成事实仍低于真实本局报告及精确平台崩溃；不能以旧success journal免责。
     outcome = { state: explicitOutcome.state, source: explicitOutcome.source,
       summary: explicitOutcome.summary, errorKind: explicitOutcome.errorKind };
+  } else if (graphics !== undefined && !unreadableCrash) {
+    // 出帧之后的致命图形故障高于普通退出请求。真实本局崩溃和精确平台证据仍可更正。
+    outcome = graphics;
   } else if (!unreadableCrash && exit !== undefined) {
     // 手机记录只证明本局已请求正常退出，不能证明平台已经执行重启或首页已获焦。
     const normalSummary = exit.source === PHONE_JVM_EXIT_SOURCE ? '手机游戏的 JVM 已请求正常退出（请求代码 0）'

@@ -1,3 +1,4 @@
+import { GameContentWindow } from '../window/GameContentWindow';
 import { ProductQa } from 'entry/ProductQa';
 import { GameLayoutJournal, GameLayoutImportReport } from '../runtime/GameLayoutJournal';
 import { runJdkQualificationWant } from '../devtools/JdkQualificationWant';
@@ -62,7 +63,8 @@ export default class EntryAbility extends UIAbility {
     const qaEntry = ProductQa.activate(this.context, want, true);
     MessageLifecycle.created(want, qaEntry);
     if (qaEntry) want = {};
-    DistributionPolicy.configure(ProductBuildProfile.storeChannel ? DistributionChannel.Store : DistributionChannel.Sideload);
+    DistributionPolicy.configure(ProductBuildProfile.storeChannel ? DistributionChannel.Store : DistributionChannel.Sideload,
+      this.context.applicationInfo?.appDistributionType);
     // 私有准入初始化失败仅关闭运行，版本和文件管理仍可用；旧票据不靠偏好缓存续期。
     try { GameRunAdmission.initialize(this.context); }
     catch (_) { AppStorage.setOrCreate<string>('gameRunAdmissionError', '运行调试授权暂不可保存，请检查存储后重试。'); }
@@ -81,7 +83,7 @@ export default class EntryAbility extends UIAbility {
     // store也使用严格Native文件租约，只配置应用根不启动HDC或自更新。
     try {
       if (!testNapi.configureSideloadInstallRoot(this.context.filesDir)) throw new Error('无法固定保护目录');
-      if (!ProductBuildProfile.storeChannel) InstallFence.init(this.context.filesDir);
+      if (DistributionPolicy.allowSideloadUpdates()) InstallFence.init(this.context.filesDir);
     } catch (_) {
       // Native未配置/坏journal仍fail closed；只保留可见诊断，不建立假的无保护运行环境。
       AppStorage.setOrCreate<string>('amclInstallProtectionError', '安装保护记录暂不可安全初始化，请检查存储并查看更新状态');
@@ -135,7 +137,7 @@ export default class EntryAbility extends UIAbility {
         // 更新有意结束旧进程，必须在日志 scope 可用之后、通用中断收尾之前核实。
         // 只有与更新事务绑定的安装待确认活动获得豁免，下载/签名子任务仍按中断保存。
         let pendingUpdates: number[] = [];
-        if (!ProductBuildProfile.storeChannel) {
+        if (DistributionPolicy.allowSideloadUpdates()) {
           try {
           const updater = SideloadUpdateService.get(this.context);
           const id = want.parameters?.['amclSideloadUpdateTransaction'];
@@ -231,7 +233,7 @@ export default class EntryAbility extends UIAbility {
     if (want.parameters?.['gameExitActivityId'] !== undefined || want.parameters?.['amclSideloadUpdateTransaction'] !== undefined ||
       want.parameters?.['amclReturnFromGame'] === true) MessageLifecycle.internalReturn();
     // 自动重启也可能抵达用户已打开的新实例，热启动与冷启动使用同一身份核验。
-    if (!ProductBuildProfile.storeChannel) {
+    if (DistributionPolicy.allowSideloadUpdates()) {
       const id = want.parameters?.['amclSideloadUpdateTransaction'];
       const nonce = want.parameters?.['amclSideloadUpdateNonce'];
       try { SideloadUpdateService.get(this.context).recover(typeof id === 'string' ? id : '', typeof nonce === 'string' ? nonce : ''); }
@@ -329,13 +331,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.contentWindow_?.retire();
+    this.contentWindow_ = undefined;
     ProductQa.detach(this.context);
     getTaskActivityOwner().setForeground(false);
     ModAudioRuntime.detach();
     LauncherStartupRuntime.detach();
     // 同进程游戏的运行资源归会话；无游戏宿主时空操作，不触碰管理侧的 JVM/下载寿命。
     stopGameSession('entry-ability-destroy');
-    if (!ProductBuildProfile.storeChannel) SideloadUpdateService.get(this.context).setAbilityForeground(false);
+    if (DistributionPolicy.allowSideloadUpdates()) SideloadUpdateService.get(this.context).setAbilityForeground(false);
     try {
       testNapi.setOhosFrameRateForeground(FRAME_RATE_FOREGROUND_SOURCE_ENTRY, false);
     } catch (e) { /* 老 native 兼容 */ }
@@ -356,56 +360,79 @@ export default class EntryAbility extends UIAbility {
     AppLogger.flush();
   }
 
+  // 每次内容装载单独持有身份。替换或销毁先唤醒旧等待者，不能让旧回调接管新窗。
+  private contentWindow_: GameContentWindow | undefined = undefined;
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     AppLogger.info(TAG, 'Ability onWindowStageCreate', LOG_DOMAIN_LAUNCH);
 
-    windowStage.loadContent('pages/Index', (err) => {
-      if (err.code) {
-        AppLogger.error(TAG, 'Failed to load the content', err as Object, LOG_DOMAIN_LAUNCH);
-        return;
-      }
-      AppLogger.info(TAG, 'Succeeded in loading the content.', LOG_DOMAIN_LAUNCH);
-      this.windowClass = windowStage.getMainWindowSync();
+    this.contentWindow_?.retire();
+    const storage = new LocalStorage();
+    const content = new GameContentWindow(storage);
+    this.contentWindow_ = content;
+    try {
+      windowStage.loadContent('pages/Index', storage, (err) => {
+        if (!content.current()) return;
+        if (err.code) {
+          content.retire();
+          AppLogger.error(TAG, 'Failed to load the content', err as Object, LOG_DOMAIN_LAUNCH);
+          return;
+        }
+        AppLogger.info(TAG, 'Succeeded in loading the content.', LOG_DOMAIN_LAUNCH);
+        try {
+          this.windowClass = windowStage.getMainWindowSync();
+          content.publish(this.windowClass);
+        } catch (error) {
+          content.retire();
+          AppLogger.error(TAG, 'Main window unavailable after content load', error as Object, LOG_DOMAIN_LAUNCH);
+          return;
+        }
 
-      // 沉浸式全屏
-      this.windowClass.setWindowLayoutFullScreen(true);
+        // 沉浸式全屏
+        this.windowClass.setWindowLayoutFullScreen(true);
 
-      // 2026-05-23 API NEXT 迁移：UIAbility 里没有 this.getUIContext()，
-      // 改走 windowClass.getUIContext().px2vp(...)（旧的全局 px2vp 已弃用）。
-      let uiContext = this.windowClass.getUIContext();
-      // 各弹窗和 Sheet 共享实时窗口高度；旋转、分屏和桌面缩窗时同步更新。
-      this.windowClass.on('windowSizeChange', this.updateWindowSize);
-      // 旋转时尺寸和挖孔区域不保证同时回调。特别是左右翻转，窗口大小可能完全不变。
-      this.refreshLauncherInsets_();
-      try {
-        this.windowClass.on('avoidAreaChange', this.updateLauncherInsets_);
-      } catch (error) {
-        AppLogger.warn(TAG, 'Failed to observe launcher avoid areas', error as Object, LOG_DOMAIN_LAUNCH);
-      }
-      // 2026-05-23：屏幕高度（vp）也缓存进来，给 SheetSizes 这种非组件工具函数读，
-      // 让它们不必再调已弃用的全局 px2vp（display API 在工具函数里没有 UIContext）。
-      try {
-        let winRect = this.windowClass.getWindowProperties().windowRect;
-        // 首次窄窗口/分屏启动也发布真实宽度；不能等 resize 事件后才纠正更新弹窗外框。
-        AppStorage.setOrCreate<number>('screenWidthVp', uiContext.px2vp(winRect.width));
-        AppStorage.setOrCreate<number>('screenHeightVp', uiContext.px2vp(winRect.height));
-      } catch (e) {
-        AppLogger.warn(TAG, 'Failed to cache screenHeightVp', e as Object, LOG_DOMAIN_LAUNCH);
-      }
+        // 2026-05-23 API NEXT 迁移：UIAbility 里没有 this.getUIContext()，
+        // 改走 windowClass.getUIContext().px2vp(...)（旧的全局 px2vp 已弃用）。
+        let uiContext = this.windowClass.getUIContext();
+        // 各弹窗和 Sheet 共享实时窗口高度；旋转、分屏和桌面缩窗时同步更新。
+        this.windowClass.on('windowSizeChange', this.updateWindowSize);
+        // 旋转时尺寸和挖孔区域不保证同时回调。特别是左右翻转，窗口大小可能完全不变。
+        this.refreshLauncherInsets_();
+        try {
+          this.windowClass.on('avoidAreaChange', this.updateLauncherInsets_);
+        } catch (error) {
+          AppLogger.warn(TAG, 'Failed to observe launcher avoid areas', error as Object, LOG_DOMAIN_LAUNCH);
+        }
+        // 2026-05-23：屏幕高度（vp）也缓存进来，给 SheetSizes 这种非组件工具函数读，
+        // 让它们不必再调已弃用的全局 px2vp（display API 在工具函数里没有 UIContext）。
+        try {
+          let winRect = this.windowClass.getWindowProperties().windowRect;
+          // 首次窄窗口/分屏启动也发布真实宽度；不能等 resize 事件后才纠正更新弹窗外框。
+          AppStorage.setOrCreate<number>('screenWidthVp', uiContext.px2vp(winRect.width));
+          AppStorage.setOrCreate<number>('screenHeightVp', uiContext.px2vp(winRect.height));
+        } catch (e) {
+          AppLogger.warn(TAG, 'Failed to cache screenHeightVp', e as Object, LOG_DOMAIN_LAUNCH);
+        }
 
-      // product seam：phone/tablet 跟随系统旋转锁；2in1 不调用平台明确标为
-      // unavailable 的方向 API，交给桌面窗口管理器。
-      ProductLauncherWindowChrome.applyInitial(this.windowClass).catch((e: Error) => {
-        AppLogger.warn(TAG, 'Failed to set orientation', e as Object, LOG_DOMAIN_LAUNCH);
-      })
-
-    });
+        // product seam：phone/tablet 跟随系统旋转锁；2in1 不调用平台明确标为
+        // unavailable 的方向 API，交给桌面窗口管理器。
+        ProductLauncherWindowChrome.applyInitial(this.windowClass).catch((e: Error) => {
+          AppLogger.warn(TAG, 'Failed to set orientation', e as Object, LOG_DOMAIN_LAUNCH);
+        })
+      });
+    } catch (error) {
+      content.retire();
+      throw error as Error;
+    }
   }
 
   onWindowStageDestroy(): void {
+    this.contentWindow_?.retire();
+    this.contentWindow_ = undefined;
     this.windowClass?.off('windowSizeChange', this.updateWindowSize);
     try { this.windowClass?.off('avoidAreaChange', this.updateLauncherInsets_); }
     catch (error) { AppLogger.warn(TAG, 'Failed to release avoid area listener', error as Object, LOG_DOMAIN_LAUNCH); }
+    this.windowClass = null;
     AppLogger.info(TAG, 'Ability onWindowStageDestroy', LOG_DOMAIN_LAUNCH);
   }
 
@@ -460,7 +487,7 @@ export default class EntryAbility extends UIAbility {
     getInputSourceRegistry().notifyAbilityForeground();
     // M5：消息投递按前后台分流（前台=灵动弹窗，后台=系统通知），见 AppNotifier。
     AppStorage.setOrCreate<boolean>('appInForeground', true);
-    if (!ProductBuildProfile.storeChannel) SideloadUpdateService.get(this.context).setAbilityForeground(true);
+    if (DistributionPolicy.allowSideloadUpdates()) SideloadUpdateService.get(this.context).setAbilityForeground(true);
   }
 
   /**
@@ -510,7 +537,7 @@ export default class EntryAbility extends UIAbility {
     } catch (e) { /* 老 native 兼容 */ }
     // M5：切后台后产生的消息改走系统通知，见 AppNotifier 的分流表。
     AppStorage.setOrCreate<boolean>('appInForeground', false);
-    if (!ProductBuildProfile.storeChannel) SideloadUpdateService.get(this.context).setAbilityForeground(false);
+    if (DistributionPolicy.allowSideloadUpdates()) SideloadUpdateService.get(this.context).setAbilityForeground(false);
     AppLogger.info(TAG, 'Ability onBackground', LOG_DOMAIN_LAUNCH);
   }
 

@@ -101,7 +101,7 @@ test('组件销毁后的旧异步回调不能发布首页就绪', async () => {
  * 此处核实页面交接顺序；owner真正原件写盘、身份CAS与迟到marker另由恢复owner真实IO测试验证。
  */
 function dispatchFixture({ isolated = true, desktop = true, prepareError, dispatchError, trackError, withdrawn = true,
-  recordError, trackGate } = {}) {
+  recordError, trackGate, ticketError, existing = false } = {}) {
   const source = fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
   const ast = compiler.createSourceFile('Index.ets', source, compiler.ScriptTarget.Latest, true);
   const struct = ast.statements.find(node => node.members?.some(member => member.name?.getText(ast) === 'performLaunch'));
@@ -147,15 +147,18 @@ function dispatchFixture({ isolated = true, desktop = true, prepareError, dispat
   // 只注入新增边界，不改变下面对prepare/track/dispatch/失败原文的任何观察。
   const host = { isRunning: () => false };
   const admission = { assertToken() {}, installTicket() {} };
+  // 只替换独立的恢复所有者边界，记录领取资格发生在哪个实际步骤，避免打乱原派发顺序断言。
+  const ownership = [];
+  const graphicsOwner = { replace(id, token) { ownership.push({id, token, after:trace.at(-1)}); } };
   new Function('module', 'SessionRecoveryRuntime', 'DesktopLaunchSnapshot', 'ProductInputProfile', 'testNapi',
     'GameLayoutJournal', 'GraphicsRecoveryStore', 'AppLogger', 'TAG', 'LOG_DOMAIN_LAUNCH', 'util', 'AppStorage',
-    'getGameSessionHost', 'GameRunAdmission', compiled)(
+    'getGameSessionHost', 'GameRunAdmission', 'getGraphicsRecoveryOwner', compiled)(
     module, runtime, snapshot, { selection: () => profile, canChooseTabletProcess: () => false },
-    { desktopGameProcessState: () => 0, desktopProcessId: () => 101, graphicsRecoveryMaintain() {} },
+    { desktopGameProcessState: () => existing ? 1 : 0, desktopProcessId: () => 101, graphicsRecoveryMaintain() {} },
     { importPending: async () => ({ deferred: false, pending: 0, conflicts: [] }) },
-    { create() { trace.push('ticket'); } }, { info() {}, warn() {}, error() {} }, 'test', 1,
+    { create() { trace.push('ticket'); if (ticketError) throw ticketError; } }, { info() {}, warn() {}, error() {} }, 'test', 1,
     { generateRandomUUID: () => 'ca9e708e-95a8-47e8-b121-047129689112' },
-    { setOrCreate: (key, value) => appStorage.set(key, value) }, () => host, admission);
+    { setOrCreate: (key, value) => appStorage.set(key, value) }, () => host, admission, () => graphicsOwner);
   const subject = new module.exports();
   // 使用真实派发方法确认壁纸释放先于诊断和游戏交接，覆盖独立进程和内嵌路由。
   Object.assign(subject, { context, desktopPreparing: false, pendingDesktopSnapshot: '',
@@ -168,7 +171,7 @@ function dispatchFixture({ isolated = true, desktop = true, prepareError, dispat
       getRouter: () => ({ async pushUrl() { trace.push('dispatch'); if (dispatchError) throw dispatchError; } }),
       getPromptAction: () => ({ showToast() {} })
     }) });
-  return { subject, trace, failures, tracked, appStorage,
+  return { subject, trace, failures, tracked, appStorage, ownership,
     result(error, result = {}) { assert.ok(resultCallback); resultCallback(error, result); } };
 }
 
@@ -177,10 +180,24 @@ test('真实快照准备失败不登记缺基线启动意图，成功准备才�
   const failed = dispatchFixture({ prepareError: error });
   await assert.rejects(() => failed.subject.performLaunch(), value => value === error);
   assert.deepEqual(failed.tracked, []); assert.deepEqual(failed.failures, []);
+  assert.deepEqual(failed.ownership, [{id:'',token:'',after:undefined}]);
   const successful = dispatchFixture(); await successful.subject.performLaunch();
   assert.deepEqual(successful.trace, ['prepare', 'ticket', 'track', 'dispatch']);
   assert.equal(successful.subject.wallpaperRetired,true);
+  assert.deepEqual(successful.ownership, [{id:'',token:'',after:undefined},
+    {id:'prepared-snapshot',token:'',after:'ticket'}]);
   assert.equal(successful.tracked[0].token, 'ca9e708e-95a8-47e8-b121-047129689112');
+});
+
+test('首发票据写入失败撤回图形重试资格，聚焦已有独立游戏不改动原资格',async()=>{
+  const failed=dispatchFixture({ticketError:new Error('fixture: cannot persist ticket')});
+  await failed.subject.performLaunch();
+  assert.deepEqual(failed.trace,['prepare','ticket','track','dispatch']);
+  assert.deepEqual(failed.ownership,[{id:'',token:'',after:undefined},{id:'',token:'',after:'ticket'}]);
+  const focused=dispatchFixture({existing:true});
+  await focused.subject.performLaunch();
+  assert.deepEqual(focused.ownership,[]);
+  assert.deepEqual(focused.trace,['dispatch']);
 });
 
 test('真实Ability派发失败先保存原始异常，只在owner确认撤回时删除快照', async () => {

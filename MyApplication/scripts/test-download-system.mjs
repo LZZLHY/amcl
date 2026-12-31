@@ -471,7 +471,8 @@ let recoveryRoute,closed=0,store=false,restore=true,routeStatus='ok',taskOwner;
 const appView=new U.UnifiedTaskView();
 Object.assign(appView,{id:'app-update:'+'a'.repeat(64),category:U.TaskCategory.APP_UPDATE,parentActivityId:207,startedAtMs:208,canRecoverExternally:true});
 const sourceExport={id:'103-export-owner',request:{mcRoot:'/mc',versionId:'source-ver'}};
-const exchange={...U,isQueuedRetry:load('entry/src/main/ets/launcherskill/LibraryResult.ets').isQueuedRetry,DistributionPolicy:{isStore:()=>store},getDownloadTaskRegistry:()=>({getAdapter:id=>taskOwner?.view.id===id?taskOwner:null}),
+let directInstalled=false;
+const exchange={...U,isQueuedRetry:load('entry/src/main/ets/launcherskill/LibraryResult.ets').isQueuedRetry,DistributionPolicy:{isStore:()=>store,allowSideloadUpdates:()=>!store&&!directInstalled},getDownloadTaskRegistry:()=>({getAdapter:id=>taskOwner?.view.id===id?taskOwner:null}),
   getGameExportCoordinator:()=>({restoreTask:async()=>restore,getTask:()=>sourceExport})};
 const TaskSheet=methodClass('entry/src/main/ets/components/DownloadTasksSheet.ets',['recoverTask_'],exchange);
 const sheet=new TaskSheet();const nav={
@@ -499,6 +500,13 @@ assert.equal(recoveryPage.checkRecoveryOnShow_,undefined);
 recoveryPage.bindRecoverySource_(recoveryRoute.params);
 assert.equal(recoveryPage.recoveryTaskId_,appView.id);assert.equal(recoveryPage.recoveryParent_,207);assert.equal(recoveryPage.checkRecoveryOnShow_,true);
 store=true;assert.equal((await sheet.recoverTask_(appView)).state,'failed');store=false;
+// 直装版与商店都不能从历史任务或带参数的旧路由继续自签安装。
+directInstalled=true;
+assert.equal((await sheet.recoverTask_(appView)).state,'failed');
+const pcRecovery=new RecoveryPage();
+pcRecovery.bindRecoverySource_(recoveryRoute.params);
+assert.equal(pcRecovery.checkRecoveryOnShow_,undefined);
+directInstalled=false;
 pass('导出恢复和更新重查仅认原对象、活动与实际到达的目标页，残缺/拒绝/换代不签收');
 // 标题抽取同时带上真实模组另存判据；只注入活动类别常量，仍执行生产分支。
 const ExportHero=methodClass('entry/src/main/ets/components/TaskDetailView.ets',

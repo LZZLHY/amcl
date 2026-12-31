@@ -22,7 +22,7 @@ import { systemShare } from '@kit.ShareKit'
 import { LayoutProfile, LayoutDeletionReview, ImportAnalysis, LayoutLoadIssues, initialControlGroupVisible } from 'gamecontrol'
 import { LayoutThumbnail } from '../components/LayoutThumbnail'
 import { getLayoutStore, LayoutStore } from 'gamecontrol'
-import { AppIconName } from 'commons'
+import { AppIconName, AtomicFileWriter } from 'commons'
 import { AppIcon } from '../components/AppIcon'
 import { ThemeColors, ThemeMode, resolveTheme } from 'commons'
 import { ImmersiveTitleScaffold } from '../components/ImmersiveTitleScaffold'
@@ -569,7 +569,8 @@ struct LayoutListPage {
       const result = await documentPicker.save(savePicker)
       if (result && result.length > 0) {
         const file = fs.openSync(result[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
-        try { fs.writeSync(file.fd, json) } finally { fs.closeSync(file) }
+        // 文档选择器只授权目标描述符，按 UTF-8 字节补齐短写，关闭成功后才报告已导出。
+        try { AtomicFileWriter.writeFully(file.fd, json) } finally { fs.closeSync(file) }
         this.statusMsg = legacyCompatible ? '已导出旧版兼容副本；原独立来源方案仍保留' : '已导出: ' + name
         return { 'state':'ready','saved':true }
       }
@@ -587,8 +588,8 @@ struct LayoutListPage {
       const ctx = this.getAbilityContext()
       const safe = name.replace(/[\\/:*?"<>|]/g, '_')
       const path = ctx.cacheDir + '/layout_' + safe + '.json'
-      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
-      try { fs.writeSync(file.fd, json) } finally { fs.closeSync(file) }
+      // 缓存中可能还有上次分享的文件，完整替换成功后才能交给系统。
+      AtomicFileWriter.write(path, json)
       const uri = fileUri.getUriFromPath(path)
       const record: systemShare.SharedRecord = {
         utd: 'general.json',

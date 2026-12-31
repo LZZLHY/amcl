@@ -34,12 +34,26 @@ assert.equal(policy.canInstall(101,'1.0.6-pre1',100,'1.0.5','stable'),false);
 
 // 使用真实PreferenceManager方法，只替代平台Preferences对象。
 const values=new Map(),store={getSync:(key,fallback)=>values.has(key)?values.get(key):fallback,putSync:(key,value)=>values.set(key,value),flush:()=>Promise.resolve()};
-const {PreferenceManager}=load('feature_system/src/main/ets/PreferenceManager.ets',{commons:{ProcessPreferences:{open:()=>store,isGameProcess:()=>false}},'@kit.PerformanceAnalysisKit':{hilog:{warn(){}}}});
+// 每个签名渠道都使用独立的真实进程策略，共享同一个持久偏好替身，模拟签名迁移的边界。
+function loadPreferences(distributionType) {
+ const {DistributionChannel,DistributionPolicy}=load('commons/src/main/ets/common/DistributionPolicy.ets');
+ DistributionPolicy.configure(DistributionChannel.Sideload,distributionType);
+ return load('feature_system/src/main/ets/PreferenceManager.ets',{commons:{DistributionPolicy,ProcessPreferences:{open:()=>store,isGameProcess:()=>false}},'@kit.PerformanceAnalysisKit':{hilog:{warn(){}}}});
+}
+const {PreferenceManager}=loadPreferences('none');
 const preferences=new PreferenceManager({preferencesDir:'/fixture'});
 assert.equal(preferences.appUpdateChannel,'stable');preferences.jdkChannel='preview';assert.equal(preferences.appUpdateChannel,'stable');
 preferences.rememberAppUpdate('sideload','stable',10,'v10:a');preferences.deferAppUpdate('sideload','stable','v10:a');
 assert(preferences.appUpdateDeferredAt('sideload','stable')>0);
 assert.equal(preferences.appUpdateLatestSeen('sideload','preview'),0);assert.equal(preferences.appUpdateLatestSeen('desktop','stable'),0);
+preferences.rememberAppUpdate('desktop','stable',15,'v15:desktop-hap');
+preferences.deferAppUpdate('desktop','stable','v15:desktop-hap');
+const directPrefs=new (loadPreferences('developer_id').PreferenceManager)({preferencesDir:'/fixture'});
+assert.equal(directPrefs.appUpdateLatestSeen('desktop','stable'),0);
+assert.equal(directPrefs.appUpdateDeferredAt('desktop','stable'),0);
+directPrefs.rememberAppUpdate('desktop','stable',21,'v21:desktop-app');
+assert.equal(preferences.appUpdateLatestSeen('desktop','stable'),15);
+assert.equal(directPrefs.appUpdateLatestSeen('desktop','stable'),21);
 preferences.rememberAppUpdate('sideload','stable',11,'v11:b');assert.equal(preferences.appUpdateDeferredAt('sideload','stable'),0);
 preferences.deferAppUpdate('sideload','stable','v10:a');assert.equal(preferences.appUpdateDeferredAt('sideload','stable'),0);
 await preferences.selectAppUpdateChannel('preview');preferences.rememberAppUpdate('sideload','preview',20,'beta');await preferences.selectAppUpdateChannel('stable');
@@ -124,7 +138,7 @@ for(const [before,next,channel] of [['1.0.5','1.0.6-pre1','preview'],['1.0.6-pre
  const f=await fixture({candidate});f.environment.version=100;f.environment.versionName=before;
  const {UpdateChecker}=f.load('update/src/main/ets/UpdateChecker.ets');
  const checked=await UpdateChecker.checkForUpdate(['https://fixture.invalid/manifest'],'sideload',channel);
- assert.equal(checked.hasUpdate,true);assert.equal(UpdateChecker.hasCachedUpdate(100,100,before,next,channel),true);
+ assert.equal(checked.hasUpdate,true);assert.equal(UpdateChecker.hasCachedUpdate(100,100,before,next,channel),channel==='preview','手动返回正式版不应产生自动更新红点');
  const ui=f.render();await settle();assert.equal(f.counters.dispatch,1);assert.equal(f.counters.sign,1);assert.equal(f.counters.download,1);
  const task=f.coordinator.state();assert.equal(task.sameVersionTest,false);assert.equal(task.beforeVersionName,before);
  f.environment.payload=payload;
@@ -136,5 +150,30 @@ for(const [before,next,channel] of [['1.0.5','1.0.6-pre1','preview'],['1.0.6-pre
  assert.equal(f.counters.dispatch,1);assert.equal(UpdateChecker.hasCachedUpdate(100,100,next,next,channel),false);ui.dispose();
 }
 console.log('PASS equal code: stable→pre1→pre2 and preview→stable use production admission; old versionName never confirms installation');
+// 使用真实协调器验证同码测试前进、同号转正式和关闭测试后的返回，不能仅凭数字名相同就确认接收。
+for(const [from,fromKind,code,next,kind,targetCode,channel] of [
+ ['1.0.10','stable',1001400,'1.0.11.60','preview',1001400,'preview'],
+ ['1.0.11.60','preview',1001400,'1.0.11.60','stable',1001460,'preview'],
+ ['1.0.12.35','preview',1001460,'1.0.11.60','stable',1001460,'stable']]){
+ const tag='v'+next+(kind==='preview'?'-beta':''),name='amcl-'+tag+'-sideload-unsigned.hap';
+ const audit={versionCode:targetCode,versionName:next,releaseKind:kind,product:'sideload'};
+ const asset={...target,...audit,tag,name,audit,mirrors:[],url:'https://github.com/LZZLHY/amcl/releases/download/'+tag+'/'+name,
+   websiteUrl:'https://amcl.lovedhy.cn/api/packages/files/'+target.sha256+'/'+name};
+ const candidate={...asset,serial:1001460,baseSerial:1001400,updateChannel:channel,prerelease:kind==='preview',
+    delivery:{schema:1,protocol:2,ready:true,assets:[asset]}};
+ const f=await fixture({candidate,initialEnvironment:{versionName:from,version:code,releaseKind:fromKind}});
+ const {UpdateChecker}=f.load('update/src/main/ets/UpdateChecker.ets');
+ assert.equal((await UpdateChecker.checkForUpdate(['https://fixture.invalid/manifest'],'sideload',channel)).hasUpdate,true);
+ const ui=f.render();await settle();
+ assert.equal(f.counters.dispatch,1);assert.equal(f.counters.sign,1);assert.equal(f.counters.download,1);
+ const task=f.coordinator.state();assert.equal(task.beforeReleaseKind,fromKind);assert.equal(task.asset.releaseKind,kind);
+ Object.assign(f.environment,{version:targetCode,versionName:next,payload,releaseKind:kind==='stable'?'preview':'stable'});
+ f.setObservation({kind:'bms-success',safeToRelease:true,bmSubmitted:true,code:0,message:'trusted fixture terminal',installId:task.installId,nonce:task.restartNonce});
+ f.coordinator.recover(task.installId,task.restartNonce);await settle();
+ assert.notEqual(f.coordinator.state().installedIdentityVerified,true,'同号但错误阶段的进程不可确认');
+ f.environment.releaseKind=kind;f.coordinator.recover();await settle();
+ assert.equal(f.coordinator.state().phase,'verified');assert.equal(f.counters.dispatch,1);ui.dispose();
+}
+console.log('PASS four-part production coordinator: preview, same-name promotion, safe stable return, wrong stage cannot confirm');
 // 同一正式入口长期运行开发者人工发行回归，避免仅手动执行一次后失去构建接线。
 await import('./test-app-update-release-kinds.mjs');

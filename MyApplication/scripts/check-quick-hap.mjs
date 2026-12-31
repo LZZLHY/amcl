@@ -5,6 +5,7 @@
  * 不扫描源码、SDK 内容树或宿主工具链，不建立/借用 full 资格，也不写 full provenance。
  * 真实命令行始终调用既有密码学验签；仅导出的函数允许测试注入验签边界。
  */
+import { sourceRelease } from './app-release-version.mjs';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
@@ -74,6 +75,11 @@ export function checkQuickHap(options, { verifySignature = verifyHapSignature } 
   if (metadata.build?.mode !== mode) throw new Error('product-profile build mode does not match requested mode');
   if (typeof metadata.sourceRevision !== 'string' || !/^[0-9a-f]{40}$/.test(metadata.sourceRevision)) throw new Error('product-profile source revision must be a 40-hex identity');
   validateRuntimeHostMetadata(metadata, module.app.versionName, readRuntimeHostConfiguration(root));
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(module.app.versionName)) {
+    const expected=sourceRelease(root);
+    if(expected.releaseKind!==metadata.releaseKind || expected.versionName!==module.app.versionName ||
+        expected.versionCode!==module.app.versionCode) throw Error('四段包与冻结发行身份不一致');
+  }
   pass('product-profile', { product, mode, sourceRevision: metadata.sourceRevision });
   pass('runtime-host-and-release-kind', { runtimeHostProtocols: metadata.runtimeHostProtocols,
     runtimePlanProtocol: metadata.runtimePlanProtocol, releaseKind: metadata.releaseKind });

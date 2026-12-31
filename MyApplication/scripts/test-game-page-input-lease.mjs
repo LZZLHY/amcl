@@ -105,6 +105,8 @@ const keys={...glfw,...codes,...keyboardModule('PhysicalHeldKeyTracker'),...keyb
   ...keyboardModule('PhysicalKeyEdge'),normalizeDeviceId:abi.normalizeDeviceId,
   ...keyboardModule('PhysicalMouseMotion'),...abi,MouseAction:{Press:1,Release:2,Move:3},DiagnosticPolicy:{inputTraceEnabled:()=>false},
   KeyType:{Down:1,Up:2,CANCEL:3},KeySource:{Keyboard:1,JOYSTICK:2},getInputDeviceMonitor:()=>({captureConnection:()=>({}),capabilityNow:()=>({keyboard:true}),hasMouse:()=>hasMouse}),
+  // 此组验证已具备实际交互资格的手机，恢复中与终局由 test-game-page-exit 另行验证。
+  phoneGameRestartApi:()=>26, ...loadKeyboard('entry/src/main/ets/runtime/GameResolutionState.ets'),
   deviceInfo:{sdkApiVersion:26},isEntrySoftTextInputRequested:()=>softRequested,
   McGamePage:{ESC_BACKPRESS_DEBOUNCE_MS:250},AmclInputSource:{PlatformGesture:4},
   getImeActivationGate:()=>({isActive:()=>physicalIme}),TAG:'navigation',LOG_DOMAIN_LAUNCH:1};
@@ -116,14 +118,17 @@ for (const statement of ast.statements.filter(compiler.isVariableStatement)) {
 }
 let outcome=keys.PHYSICAL_KEY_TYPED_ROUTE_HANDLED, stops=0, throwKeyTransaction=false;
 const sent=[];
-keys.testNapi={physicalKeyTransaction:(...values)=>{
+keys.testNapi={mcGetResolutionState:()=>JSON.stringify({schema:1,phase:'confirmed',requestId:'1',generation:'5',
+  displayWidth:1200,displayHeight:600,logicalWidth:1200,logicalHeight:600,actualWidth:1200,actualHeight:600,
+  actualSource:1,canRequest:true,requestedPercent:100,configuredPercent:100,virtualWindowManaged:true,
+  reason:'',everConfirmed:true,interactive:true,reviewId:'514'}),physicalKeyTransaction:(...values)=>{
   sent.push(values);
   if(throwKeyTransaction) throw new Error('controlled native transaction exception');
   return outcome;
 },sendCharEvent(){}};
 const KeyboardPage=new Function(...Object.keys(keys),js)(...Object.values(keys));
 const keyboard=new KeyboardPage();
-Object.assign(keyboard,{sessionHost:{accepts:()=>true},mcStarted:true,pageInputActive:true,
+Object.assign(keyboard,{sessionHost:{accepts:()=>true},mcStarted:true,pageInputActive:true,graphicsError:'',
   reconcileNativeResetEpoch(){},heldKeys:new keys.PhysicalHeldKeyTracker(),
   physicalKeyRejectLogCount:0,physicalKeyRetirements_:[],physicalKeyRetirementAttempts_:0,
   launchLogger_:()=>({warn(){},info(){}})});

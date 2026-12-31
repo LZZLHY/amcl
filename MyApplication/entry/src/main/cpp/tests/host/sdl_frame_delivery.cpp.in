@@ -1,0 +1,142 @@
+// 在真实 SDL 公开入口和 OHOS 后端之间模拟宿主换面、驱动故障、表面错绑以及重复的历史缓冲。
+// 每次 swap 的内容归属由替身独立记录，不能以通知数量代替像素来源判据。
+void checkDelivery(){
+    SDL_WindowData data,aux;aux.role=OPENHARMONY_WINDOW_AUXILIARY_PBUFFER;aux.egl_surface=&aux;
+    SDL_Window window{&data,1},other{&aux,2};SDL_VideoData video;SDL_VideoDevice device;
+    EglApi egl{nullptr,&getSurface};device.egl_data=&egl;device.internal=&video;
+    deviceOwner=_this=&device;device.GL_MakeCurrent=OPENHARMONY_GLES_MakeCurrent;
+    device.GL_SwapWindow=OPENHARMONY_GLES_SwapWindow;
+    auto start=[&]{
+        data=SDL_WindowData{};video=SDL_VideoData{};realContext=currentContext=data.last_context;
+        window.internal=&data;sampleHook=nullptr;destroyOnSwap=false;
+        current=live=&window;drawSurface=data.egl_surface;driverFails=deferPrepare=repairIgnored=intervalFails=false;
+        replaceOnPrepare=destroyOnClose=restartRequired=false;
+        driverCalls=swapCalls=notifies=staleSwaps=replacements=drawRevision=0;
+        fatalCalls=closeCalls=reportedSwaps=reportedFailures=intervalCalls=logWarnings=logInfo=queries=0;
+        runtime.profile="nativegl";nextSwapError=EGL_SUCCESS;
+        CHECK(OPENHARMONY_GLES_LoadLibrary(&device,nullptr));
+    };
+    // 一个新表面即便复用了旧句柄、旧窗口代次也没有继承旧帧像素。
+    start();replaceOnPrepare=true;
+    const bool pre=SDL_GL_SwapWindow(&window);
+    std::cout<<"prepare-replace: accepted="<<pre<<" swaps="<<swapCalls<<" notified="<<notifies<<" stale="<<staleSwaps<<"\n";
+    CHECK(!pre && replacements==1 && !notifies && !swapCalls && !staleSwaps && !video.renderer_fatal);
+    drawRevision=replacements;CHECK(SDL_GL_SwapWindow(&window) && notifies==1 && swapCalls==1 && !staleSwaps);
+    for (int fault : {EGL_BAD_SURFACE,EGL_BAD_NATIVE_WINDOW}) {
+        start();nextSwapError=fault;
+        CHECK(!SDL_GL_SwapWindow(&window) && swapCalls==1 && reportedFailures==1);
+        CHECK(replacements==1 && !staleSwaps && !notifies && !video.renderer_fatal);
+        drawRevision=replacements;CHECK(SDL_GL_SwapWindow(&window) && notifies==1 && !staleSwaps);
+        nextSwapError=fault;CHECK(!SDL_GL_SwapWindow(&window) && replacements==2 && !video.renderer_fatal);
+        nextSwapError=fault;drawRevision=replacements;
+        CHECK(!SDL_GL_SwapWindow(&window) && replacements==2 && fatalCalls==1 && !staleSwaps);
+    }
+    // PumpEvents 可在复制后、进入 SwapWindow 前完成换面。只查询间隔不代表游戏重画过。
+    start();CHECK(OPENHARMONY_GLES_SetSwapInterval(&device,1));int observed=0;
+    replaceOnPrepare=true;CHECK(OPENHARMONY_AMCL_PreparePresentedWindow(&device,&window,currentContext,false));
+    CHECK(OPENHARMONY_GLES_GetSwapInterval(&device,&observed) && observed==1);
+    CHECK(!SDL_GL_SwapWindow(&window) && !swapCalls && !notifies);
+    drawRevision=replacements;CHECK(SDL_GL_SwapWindow(&window) && !staleSwaps);
+    // 如果换面发生在下一次显式绑定前，则允许该次绑定后绘制的第一帧直接呈现。
+    start();replaceOnPrepare=true;CHECK(OPENHARMONY_AMCL_PreparePresentedWindow(&device,&window,currentContext,false));
+    CHECK(SDL_GL_MakeCurrent(&window,currentContext) && !driverCalls);
+    drawRevision=replacements;CHECK(SDL_GL_SwapWindow(&window) && notifies==1 && !staleSwaps);
+    start();data.amcl_surface_suspended=true;
+    CHECK(!SDL_GL_SwapWindow(&window) && !swapCalls && !notifies);
+    CHECK(SDL_GL_SwapWindow(&window) && notifies==1);
+    // 普通前后台换面、错绑和真实 BAD_SURFACE 各自处理，不挤占彼此的恢复机会。
+    start();replaceOnPrepare=true;
+    CHECK(!SDL_GL_SwapWindow(&window) && data.amcl_drawable_revision==1 && !video.renderer_fatal);
+    drawRevision=replacements;drawSurface=nullptr;
+    CHECK(!SDL_GL_SwapWindow(&window) && !video.renderer_fatal && driverCalls==1);
+    nextSwapError=EGL_BAD_SURFACE;
+    CHECK(!SDL_GL_SwapWindow(&window) && !video.renderer_fatal && replacements==2);
+    drawRevision=replacements;CHECK(SDL_GL_SwapWindow(&window) && notifies==1 && !staleSwaps);
+    CHECK(!data.amcl_swap_rebuilt && !data.amcl_swap_rebound && !data.amcl_waiting_for_redraw);
+    start();drawSurface=nullptr;CHECK(!SDL_GL_SwapWindow(&window));
+    drawSurface=nullptr;CHECK(!SDL_GL_SwapWindow(&window) && fatalCalls==1 && driverCalls==1);
+    // 观察者允许同步关闭窗口。无论 EGL 返回什么，不能从回调前的窗口继续强制恢复。
+    start();destroyOnSwap=true;nextSwapError=EGL_BAD_NATIVE_WINDOW;
+    CHECK(!SDL_GL_SwapWindow(&window) && !replacements && !notifies && !live);
+    start();destroyOnSwap=true;
+    CHECK(!SDL_GL_SwapWindow(&window) && !replacements && notifies==1 && !live);
+    // 游戏的窗口缓存仍然命中，但实际 EGL 绑定落在其它 surface 上。后端不能循环交换旧画面。
+    start();drawSurface=static_cast<void*>(&other);
+    CHECK(!SDL_GL_SwapWindow(&window) && driverCalls==1 && drawSurface==data.egl_surface);
+    CHECK(!staleSwaps && !swapCalls && !notifies && !video.renderer_fatal);
+    CHECK(SDL_GL_SwapWindow(&window) && notifies==1 && swapCalls==1);
+    start();drawSurface=nullptr;repairIgnored=true;
+    CHECK(!SDL_GL_SwapWindow(&window) && !notifies && !swapCalls && video.renderer_fatal);
+    start();nextSwapError=EGL_CONTEXT_LOST;
+    CHECK(!SDL_GL_SwapWindow(&window) && video.renderer_fatal && firstCode==EGL_CONTEXT_LOST && replacements==0);
+    // 显式请求若失败，不能把期望值伪装成当前间隔。辅助 pbuffer 仍可待主窗口绑定后再应用。
+    start();int value=-1;
+    CHECK(OPENHARMONY_GLES_SetSwapInterval(&device,1));
+    intervalFails=true;CHECK(!OPENHARMONY_GLES_SetSwapInterval(&device,0));
+    CHECK(OPENHARMONY_GLES_GetSwapInterval(&device,&value) && value==1);
+    CHECK(video.desired_swap_interval==1 && data.has_swap_interval==1);
+    start();intervalFails=true;CHECK(!OPENHARMONY_GLES_SetSwapInterval(&device,1));
+    CHECK(!video.desired_swap_interval_valid);
+    current=&other;drawSurface=aux.egl_surface;CHECK(OPENHARMONY_GLES_SetSwapInterval(&device,1));
+    CHECK(video.desired_swap_interval_valid && !aux.has_swap_interval);
+    CHECK(!OPENHARMONY_GLES_GetSwapInterval(&device,&value));
+    intervalFails=false;current=&window;drawSurface=data.egl_surface;
+    CHECK(OPENHARMONY_GLES_ReplaySwapInterval(&device,&window,true));
+    CHECK(OPENHARMONY_GLES_GetSwapInterval(&device,&value) && value==1 && data.has_swap_interval);
+    // 公开 API 对任意错误窗口不能越权切换。仅恢复同线程刚延迟的、同一上下文的主窗口请求。
+    start();current=&other;drawSurface=&aux;
+    CHECK(!SDL_GL_SwapWindow(&window) && driverCalls==0 && !notifies);
+    deferPrepare=true;CHECK(!SDL_GL_MakeCurrent(&window,currentContext));
+    CHECK(current==&other);deferPrepare=false;
+    CHECK(!SDL_GL_SwapWindow(&window) && current==&window && !notifies && !swapCalls);
+    CHECK(SDL_GL_SwapWindow(&window) && notifies==1);
+    start();current=&other;drawSurface=aux.egl_surface;deferPrepare=true;
+    CHECK(!SDL_GL_MakeCurrent(&window,currentContext));deferPrepare=false;
+    CHECK(SDL_GL_MakeCurrent(&other,currentContext));
+    CHECK(!SDL_GL_SwapWindow(&window) && current==&other && !driverCalls);
+    start();current=&other;drawSurface=aux.egl_surface;deferPrepare=true;
+    CHECK(!SDL_GL_MakeCurrent(&window,currentContext));deferPrepare=false;
+    CHECK(SDL_GL_MakeCurrent(nullptr,nullptr));
+    CHECK(!SDL_GL_SwapWindow(&window) && !current && !currentContext && driverCalls==1);
+    // 线程、原上下文、显式选择必须都匹配。不能把缓存中的旧窗口重新绑给后来者。
+    start();current=&other;drawSurface=aux.egl_surface;deferPrepare=true;
+    CHECK(!SDL_GL_MakeCurrent(&window,currentContext));deferPrepare=false;
+    std::thread foreign([&]{threadId=22;CHECK(!SDL_GL_SwapWindow(&window) && !driverCalls);});
+    foreign.join();
+    currentContext=realContext=reinterpret_cast<void*>(14);
+    CHECK(!SDL_GL_SwapWindow(&window) && !driverCalls && current==&other);
+    start();splitRead=true;
+    CHECK(SDL_GL_MakeCurrent(&window,currentContext) && driverCalls==1);
+    splitRead=false;
+    CHECK(SDL_GL_MakeCurrent(&window,currentContext) && driverCalls==1);
+    start();realContext=nullptr;
+    CHECK(SDL_GL_MakeCurrent(&window,currentContext) && driverCalls==1);
+    CHECK(SDL_GL_MakeCurrent(&window,currentContext) && driverCalls==1);
+    start();drawSurface=nullptr;driverFails=true;driverError=EGL_CONTEXT_LOST;
+    CHECK(!SDL_GL_SwapWindow(&window) && video.renderer_fatal && !swapCalls && fatalCalls==1);
+    start();drawSurface=aux.egl_surface;
+    CHECK(!OPENHARMONY_GLES_SetSwapInterval(&device,1) && !intervalCalls);
+    start();data.owner_thread=22;drawSurface=nullptr;
+    CHECK(!SDL_GL_SwapWindow(&window) && !driverCalls && !swapCalls && !notifies);
+    // 正常 NativeGL 每帧一次交换，无重复绑定。诊断有界，非 NativeGL 不查询实际绑定。
+    start();
+    for (int i=0;i<50000;++i){
+        CHECK(SDL_GL_MakeCurrent(&window,currentContext));
+        CHECK(SDL_GL_SwapWindow(&window));
+    }
+    CHECK(swapCalls==50000 && notifies==50000 && !driverCalls && !staleSwaps && !logWarnings);
+    // 显式绑定单独验证 READ，交换只复核 DRAW。次数上界禁止退化成逐帧尺寸查询。
+    CHECK(queries==250000 && logInfo==25);
+    // 晚于首帧开启诊断也要立即关联。拒绝外窗口、非所有者和注册时的旧值，单次标记不得复用。
+    CHECK(!data.amcl_probe_copy);
+    submitSample(2,99);CHECK(!data.amcl_probe_copy);
+    threadId=22;submitSample(1,100);threadId=11;CHECK(!data.amcl_probe_copy);
+    submitSample(1,101);CHECK(data.amcl_probe_copy==101);
+    CHECK(SDL_GL_SwapWindow(&window) && !data.amcl_probe_copy && logInfo==27);
+    CHECK(SDL_GL_SwapWindow(&window) && logInfo==27);
+    submitSample(1,107);submitSample(1,0);
+    CHECK(SDL_GL_SwapWindow(&window) && !data.amcl_probe_copy && logInfo==27);
+    start();runtime.profile="mobilegl";CHECK(OPENHARMONY_GLES_LoadLibrary(&device,nullptr));
+    CHECK(SDL_GL_SwapWindow(&window) && !queries && !driverCalls);
+    std::cout<<"SDL frame delivery PASS: replacement, address reuse, context drift, repeated failure, VSync, cancellation and steady path\n";
+}

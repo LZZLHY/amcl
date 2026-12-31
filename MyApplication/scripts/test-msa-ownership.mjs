@@ -1,6 +1,8 @@
 /** 执行生产登录、游戏资格、档案和派发证明。网络返回值均为离线夹具。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import compiler from './lib/ets-compiler.mjs';
 import {environment} from './lib/ets-runtime-fixture.mjs';
 const constants=environment().load('commons/src/main/ets/common/Constants.ets');
 const clientId=constants.MSA_CLIENT_ID;
@@ -31,12 +33,69 @@ function fixture(license=java,player=ok(official)) {
   const args={id:'local-ref',username:'Steve',uuid,createdAt:1,refreshToken:'fixture-refresh',mcAccessToken:'fixture-mc',mcExpiresAt:Date.now()+3600000};
   return {calls,responses,deps,args,account:MicrosoftAccount.fromInteractiveLogin(args,deps)};
 }
+/** 执行游戏页交给 NativeLaunchExecutor 的实际回调，不能只证明账号类有单独的消费方法。 */
+function launchDispatch(account, accountManager, proof, page, events) {
+  const file = 'entry/src/main/ets/pages/McGamePage.ets';
+  const contents = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  const ast = compiler.createSourceFile(file, contents, compiler.ScriptTarget.Latest, true);
+  const owner = ast.statements.find(node => node.members?.some(m => m.name?.getText(ast) === 'startMCInternal'));
+  const start = owner.members.find(m => m.name?.getText(ast) === 'startMCInternal');
+  const callbacks = [], playerIds = [];
+  function visit(node) {
+    if (compiler.isCallExpression(node) && node.expression.getText(ast) === 'this.sessionHost.nativeLaunch.execute') {
+      callbacks.push(node.arguments[4]);
+    }
+    if (compiler.isVariableDeclaration(node) && node.name.getText(ast) === 'launchPlayerId') playerIds.push(node);
+    compiler.forEachChild(node, visit);
+  }
+  visit(start);
+  assert.equal(callbacks.length, 1);
+  assert.ok(compiler.isArrowFunction(callbacks[0]));
+  // 被测游戏页持有最初的玩家标识。旧实现未捕获时仍需执行回调，才能重现跳过最后核验的问题。
+  const capture = playerIds.length ? 'const ' + playerIds[0].getText(ast) + ';' : '';
+  const js = compiler.transpileModule('function bind(){' + capture + 'return ' + callbacks[0].getText(ast) + '}',
+    {compilerOptions: {target: compiler.ScriptTarget.ES2022}}).outputText;
+  const bind = new Function('account', 'accountManager', 'proof', 'GameRunAdmission', 'attempt', js + '\nreturn bind;')(
+    account, accountManager, proof, {assertToken(){events.push('admission');}}, {});
+  return bind.call(page);
+}
+
+test('普通游戏页在派发前复核最初玩家，拒绝过期、取代和重复使用的验证结果', async () => {
+  for (const change of ['normal', 'expired', 'reverified', 'switched', 'changed-player', 'retired']) {
+    const {account} = fixture();
+    const proof = await account.verifyForLaunch();
+    let selected = account;
+    const events = [];
+    const page = {launchLifecycleEpoch: 1, inputLifecycleEpoch: 1, navigatedAway: false,
+      sessionHost: {accepts: () => true, armGraphics(){events.push('graphics');}}};
+    const run = launchDispatch(account, {getSelectedForLaunch: () => selected}, proof, page, events);
+    if (change === 'expired') account.verifiedUntil = 0;
+    if (change === 'reverified') await account.verifyForLaunch();
+    if (change === 'switched') selected = fixture().account;
+    if (change === 'changed-player') account.uuid = '00000000-0000-4000-8000-000000000009';
+    if (change === 'retired') page.navigatedAway = true;
+    if (change === 'normal') {
+      assert.equal(run(), true);
+      assert.deepEqual(events, ['admission', 'graphics']);
+      assert.throws(run, /验证已失效/);
+      assert.equal(events.filter(e => e === 'graphics').length, 1);
+    } else if (change === 'retired') {
+      assert.equal(run(), false);
+      assert.deepEqual(events, []);
+    } else {
+      assert.throws(run, /验证已失效|启动账户已变化/, change);
+      assert.deepEqual(events, ['admission']);
+    }
+  }
+});
+
 test('新版使用独立 ID，刷新令牌、令牌交换与设备授权不混用旧 ID',async()=>{
   assert.equal(clientId,'51d114e8-f13f-4442-a4d0-f6b8a15dbd3b');
+  assert.equal(constants.MSA_DISPLAY_NAME,'AMCL Launcher');
   const {account,deps,calls}=fixture();const rec=account.serialize();
   rec.capeUrl='amcl-texture:account-textures/old';rec.ownedCapes=[{id:'legacy',url:rec.capeUrl,alias:'old',isActive:true}];const payload=JSON.parse(rec.encrypted.ciphertext);
   assert.equal(payload.clientId,clientId);
-  for(const previous of [undefined,'old-client']) {
+  for(const previous of [undefined,'old-client','2d7924e2-a949-4c00-88e1-bcb612b42745','another-registration-for-reauth-test']) {
     const a=MicrosoftAccount.fromRecord({...rec,encrypted:{...rec.encrypted,ciphertext:JSON.stringify({...payload,clientId:previous})}},deps);
     assert.equal(a.requiresSignIn(),true);assert.equal(a.getCapeUrl(),null);
     assert.equal(await a.isUsable(),false);await assert.rejects(a.verifyForLaunch());await assert.rejects(a.getAccessToken());
@@ -89,8 +148,11 @@ test('授权轮询遵循间隔和降速，登录码不被拼进 URL 或日志',a
     if(url===constants.MSA_DEVICE_CODE_URL)return ok({device_code:'sensitive',user_code:'DEMO-TEST',
       verification_uri:'https://www.microsoft.com/link',interval:5,expires_in:180});
     assert.equal(url,constants.MSA_TOKEN_URL);assert.equal(form.get('device_code'),'sensitive');return result.shift();}};
+  const start=Date.now();
   const token=await new MicrosoftOAuth(http).authorizeDevice((...v)=>display.push(v),()=>true,async ms=>wait.push(ms));
-  assert.equal(token.accessToken,'ms');assert.deepEqual(wait,[5000,5000,10000]);assert.deepEqual(display,[['https://www.microsoft.com/link','DEMO-TEST']]);
+  assert.equal(token.accessToken,'ms');assert.deepEqual(wait,[5000,5000,10000]);assert.equal(display.length,1);
+  assert.deepEqual(display[0].slice(0,2),['https://www.microsoft.com/link','DEMO-TEST']);
+  assert.ok(display[0][2]>=start+180000&&display[0][2]<=Date.now()+180000,'倒计时和轮询同一份有效期');
   assert.doesNotMatch(JSON.stringify(log),/DEMO-TEST|sensitive|fixture-refresh|fixture-mc/);
 });
 test('过期、拒绝、伪造站点与取消均不得形成账号',async()=>{
@@ -127,4 +189,15 @@ test('后发核验胜出，先发请求迟到不能恢复上一次证明',async(
   const earlier=f.account.verifyForLaunch();f.responses.set(store,java);
   const current=await f.account.verifyForLaunch();done(java);await assert.rejects(earlier);
   f.account.consumeLaunch(current);assert.throws(()=>f.account.consumeLaunch(current));
+});
+
+test('明确的登录撤销提示重新授权，短暂网络故障不使账号丢失',async()=>{
+  const {OAuthError}=env.load(base+'microsoft/MicrosoftOAuth.ets');
+  for(const [error,expected] of [[new OAuthError('invalid_grant','expired',400),true],[new Error('network'),false]]) {
+    const f=fixture();f.account.mcExpiresAt=0;
+    f.deps.oauth.refreshAccessToken=async()=>{throw error;};
+    await assert.rejects(f.account.verifyForLaunch());assert.equal(f.account.requiresSignIn(),expected);
+    assert.equal(f.account.needsClientMigration(),false);
+    assert.equal(await f.account.isUsable(),!expected);
+  }
 });

@@ -205,6 +205,30 @@ static void checkTraces(void) {
  puts("PASS SDL real source->ordered pump->neutral->SDK cache/queue->SDL_PollEvent traces");
 }
 static void checkDevicesAndRetire(void) {
+ /* 原生鼠标、触摸镜像及没有设备编号的注入鼠标可合法携带 0。检验真实有序泵、
+  * SDK cache 和两个出队边沿，不能只看入口是否认领。 */
+ resetFixture();
+ pushTyped(1,AMCL_BACKEND_EVENT_BUTTON,AMCL_BACKEND_ACTION_DOWN,SDL_BUTTON_LEFT,0);
+ OPENHARMONY_PumpOrderedEvents(&bridge,activeWindow->id);
+ CHECK(typedBegin==1 && (buttonsHeld()&SDL_BUTTON_LMASK) && snapshot().pullCommitted==1);
+ pushTyped(2,AMCL_BACKEND_EVENT_BUTTON,AMCL_BACKEND_ACTION_UP,SDL_BUTTON_LEFT,0);
+ OPENHARMONY_PumpOrderedEvents(&bridge,activeWindow->id);
+ CHECK(!buttonsHeld() && snapshot().pullCommitted==2 && drainControls()==2);
+ CHECK(polled[0].type==SDL_EVENT_MOUSE_BUTTON_DOWN && polled[1].type==SDL_EVENT_MOUSE_BUTTON_UP);
+ /* 匿名与已知鼠标以及传统输入分别持有同码时，任一来源先松都不能误松其它来源。
+  * 已知设备定向退休也不能吃掉匿名设备的释放责任。 */
+ resetFixture();
+ OPENHARMONY_SendButtonFromPlane(2,0,0,activeWindow,SDL_BUTTON_LEFT,true);
+ OPENHARMONY_SendButtonFromPlane(2,1,0,activeWindow,SDL_BUTTON_LEFT,true);
+ OPENHARMONY_SendButtonFromPlane(1,0,0,activeWindow,SDL_BUTTON_LEFT,true);
+ OPENHARMONY_RetireControls(2,1,true,false);
+ OPENHARMONY_SendButtonFromPlane(1,0,0,activeWindow,SDL_BUTTON_LEFT,false);
+ CHECK((buttonsHeld()&SDL_BUTTON_LMASK) && snapshot().pullCommitted==1);
+ OPENHARMONY_RetireControls(2,0,false,false);
+ CHECK(!buttonsHeld() && snapshot().pullCommitted==2 && drainControls()==2);
+ OPENHARMONY_SendButtonFromPlane(2,0,0,activeWindow,SDL_BUTTON_LEFT,false);
+ CHECK(drainControls()==0);
+ puts("PASS anonymous pointer physical press/release and independent removal");
  resetFixture();OPENHARMONY_SendButtonFromPlane(2,7,0,activeWindow,SDL_BUTTON_LEFT,true);
  OPENHARMONY_SendButtonFromPlane(2,8,0,activeWindow,SDL_BUTTON_LEFT,true);
  OPENHARMONY_SendButtonFromPlane(1,0,0,activeWindow,SDL_BUTTON_LEFT,true);

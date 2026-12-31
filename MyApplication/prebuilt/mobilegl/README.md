@@ -4,7 +4,7 @@
 
 <!-- mobilegl-source:begin -->
 
-上游标签 `v26.11-alpha.2`，基线 `a54c7b49`。消费分支 `amcl/v26.11-alpha.2-ohos-geometry`，提交 `a44c60eb`。
+上游标签 `v26.11-alpha.2`，基线 `a54c7b49`。消费分支 `amcl/v26.11-alpha.2-ohos-target`，提交 `db19f719`。
 
 SPIRV-Tools `33e02568`，SPIRV-Headers `2a611a97`，tl::expected `v1.3.1`。
 
@@ -16,6 +16,9 @@ SPIRV-Tools `33e02568`，SPIRV-Headers `2a611a97`，tl::expected `v1.3.1`。
 | 4 | `fe139367` | [Test] (MG_Test/Buffer): construct mapped ranges using the portable constructor |
 | 5 | `71765c25` | [Test] (MG_Test/Buffer): exercise a published shadow map when backend residency becomes available |
 | 6 | `a44c60eb` | [Fix, Test] (MG_Backend/DirectVulkan, MG_Test/Swapchain): preserve logical extents across OHOS window swapchain rebuilds |
+| 7 | `67b1424a` | [Fix, Test] (MG_Backend/DirectVulkan, MG_Impl/EGLImpl, MG_Test/Swapchain, MG_Util): bind OHOS swapchain geometry to the live window target |
+| 8 | `b5335cff` | [Fix, Test] (MG_Backend/DirectVulkan, MG_Impl/EGLImpl, MG_Test/Swapchain, MG_Util): defer stale window rebuilds before retiring swapchain resources |
+| 9 | `db19f719` | [Refactor] (MG_Backend/DirectVulkan, MG_Impl/GLImpl): separate queue setup and unify named framebuffer clear checks |
 
 <!-- mobilegl-source:end -->
 

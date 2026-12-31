@@ -1,0 +1,158 @@
+// 真实 XComponent 入口与菜单解释器。系统回调、时钟、无覆盖的布局和最终事件出口由测试控制。
+// 固定同代窗口，模拟暂停前后入队顺序，检查真正发出的菜单按下、释放和取消。
+
+#include <mutex>
+#include <atomic>
+#include <cstdint>
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+#include "native_mouse_route_policy.h"
+#ifdef _WIN32
+using pthread_mutex_t=std::mutex;
+#define PTHREAD_MUTEX_INITIALIZER {}
+void pthread_mutex_lock(pthread_mutex_t* m){m->lock();}
+void pthread_mutex_unlock(pthread_mutex_t* m){m->unlock();}
+#else
+#include <pthread.h>
+#endif
+#include "surface_input_gate_state.h"
+#include "drawable_review.h"
+#include "touch_interaction.h"
+#include "render_scale.cpp"
+#include "touch_interaction.cpp"
+#define OH_LOG_INFO(...) ((void)0)
+#define AMCL_LOG_E(...) ((void)0)
+enum{OH_NATIVEXCOMPONENT_DOWN=1,OH_NATIVEXCOMPONENT_MOVE,OH_NATIVEXCOMPONENT_UP,OH_NATIVEXCOMPONENT_CANCEL,OH_NATIVEXCOMPONENT_LEFT_BUTTON};
+enum OH_NativeXComponent_TouchPointToolType{OH_NATIVEXCOMPONENT_TOOL_TYPE_UNKNOWN,OH_NATIVEXCOMPONENT_TOOL_TYPE_FINGER,OH_NATIVEXCOMPONENT_TOOL_TYPE_MOUSE,OH_NATIVEXCOMPONENT_TOOL_TYPE_LENS};
+struct OH_NativeXComponent{};
+struct OH_NativeXComponent_TouchEvent{int type=1,id=1;float x=300.5,y=240.5;int64_t timeStamp=0,deviceId=1;};
+OH_NativeXComponent_TouchEvent packet;int readCount=0;
+int OH_NativeXComponent_GetTouchEvent(OH_NativeXComponent*,void*,OH_NativeXComponent_TouchEvent*e){++readCount;*e=packet;return 0;}
+void OH_NativeXComponent_GetTouchPointToolType(OH_NativeXComponent*,int,OH_NativeXComponent_TouchPointToolType*){std::abort();}
+static uint64_t resumeNs=2000000000;
+static uint64_t currentMonotonicTimestampNsOrFailClosed(){return resumeNs;}
+enum class MouseSynthTouchSource{kFinger,kMouseSynth};
+struct ChangedTouchPointSource{OH_NativeXComponent_TouchPointToolType tool=OH_NATIVEXCOMPONENT_TOOL_TYPE_FINGER;MouseSynthTouchSource source=MouseSynthTouchSource::kFinger;};
+ChangedTouchPointSource classifyChangedTouchPoint(OH_NativeXComponent*,const OH_NativeXComponent_TouchEvent&){return {};}
+void reconcileLegacyRingDiscontinuity(){}
+struct AmclLegacyPhysicalOutcome{};
+namespace amcl::input{
+ struct AuthoritativeGrabInputTransaction{explicit operator bool()const{return true;}bool grabbed()const{return false;}};
+ namespace census{
+ enum class Channel{TouchToolMouseDropped,TouchMirrorDown,TouchFingerDown,TouchMirrorMove,TouchFingerMove,TouchMirrorUp,TouchFingerUp,ButtonFromTouchMirror,ButtonRejectedByClaim,TouchPointerDerivedDown,TouchPointerDerivedPromoted,TouchWheelScroll};
+ void Bump(Channel){}
+ }
+ bool ProductAcceptsDirectTouchInGame(){return true;}
+ struct P{int runtimeApi=26;};P GetProductInputPolicy(){return {};}
+ template<class... T> AmclLegacyPhysicalOutcome PlatformInputPhysicalButtonTransaction(T...){std::abort();}
+}
+constexpr int MAX_FINGERS=10;
+static std::mutex s_touchStateMutex;static pthread_mutex_t s_schemaMutex=PTHREAD_MUTEX_INITIALIZER;
+static std::atomic<bool> s_touchPaused{false},s_touchMenuCursorVisible{false};
+static bool s_fingerDown[MAX_FINGERS]{},s_fingerDead[MAX_FINGERS]{},s_schemaActive=true,s_mirrorGestureActive=false;
+struct SchemaFingerBinding{int role=0;};SchemaFingerBinding s_schemaFingers[MAX_FINGERS];
+enum class MouseSynthTouchAction{kCancel,kDown,kMove,kUp};
+enum{AMCL_INPUT_CHANNEL_TOUCH_MIRROR,AMCL_INPUT_ACTION_DOWN,AMCL_INPUT_ACTION_UP,GLFW_MOUSE_BUTTON_LEFT,GLFW_PRESS,GLFW_RELEASE,AMCL_INPUT_DEVICE_CLASS_UNKNOWN,AMCL_INPUT_CHANNEL_TOUCH_WHEEL,AMCL_INPUT_SOURCE_PHYSICAL_KBM};
+static bool amcl_cursor_lock_active(){return false;}
+void resetMirrorGestureStateLocked(){} void resolveBridge(){} bool bridgeReady(){return true;}
+bool consumeGrabEpochLocked(bool grabbed){return grabbed;}
+void routePhysicalButtonEventChecked(){}
+bool useDesktopPhysicalButtonPolicy(){return false;}
+template<class...T>bool acceptPhysicalButtonEdge(T...){std::abort();}
+template<class...T>void publishPhysicalMenuButtonPosition(T...){std::abort();}
+template<class...T>void finishPhysicalButtonAdmission(T...){std::abort();}
+bool handleSchemaCarriedTouch(const OH_NativeXComponent_TouchEvent&,float,float,int){return false;}
+static bool s_wheelGestureIntegral[MAX_FINGERS]{},s_wheelGestureActive[MAX_FINGERS]{};
+static float s_wheelGestureAnchorX[MAX_FINGERS]{},s_wheelGestureLastY[MAX_FINGERS]{},s_wheelGestureResidualPx[MAX_FINGERS]{};
+constexpr float kWheelIdentifyPx=10,kWheelNotchPx=2;constexpr int kWheelMaxStepsPerPacket=3;
+bool pointerDerivedDownAt(float,float){return false;}
+bool ohos_wheel_channel_claim(int){std::abort();}
+void routerScroll(int,int,int,bool){std::abort();}
+bool firstOrPowerOfTwo(uint64_t){return false;}
+static bool layoutBlocked=false;
+bool touchAdmissionBlocksNewTouchLocked(){return layoutBlocked;}
+int s_schema=0;
+struct Groups{bool BlocksPoint(float,float,int){return false;}}s_touchGroups;
+bool handleSchemaGrabbedTouch(const OH_NativeXComponent_TouchEvent&,float,float,int){std::abort();}
+bool schemaOwnsMenuButtonLocked(int,bool,float,float){return false;}
+struct AmclCtrlEntry{};
+enum{SCHEMA_FINGER_ARKTS=1};
+int s_menuMouseBounds,s_touchGuideBounds;
+bool touchOverlayContains(int,float,float){return false;}
+bool schemaHitTestLocked(float,float,AmclCtrlEntry&){return false;}
+enum class OutputKind{Mouse};
+struct SpecificKey {OutputKind kind;int key;};
+struct Held{bool isHeld(SpecificKey){return false;}};
+Held inputLedger(){return {};}
+bool menuToolMouseHeldLocked(){return false;}
+int64_t schemaNowNs(){return 2200000000LL;}
+void schemaWakeDeadlineWorker(){}
+amcl::input::MenuTouchInteraction s_menuTouch;
+amcl::input::TouchGuideSignals s_touchGuide;
+static uint32_t s_touchMenuNextToken=1,s_touchMenuToken=0;
+enum{MENU_POINTER_BEGIN=0,MENU_POINTER_MOVE,MENU_POINTER_DOWN,MENU_POINTER_UP,MENU_POINTER_END,MENU_POINTER_CANCEL,EVENT_TYPE_MENU_POINTER};
+static int count[6]={};static unsigned token=0;
+bool emitScopedMenuScroll(int,int,bool){std::abort();}
+void sendEvent(int kind,int phase,int,int,uint32_t owner){
+ assert(kind==EVENT_TYPE_MENU_POINTER && phase>=0 && phase<=5 && owner);
+ if(!token)token=owner;
+ assert(owner==token);++count[phase];
+}
+template<class...T>bool mapMenuRelativePayload(T...){std::abort();}
+template<class...T>void inputBridge_publishTouchMenuRelativeV1(T...){std::abort();}
+void inputBridge_publishTouchMenuCursorV1(int,int){}
+
+@GATE@
+@SCOPE@
+@EMIT@
+@HANDLER@
+
+int main(int argc,char**argv){
+ assert(argc==2);const std::string choice=argv[1];OH_NativeXComponent comp;int win,other;
+ amcl::renderscale::PublishSnapshot(800,480,600,360);
+ amcl::window::DrawableReview gate;
+ static amcl::window::DrawableReview* identity=&gate;
+ AmclDrawableReviewV1 table{sizeof(AmclDrawableReviewV1),1,[](){return identity->read();},
+ [](uint64_t v){return (int)identity->invalidate(v);},[](void*,uint64_t,uint64_t,uint64_t,int,int,uint32_t){return 0;},
+ [](uint64_t v,uint32_t phase){return (int)identity->resolve(v,phase);},[](){return identity->begin();},[](uint64_t v){identity->end(v);}};
+ ohos_surface_input_gate_bind_review(&table);
+ assert(amcl::input::surface_gate::Activate(s_surfaceInputGate,&comp,&win,7,1000000000LL));
+ assert(gate.resolve(gate.read(),AMCL_REVIEW_OPEN));
+ s_menuTouch.Configure(800,480,1,{},emitMenuInteraction);
+ assert(gate.invalidate());ohos_surface_input_gate_set_geometry_pending(true);
+ if(choice!="still-paused"){
+  assert(gate.resolve(gate.read(),AMCL_REVIEW_OPEN));ohos_surface_input_gate_set_geometry_pending(false);
+  assert(s_surfaceInputGate.notBeforeEventTimestampNs==resumeNs);
+ }
+ if(choice=="closed")gate.invalidate();
+ if(choice=="layout-blocked")layoutBlocked=true;
+ if(choice=="pause-flag")s_touchPaused=true;
+ if(choice=="wrong-game-size")s_menuGeometryBlocked=true;
+ int64_t stamp=2100000000LL;
+ if(choice=="delayed")stamp=1600000000LL;
+ else if(choice=="equal")stamp=resumeNs;
+ else if(choice=="zero")stamp=0;
+ else if(choice=="milliseconds")stamp=2100;
+ else if(choice=="microseconds")stamp=2100000;
+ else if(choice=="negative")stamp=-100;
+ if(choice=="clock-recovered"){
+  s_surfaceInputGate.notBeforeEventTimestampNs=UINT64_MAX;
+  packet.timeStamp=1600000000LL;OnDispatchTouchEvent(&comp,&win);
+  assert(!s_menuTouch.Active() && s_surfaceInputGate.notBeforeEventTimestampNs==resumeNs);
+ }
+ const bool helper=amcl::input::surface_gate::AcceptEventTimestamp(s_surfaceInputGate,7,stamp);
+ void* window=choice=="wrong-window"?&other:&win;
+ packet.type=OH_NATIVEXCOMPONENT_DOWN;packet.timeStamp=stamp;OnDispatchTouchEvent(&comp,window);
+ if(choice=="late-up"){
+  packet.type=OH_NATIVEXCOMPONENT_UP;packet.timeStamp=1500000000LL;OnDispatchTouchEvent(&comp,window);
+  // 默认直接操作在新 DOWN 就按键。迟到的上一轮 UP 既不能抬起它，也不能生成第二次点击。
+  assert(s_menuTouch.Active()&&count[MENU_POINTER_DOWN]==1&&!count[MENU_POINTER_UP]&&!count[MENU_POINTER_CANCEL]);
+ }
+ packet.type=OH_NATIVEXCOMPONENT_UP;
+ packet.timeStamp=choice=="missing-terminal"||stamp<=0?0:stamp+12000000;
+ OnDispatchTouchEvent(&comp,window);
+ std::cout<<helper<<" "<<readCount<<" "<<count[0]<<" "<<count[2]<<" "<<count[3]<<" "<<count[4]<<" "<<count[5]<<" "<<s_menuTouch.Active()<<std::endl;
+}

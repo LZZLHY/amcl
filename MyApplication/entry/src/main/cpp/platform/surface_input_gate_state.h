@@ -55,16 +55,20 @@ inline bool IsRetiredComponent(const State& state, void* component) {
     return false;
 }
 
+// 系统创建回调只带地址。先识别迟到/重复和容量不足，再决定是否允许配置平台窗口。
+// 缺少旧回调已排空的证明时保留隔离记录，不能把当前新窗一起关闭。
+enum class Admission { New, Current, Retired, Exhausted, Invalid };
+inline Admission InspectCreation(const State& state, void* component, void* window) {
+    if (!component || !window) return Admission::Invalid;
+    if (state.active && state.component == component && state.window == window) return Admission::Current;
+    if (IsRetired(state, component, window)) return Admission::Retired;
+    // 若有活动窗口，本次替换和新窗口日后的退休各自需要一项，不能欠下最后一条。
+    if (RetiredCapacityRemaining(state) <= (state.active ? 1u : 0u)) return Admission::Exhausted;
+    return Admission::New;
+}
+
 inline bool CanActivate(const State& state, void* component, void* window) {
-    if (!component || !window ||
-        state.retiredCount >= State::kRetiredIdentityCapacity ||
-        IsRetired(state, component, window)) {
-        return false;
-    }
-    // A second create for the exact active identity is indistinguishable from
-    // pointer ABA because the platform callback carries no lifecycle token.
-    return !state.active || state.component != component ||
-           state.window != window;
+    return InspectCreation(state, component, window) == Admission::New;
 }
 
 inline void RetireCurrent(State& state) {
@@ -126,6 +130,16 @@ inline void Invalidate(State& state) {
 inline uint64_t CurrentInputGeneration(const State& state) {
     return state.active && !state.geometryPending && state.component && state.window
         ? state.publicationGeneration : 0u;
+}
+
+// 同代暂停也会积压故障前及暂停中的事件。仅在真正从暂停恢复时推进下界。
+// 生命周期、非坐标的释放路径保留原代次。时间无效就关闭按时间准入，禁止降级为全接收。
+inline void SetGeometryPaused(State& state, bool paused, uint64_t resumeNs) {
+    if (state.geometryPending && !paused && state.active) {
+        state.notBeforeEventTimestampNs = resumeNs > state.notBeforeEventTimestampNs
+            ? resumeNs : (resumeNs == 0 ? UINT64_MAX : state.notBeforeEventTimestampNs);
+    }
+    state.geometryPending = paused;
 }
 
 inline bool AcceptEventTimestamp(const State& state,

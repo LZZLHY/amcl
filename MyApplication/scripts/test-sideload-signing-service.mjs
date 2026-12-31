@@ -22,6 +22,7 @@ function fixture(response,saved){
    if(name==='@kit.NetworkKit')return{http:{RequestMethod:{GET:'GET',POST:'POST'},HttpDataType:{STRING:0},createHttp:()=>({destroy(){destroyed++;},async request(url,options){calls.push({url,options});if(options.extraData==='')throw Object.assign(Error('Parameter error'),{code:401});if(response instanceof Error)throw response;return typeof response==='function'?response(url,options,calls):response;}})}};
    if(name==='@kit.ArkTS')return{util:{}};
    if(name==='./DeveloperAuthVault')return{DeveloperAuthVault:Vault,DeveloperCredentialInvalidError:InvalidCredential};
+   if(name==='./SigningServiceResponse')return load('SigningServiceResponse');
    if(name==='./SigningPreparationError')return load('SigningPreparationError');
    if(name==='./DeveloperAuthSession')return load('DeveloperAuthSession');
    throw Error('Unexpected module '+name);
@@ -78,6 +79,14 @@ console.log('PASS signing service: network/HTTP/schema classification, genuine e
 
 const cached={schema:1,jwt:'opaque-saved-jwt',expiresAt:1,savedAt:1};
 const ok=body=>({responseCode:200,result:JSON.stringify(body)});
+// 不允许 JS 的数值隐式转换把 null、空白、布尔值或数组解释为业务成功。
+for (const code of [null,'',' ',false,true,[],[0],{},'00','0.0','0e0']) {
+ const f=fixture(ok({ret:{code}}));
+ await assert.rejects(f.auth.request('/api/cps/harmony-cert-manage/v1/cert/add','POST','fixture-team',{}),
+   error=>error.issue==='response');
+ assert.equal(f.auth.signedIn(),true);assert.equal(f.calls.length,1);
+}
+
 const teams=ok({teams:[{id:'fixture-team'}]});
 const refreshed=ok({userId:'fixture-user',accessToken:'refreshed-access'});
 const api='/api/cps/harmony-cert-manage/v1/cert/list';
@@ -132,9 +141,11 @@ for(const expiry of [{responseCode:401,result:''},ok({ret:{code:10001}}),ok({ret
  f.auth.jwt=cached.jwt;const result=await f.auth.request(api,'POST','fixture-team');assert(Array.isArray(result.certList));assert.equal(requests,2);
  assert.equal(f.calls.filter(c=>c.url.includes('jwToken/check')).length,1);
 }
-{
- const f=fixture(ok({ret:{code:205389872}}));f.auth.jwt=cached.jwt;
- await assert.rejects(f.auth.request(api,'POST','fixture-team'),e=>e.issue==='service');assert.equal(f.calls.length,1);assert(f.auth.signedIn());
+for (const [code,issue,label] of [[205389872,'quota','调试证书数量已达上限'],[205389938,'quota','调试 Profile 数量已达上限'],
+ [205389904,'permission','开发者'],[205399999,'service','华为签名服务返回错误']]) {
+ const f=fixture(ok({ret:{code,message:'confidential fixture'}}));f.auth.jwt=cached.jwt;
+ await assert.rejects(f.auth.request(api,'POST','fixture-team'),e=>e.issue===issue&&e.message.includes(String(code))&&
+  e.message.includes(label)&&!e.message.includes('confidential'));assert.equal(f.calls.length,1);assert(f.auth.signedIn());
 }
 {
  const f=fixture(url=>url.includes('jwToken/check')?refreshed:url.includes('user-team-list')?teams:{responseCode:401,result:''});f.auth.jwt=cached.jwt;

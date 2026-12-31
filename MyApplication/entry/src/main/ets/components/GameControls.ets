@@ -574,6 +574,9 @@ export struct GameControls {
   /** 由产品包装根据设备决定，电脑即使使用触控布局也只在启动器调节分辨率。 */
   @Prop allowLiveResolution: boolean = false
   /** 编辑覆盖层只发布准入事实；页面runtime统一停止其它输入端和capture。 */
+  /** 终局对话框只请求持有当前会话的页面复核与退出。 */
+  @Prop sharedPhone: boolean = false
+  onEndGame: () => boolean = (): boolean => false
   onInputPause: (paused: boolean) => void = (_paused: boolean): void => {}
   @Prop @Watch('onSurfaceContextChanged') surfaceContextGeneration: number = 0
 
@@ -3515,7 +3518,7 @@ export struct GameControls {
       }.padding(20).backgroundColor(this.palette.panel).borderRadius(16)
     } else if (this.editorMode==='resolution') {
       if (this.allowLiveResolution) {
-        GameResolutionPanel({ palette: this.palette, screenWidth: this.compWidth, screenHeight: this.compHeight,
+        GameResolutionPanel({ palette: this.palette, onEndGame: this.onEndGame, sharedPhone: this.sharedPhone, screenWidth: this.compWidth, screenHeight: this.compHeight,
           allowMobileInput:MobileInputPreference.available(),
           profileName:this.editorSettingsProfile || this.profile.name,
           onNavigate:(section: string): void => { this.leaveResolutionFor_(section) },

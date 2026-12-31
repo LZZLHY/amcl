@@ -7,6 +7,7 @@ using EGLint=int;
 #define OPENHARMONY_SURFACE_READY 1
 #define EGL_NO_SURFACE nullptr
 struct SDL_WindowData {bool is_current=true;int owner_thread=11;SDL_GLContext last_context=reinterpret_cast<void*>(3);
+    bool amcl_unconfirmed_drawable=false;
     int surface_state=1;bool amcl_surface_suspended=false;void* egl_surface=reinterpret_cast<void*>(2);};
 struct SDL_Window {SDL_WindowData* internal;int id=0;};
 struct SDL_VideoDevice {SDL_Window* current_glwin=nullptr;SDL_GLContext current_glctx=nullptr;int current_glwin_tls=0,current_glctx_tls=0;};
@@ -45,10 +46,12 @@ int main(){
     OPENHARMONY_GLES_SetCurrentCache(&device,&other,reinterpret_cast<void*>(4));
     CHECK(data.owner_thread==0 && !data.is_current && auxiliary.owner_thread==12);
     CHECK(!RecoveryBlocked(&data,13) && !ResizeBlocked(&data,13));
+    // 主窗在辅助面使用期间已换面。恢复失败不能确认新目标，成功恢复后才接收下一帧。
+    data.amcl_unconfirmed_drawable=true;
     bindFails=true;OPENHARMONY_GLES_RestorePreviousBinding(&device,1,data.last_context);
-    CHECK(current==&other && auxiliary.owner_thread==12 && auxiliary.is_current);
+    CHECK(current==&other && auxiliary.owner_thread==12 && auxiliary.is_current && data.amcl_unconfirmed_drawable);
     bindFails=false;OPENHARMONY_GLES_RestorePreviousBinding(&device,1,data.last_context);
-    CHECK(current==&window && data.owner_thread==12 && auxiliary.owner_thread==0);
+    CHECK(current==&window && data.owner_thread==12 && auxiliary.owner_thread==0 && !data.amcl_unconfirmed_drawable);
     OPENHARMONY_AMCL_CommitCurrentCache(&device,&other,auxiliary.last_context);
     CHECK(current==&other && data.owner_thread==0 && auxiliary.owner_thread==12);
     std::puts("SDL failed/successful release, cross-thread surface/resize handoff and window switching PASS");

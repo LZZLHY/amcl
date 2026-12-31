@@ -976,7 +976,9 @@ export struct SettingsTab {
       { value: 'official', title: '源站', description: '仅 Mojang 官方来源，可经过 AMCL 网关', enabled: true }];
     if (kind === 'jdk-source') {
       const sources: SettingsChoice[] = [
-        { value: 'auto', title: '自动', description: '源站与镜像实际竞速，按当前线路选择', enabled: true },
+        // 自动档的提示与当前渠道和已确认开关一致，手动来源仍由玩家选择。
+        { value: 'auto', title: '自动', description: this.jdkWebEnabled && DistributionPolicy.allowPublisherServices()
+          ? '优先从 AMCL 官网下载，失败后尝试 GitHub' : '按当前线路选择源站或镜像', enabled: true },
         { value: 'github', title: '源站', description: '仅 GitHub 官方来源，可经过 AMCL 网关', enabled: true },
         { value: 'gitee', title: 'Gitee', description: '使用 Gitee 分卷', enabled: true },
         { value: 'mirror', title: '镜像', description: '使用 GitHub 加速代理', enabled: true }];
@@ -1453,7 +1455,8 @@ export struct SettingsTab {
   }
   @Builder
   private OverviewSupport_() {
-    SettingsValueRow({ title: '软件更新', description: DistributionPolicy.isStore() ? '应用版本与应用市场更新' : '更新通道与华为开发者账号',
+    SettingsValueRow({ title: '软件更新', description: DistributionPolicy.isStore() ? '应用版本与应用市场更新' :
+      (DistributionPolicy.isDesktopInstaller() ? '电脑直装版与官网更新' : '更新通道与华为开发者账号'),
       showIcon: true, icon: AppIconName.Refresh, value: this.hasUpdate && !DistributionPolicy.isStore() ? '有新版本' : '',
       actionValue: true, theme: this.theme, controlId: 'settings-software-update',
       onAction: (): void => { this.openPage_('pages/SoftwareUpdatePage'); } });
@@ -1760,8 +1763,8 @@ export struct SettingsTab {
         onLayout: (): void => { this.locateItem_('jdk-source'); }, onAction: (): void => { this.openSheet_('jdk-source'); } });
       if (DistributionPolicy.allowPublisherServices()) {
         SettingsDivider({ theme: this.theme });
-        // 与加速时允许使用的同构建缓存分开，开关只控制独立 JDK 来源。
-        SettingsToggleRow({ title: '使用 AMCL 的 JDK 下载服务', description: '关闭加速后，可将 AMCL 服务器选为 JDK 下载源',
+        // 关闭后自动下载和网关缓存均不再请求官网 JDK 文件。
+        SettingsToggleRow({ title: '使用 AMCL 的 JDK 下载服务', description: '自动模式优先使用官网，关闭后不使用官网 JDK 源',
           value: this.jdkWebEnabled, theme: this.theme, controlId: 'settings-item-jdk-web', highlighted: this.highlightedItem === 'jdk-web',
           onLayout: (): void => { this.locateItem_('jdk-web'); }, onChange: (value: boolean): void => { this.onJdkWebChange(value); } });
       }

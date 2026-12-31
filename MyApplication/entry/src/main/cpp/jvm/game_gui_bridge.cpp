@@ -20,6 +20,7 @@ jclass helper=nullptr;
 jmethodID bindMethod=nullptr,pollMethod=nullptr,pollGuideMethod=nullptr,restoreMethod=nullptr,configureMethod=nullptr;
 // 缺少scoped恢复协议的旧JAR可继续只读观察，但绝不扩大成可取消的写能力。
 jmethodID scopedRestoreMethod=nullptr;
+jmethodID windowReadMethod=nullptr;
 bool guardedRestore=false;
 std::vector<std::string> names;
 bool bound=false;
@@ -66,6 +67,17 @@ jboolean JNICALL nativeTicketCurrent(JNIEnv*,jclass,jlong ticket) {
 jboolean JNICALL nativeRestoreBegin(JNIEnv*,jclass,jlong ticket) {
     return ticket>0 && ticket<=UINT32_MAX && amcl::gui::BeginRestore(static_cast<uint32_t>(ticket))?JNI_TRUE:JNI_FALSE;
 }
+// 游戏线程的确认只引用本次读取。过期样本不能写入新会话，也不从 JNI 直接操纵窗口或输入。
+jboolean JNICALL nativeWindowCurrent(JNIEnv*,jclass,jlong id) {
+    return id>0 && amcl::gui::ClientSizeCurrent(static_cast<uint64_t>(id)) ? JNI_TRUE : JNI_FALSE;
+}
+void JNICALL nativeWindowResult(JNIEnv*,jclass,jlong id,jint status,jint windowId,jint width,jint height,
+                                jint fbWidth,jint fbHeight,jint guiWidth,jint guiHeight) {
+    using Sample=amcl::window::ClientSizeSample;
+    if(id<=0 || status<Sample::Retry || status>Sample::Rejected)return;
+    amcl::gui::ReportClientSize(static_cast<uint64_t>(id),{status,static_cast<uint32_t>(windowId),
+        width,height,fbWidth,fbHeight,guiWidth,guiHeight});
+}
 bool prepare(JNIEnv* env) {
     if(helper) return true;
     jclass local=env->FindClass("com/amcl/launcher/GameGuiBridge");
@@ -89,6 +101,16 @@ bool prepare(JNIEnv* env) {
             {const_cast<char*>("nativeRestoreBegin"),const_cast<char*>("(J)Z"),reinterpret_cast<void*>(nativeRestoreBegin)}};
         guardedRestore=env->RegisterNatives(local,ports,2)==JNI_OK;
         if(clearException(env))guardedRestore=false;
+    }
+    // 旧启动器 JAR 可继续读取原有 GUI。新增端口单独注册，不能破坏既有的 GUI 恢复票据。
+    windowReadMethod=env->GetStaticMethodID(local,"readClientSize","(JJIIIZ)I");
+    if(clearException(env))windowReadMethod=nullptr;
+    if(windowReadMethod) {
+        JNINativeMethod ports[]{
+            {const_cast<char*>("nativeWindowCurrent"),const_cast<char*>("(J)Z"),reinterpret_cast<void*>(nativeWindowCurrent)},
+            {const_cast<char*>("nativeWindowResult"),const_cast<char*>("(JIIIIIIII)V"),reinterpret_cast<void*>(nativeWindowResult)}};
+        const jint rc=env->RegisterNatives(local,ports,2);
+        if(clearException(env) || rc!=JNI_OK)windowReadMethod=nullptr;
     }
     auto list=static_cast<jobjectArray>(env->CallStaticObjectMethod(local,candidates));
     if(clearException(env) || !list) { env->DeleteLocalRef(local); return false; }
@@ -179,6 +201,29 @@ void amcl::gui::PollOnWorker(const Request& request,double values[AMCL_GAME_GUI_
     if(!guardedRestore)values[9]=0;
     if(clearException(jni.env)) std::fill(values,values+AMCL_GAME_GUI_VALUE_COUNT,0.0);
     jni.env->DeleteLocalRef(array);
+}
+
+/** 首轮仅观察，调用返回不代表游戏已经消费。异步回读单独交给原窗口请求。 */
+void amcl::gui::ReadClientSizeOnWorker(const window::ClientSizeRequest& request) {
+    using Sample=window::ClientSizeSample;
+    std::lock_guard<std::mutex> lock(mutex);
+    Environment jni;
+    const auto finish=[&](int status){ ReportClientSize(request.id,{status}); };
+    if(!jni.env || !prepare(jni.env)){ finish(Sample::Retry); return; }
+    if(!windowReadMethod){ finish(Sample::Unsupported); return; }
+    // 此入口由持有真实基础版本的会话仅为 26.4.1 启用，旧版本不能被首次观察误配置。
+    jstring version=jni.env->NewStringUTF("26.4.1");
+    if(clearException(jni.env) || !version){ finish(Sample::Retry); return; }
+    const jboolean configured=jni.env->CallStaticBooleanMethod(helper,configureMethod,version);
+    jni.env->DeleteLocalRef(version);
+    if(clearException(jni.env) || !configured){ finish(Sample::Unsupported); return; }
+    discover(jni);
+    if(!bound || !ClientSizeCurrent(request.id)){ finish(Sample::Retry); return; }
+    const jint result=jni.env->CallStaticIntMethod(helper,windowReadMethod,static_cast<jlong>(request.id),
+        static_cast<jlong>(request.generation),request.width,request.height,static_cast<jint>(request.expectedWindow),
+        request.repair ? JNI_TRUE : JNI_FALSE);
+    if(clearException(jni.env) || result==0) finish(Sample::Retry);
+    else if(result<0) finish(Sample::Unsupported);
 }
 
 /**

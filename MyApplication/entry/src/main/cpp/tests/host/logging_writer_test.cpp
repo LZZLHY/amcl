@@ -358,10 +358,18 @@ int main(int argc, char** argv) {
         expect(evaluations == 1, "external failure arguments must be evaluated once");
         AMCL_LOG_E("TEST", "HOST_SIDE_EFFECT=%d", ++evaluations);
         expect(evaluations == 2, "host failure arguments must be evaluated once");
+        // 页面移交给会话后，两个进程的图形摘要仍应随启动活动导出，不能被分流到可选的渲染明细。
+        amclLogWriteFor(101, AMCL_LOG_LEVEL_WARN, "GameGraphics", "SESSION_FRAME_SUMMARY");
+        amclLogWriteFor(101, AMCL_LOG_LEVEL_WARN, "GraphicsRecovery", "RECOVERY_RESULT");
         amclExternalLogWrite(3, "GLFW_EGL", "EXTERNAL_FAILURE=%{public}d", 123);
         amclLogFlush();
         expect(readFile(dir + "/render/renderer.log").find("EXTERNAL_FAILURE=123") != std::string::npos, "external provider failed to reach host writer");
-        expect(readFile(dir + "/launcher/launcher-host.log").find("EXTERNAL_FAILURE") == std::string::npos, "optional render leaked into launcher");
+        const std::string activity = readFile(dir + "/launcher/launcher-host.log");
+        expect(activity.find("EXTERNAL_FAILURE") == std::string::npos, "optional render leaked into launcher");
+        for (const char* marker : {"SESSION_FRAME_SUMMARY", "RECOVERY_RESULT"}) {
+            expect(activity.find(marker) != std::string::npos, "activity lost graphics summary");
+            expect(readFile(dir + "/render/renderer.log").find(marker) == std::string::npos, "duplicated session summary in optional render log");
+        }
         // 同一 PID 再初始化不重写描述符（进程常量，只发布一次）。
         const std::string published = std::getenv("AMCL_LOG_SINK_V1") ? std::getenv("AMCL_LOG_SINK_V1") : "";
         expect(!published.empty(), "sink descriptor was not published by init");

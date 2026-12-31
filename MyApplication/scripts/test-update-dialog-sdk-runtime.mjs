@@ -61,7 +61,7 @@ function load(file,exportPage=false,layout){
  vm.runInNewContext(code,{...globals,exports,require(name){
   if(name.includes('UpdateDialogLayout'))return layout;
   if(name.includes('UpdateReminderPolicy'))return load('components/UpdateReminderPolicy.ts');
-  if(name.includes('commons/'))return{AppIconName:enumeration,APP_VERSION:'1.0.0',ThemeMode:{SYSTEM:0},resolveTheme:()=>({bgPrimary:'#fff'}),DistributionPolicy:{isStore:()=>storeProduct}};
+  if(name.includes('commons/'))return{AppIconName:enumeration,APP_VERSION:'1.0.0',ThemeMode:{SYSTEM:0},resolveTheme:()=>({bgPrimary:'#fff'}),DistributionPolicy:{isStore:()=>storeProduct,allowSideloadUpdates:()=>!storeProduct,isDesktopInstaller:()=>false}};
   // 旧路由新增主题依赖；这里显式隔离平台配置/偏好端口，首帧测试不冒称主题生命周期验收。
   if(name==='@ohos:app.ability.ConfigurationConstant')return{default:{ColorMode:{COLOR_MODE_DARK:0}}};
   if(name==='@ohos:window')return{default:{}};

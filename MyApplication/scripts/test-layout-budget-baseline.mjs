@@ -7,7 +7,11 @@ import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 // 独立克隆可显式传入另一份已核实旧生产commit，缺少该历史对象时git给出明确读取失败。
 const commit = execFileSync('git', ['rev-parse', process.argv[2] ?? 'f39fd0902f431e775d6db333da492a0199c25b6f'], { encoding: 'utf8' }).trim();
 const files = ['gamecontrol/src/main/ets/LayoutStore.ets', 'gamecontrol/src/main/ets/ControlLayout.ets'];
-const originals = Object.fromEntries(files.map(file => [file, execFileSync('git', ['show', commit + ':' + file], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })]));
+// 旧序列化器的预设、控制注入和布局预算也必须来自同一提交，禁止新模块混进旧样本。
+const legacyFiles = execFileSync('git', ['ls-tree','-r','--name-only',commit,'--','gamecontrol/src/main/ets'],
+  { encoding: 'utf8' }).split(/\r?\n/).filter(name=>name.endsWith('.ets'));
+assert.ok(files.every(name=>legacyFiles.includes(name)));
+const originals = Object.fromEntries(legacyFiles.map(file => [file, execFileSync('git', ['show', commit + ':' + file], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })]));
 function environment(overrides = {}) {
   const data = new Map();
   const preference = { get: async (key, fallback) => data.get(key) ?? fallback, getSync: (key, fallback) => data.get(key) ?? fallback,
@@ -34,7 +38,7 @@ const newUpperForRepeatedMinimum = 2 + countBound * (canonicalBytes + 256 + 1);
 // 名称最多256 UTF-8 bytes，使用最短旧名称估算额外最坏姓名增长，避免只测默认布局误认为容量上界。
 assert.ok(newUpperForRepeatedMinimum < 32 * 1024 * 1024);
 console.log(JSON.stringify({ evidence: 'legacy-production-serializer-budget', sourceCommit: commit,
-  sourceFiles: files, legacyMinimumBytes: legacyBytes, canonicalWithHotbarSystemAndIdentityBytes: canonicalBytes,
+  sourceFiles: legacyFiles, legacyMinimumBytes: legacyBytes, canonicalWithHotbarSystemAndIdentityBytes: canonicalBytes,
   repeatedMinimumCountAt16MiB: countBound, conservativeBytesWith256ByteNameAllowance: newUpperForRepeatedMinimum,
   legacyControls: serialized.controls.length, canonicalControls: normalized.controls.length,
   maxRssKiB: process.resourceUsage().maxRSS,

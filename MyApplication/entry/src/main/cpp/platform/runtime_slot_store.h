@@ -14,6 +14,16 @@ std::string CreateSlotStage(const std::string& destination, std::string& error);
 bool PublishSlotGeneration(const std::string& stage, const std::string& destination, std::string& error);
 bool DiscardSlotStage(const std::string& stage, std::string& error);
 std::string AcquireSlotGeneration(const std::string& directory, std::string& error);
+// 启动回执与真实读租约用同一个 PID/单调 id。结果交付缺失时按原句柄查证，不能借另一局的 rc。
+enum class LaunchDisposition { Unknown = 0, Preparing, Dispatching, Accepted, Rejected, RuntimeSpent };
+struct LaunchReceipt {
+    LaunchDisposition disposition = LaunchDisposition::Unknown;
+    int result = -1;
+    int runtime = 0;
+};
+bool BeginSlotLaunch(const std::string& handle);
+bool FinishSlotLaunch(const std::string& handle, int result, int runtimeState);
+LaunchReceipt ReadSlotLaunch(const std::string& handle);
 bool ReleaseSlotGeneration(const std::string& handle);
 bool RetireSlotGeneration(const std::string& directory, std::string& error);
 }

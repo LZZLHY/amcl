@@ -311,6 +311,27 @@ function aaProof(task,kind,safeToRelease){return{kind,safeToRelease,bmSubmitted:
  assert.equal(f.counters.dispatch,0);assert.equal(f.counters.prepare,0);ui.dispose();
  console.log('recover: background callback waits for real Ability/VM foreground guard then reconciles without install permission');
 }
+// 同一版本可能由另一种安装方式装入，不能覆盖本轮安装被撤销或明确失败的事实。
+for (const kind of ['bms-failure','revoked','pre-install-failed']) {
+ const task=pendingAaRecord(),f=await fixture({journal:task});
+ Object.assign(f.environment,{version:2,versionName:task.asset.versionName,uid:42,payload});
+ f.setObservation({...aaProof(task,kind,true),bmSubmitted:kind==='bms-failure'});
+ f.coordinator.setAbilityForeground(true);f.coordinator.recover(task.installId,task.restartNonce);await settle();
+ const result=f.coordinator.state();
+ assert.equal(result.installedIdentityVerified,true);
+ assert.equal(result.phase,'failed',kind);assert.equal(result.completion,undefined);
+ assert.equal(f.counters.complete,1);assert.equal(f.counters.planVerified??0,0);
+ assert.equal(f.counters.dispatch,0);assert.equal(f.counters.sign,0);
+}
+for (const change of [{code:1},{bmSubmitted:false},{nonce:'9'.repeat(32)}]) {
+ const task=pendingAaRecord(),f=await fixture({journal:task});
+ Object.assign(f.environment,{version:2,versionName:task.asset.versionName,uid:42,payload});
+ f.setObservation({...aaProof(task,'bms-success',true),...change});
+ f.coordinator.setAbilityForeground(true);f.coordinator.recover(task.installId,task.restartNonce);await settle();
+ assert.equal(f.coordinator.state().phase,'confirmation-pending');assert.equal(f.counters.complete,0);
+ assert.equal(f.counters.dispatch,0);
+}
+console.log('recover: observed target never upgrades conflicting, revoked or failed execution into a successful update');
 // BMS 成功也不能代替目标身份；逐项改变真实 bundle/resource 边界，唯一成功标志仍由 confirms 设置。
 {
  for(const facts of [{version:1,uid:42,payload},{version:2,uid:43,payload},{version:2,uid:42,payload:'wrong'}]){
@@ -372,6 +393,90 @@ function aaProof(task,kind,safeToRelease){return{kind,safeToRelease,bmSubmitted:
  assert.equal(unconfirmed.counters.complete,0);assert.equal(unconfirmed.counters.dispatch,0);
  console.log('recover: repair 1000687 closes original 1000686 only with persisted genuine identity and original BMS proof; no identity rewrite or second dispatch');
 }
+// 复现升级时已有完整签名库、没有草稿、原签名域密钥缺失。仅平台身份与云端回包由夹具提供。
+for(const mode of ['identifier','template','mismatched-profile','no-identity','unavailable','expired']){
+ const f=await fixture(mode==='mismatched-profile'?{profileIdentifier:'different'}:
+  mode==='expired'?{account:'expired'}:{});
+ const root='/sandbox/sideload-update',file=root+'/signing-vault.json';
+ const old=f.kitfs.readTextSync(file);
+ if(mode==='unavailable')f.faults.keyQuery=true;
+ else f.loseSigningKey();
+ if(mode==='template')f.faults.signingTemplate=true;
+ if(mode==='no-identity')f.environment.identifier='';
+ const view=f.render();
+ if(mode==='template'||mode==='identifier'){
+  await boundedBoundary(snapshotReached(f.coordinator,s=>s.phase==='installing'&&!s.finishing),f,'签名域恢复后派发');
+  assert.equal(f.counters.signingKeyCreated,1);assert.equal(f.counters.sign,1);assert.equal(f.counters.dispatch,1);
+  assert.equal(f.counters.keyRestores??0,mode==='template'?1:0);
+  assert.equal(f.counters.keygen,mode==='template'?0:1);
+  assert.equal(f.counters.materialOrigin,mode==='template'?'imported':'cloud-bound');
+  assert.equal(f.kitfs.listFileSync(root).filter(n=>n.includes('.lost-key-')||n.includes('.retired-')).length,0);
+  assert(!f.kitfs.accessSync(root+'/signing-key-loss.json'));
+  assert.notEqual(f.kitfs.readTextSync(file),old);assert.equal(f.vault.preparationPending(),false);
+  assert.equal((await f.vault.readProof()).origin,f.counters.materialOrigin);
+ }else{
+  if(mode==='expired')await boundedBoundary(snapshotReached(f.coordinator,s=>s.needsLogin),f,'等待当前身份授权');
+  else await boundedBoundary(snapshotReached(f.coordinator,s=>!s.working&&s.signingIssue!==''),f,'缺钥保护失败');
+  assert.equal(f.counters.signingKeyCreated??0,0);assert.equal(f.counters.dispatch,0);assert.equal(f.counters.sign,0);
+  assert.equal(f.kitfs.readTextSync(file),old);
+  if(mode==='mismatched-profile'||mode==='no-identity')assert.equal(view.signingIssue,'identity');
+  if(mode==='no-identity'||mode==='expired')assert.equal(f.counters.keygen,0);
+ }
+ view.dispose();
+}
+console.log('PASS 原签名域缺钥，经模板或官方同标识恢复，身份不匹配、未授权和系统错误不派发');
+
+// 不能用遗留结果、别的签名材料或另一个载荷的成功来清理原密文。
+for(const mode of ['successful','renewed','failed','noSignedReceipt','foreignPayload','foreignRevision','cancel']){
+ const f=await fixture({delaySign:true,signFailure:mode==='failed',materialFailureCount:mode==='renewed'?1:0});f.loseSigningKey();
+ const root='/sandbox/sideload-update',residue=()=>f.kitfs.listFileSync(root).filter(n=>n.startsWith('signing-vault.json.lost-key-'));
+ const old=f.kitfs.readTextSync(root+'/signing-vault.json');f.faults[mode]=true;
+ const ui=f.render();await boundedBoundary(counterReached(f.counters,'sign',1),f,'签名等待');
+ assert.equal(residue().length,1);assert.equal(f.kitfs.readTextSync(root+'/'+residue()[0]),old);
+ assert(f.kitfs.accessSync(root+'/signing-key-loss.json'));
+ if(mode==='cancel')ui.cancel();
+ f.signGate.resolve();
+ if(mode==='successful'||mode==='renewed'){
+  await boundedBoundary(snapshotReached(f.coordinator,s=>s.phase==='installing'&&!s.finishing),f,'签名成功并完成清理');
+  assert.equal(f.counters.dispatch,1);assert.equal(residue().length,0);assert(!f.kitfs.accessSync(root+'/signing-key-loss.json'));
+ }else{
+  await boundedBoundary(snapshotReached(f.coordinator,s=>!s.working&&!s.finishing&&['failed','cancelled'].includes(s.phase)),f,'失败保护');
+  assert.equal(f.counters.dispatch,0);assert.equal(residue().length,1);assert.equal(f.kitfs.readTextSync(root+'/'+residue()[0]),old);
+ }
+ ui.dispose();
+}
+console.log('PASS real signer wait, cancelled, wrong revision, missing response, wrong payload and post-verify cleanup');
+
+// 平板真实顺序：已下载、原签名密钥无法使用、需新证书。额度满不重发，响应丢失只允许查同名记录。
+for(const mode of ['quota','late-visible','late-invisible']){
+ const f=await fixture();f.loseSigningKey();f.faults.certificateReply=mode;
+ const old=f.kitfs.readTextSync('/sandbox/sideload-update/signing-vault.json');
+ const ui=f.render();
+ if(mode==='late-visible'){
+  await boundedBoundary(snapshotReached(f.coordinator,s=>s.phase==='installing'&&!s.finishing),f,'列表出现本次申请');
+  assert.equal(f.counters.dispatch,1);assert.equal(f.counters.sign,1);
+ }else{
+  await boundedBoundary(snapshotReached(f.coordinator,s=>!s.working&&s.signingIssue!==''),f,'满额或结果未核实');
+  assert.equal(ui.phase,'failed');assert.equal(ui.signingIssue,mode==='quota'?'quota':'response');
+  assert.equal(ui.accountReady,true);assert.equal(ui.needsLogin,false);
+  assert.equal(f.counters.dispatch,0);assert.equal(f.counters.sign,0);assert.equal(f.counters.signingKeyCreated??0,0);
+  assert.equal(f.kitfs.readTextSync('/sandbox/sideload-update/signing-vault.json'),old);
+  const saved=JSON.parse(f.kitfs.readTextSync('/sandbox/sideload-update/transaction.json'));
+  assert.equal(saved.phase,'failed');assert.equal(saved.failedPhase,'preparing-material');assert.equal(saved.recoveryAction,'retry');
+  assert.match(saved.error,mode==='quota'?/证书数量已达上限/:/申请结果尚未确认/);
+  assert(f.kitfs.accessSync(saved.unsignedPath));assert(f.kitfs.accessSync('/sandbox/sideload-update/signing-recovery/signing-draft.json'));
+  if(mode==='quota'){
+   // 名额恢复后明确重试，复用同一份加密请求草稿和已验证原件。
+   f.faults.certificateReply='late-visible';ui.start();
+   await boundedBoundary(snapshotReached(f.coordinator,s=>s.phase==='installing'&&!s.finishing),f,'额度恢复后继续');
+   assert.equal(f.counters.dispatch,1);assert.equal(f.counters.sign,1);
+  }
+ }
+ assert.equal(f.counters.keygen,1);assert.equal(f.counters.certificateRequests,mode==='quota'?2:1);
+ assert.equal(f.counters.download,1);ui.dispose();
+}
+console.log('PASS persistent preparation stage, no quota retry, delayed certificate lookup, same draft after explicit retry');
+
 /** 可选应用查询失败/空列表不再阻止调试Profile；实际签发返回的身份才决定能否继续。 */
 for(const options of [{applicationResponse:{appInfos:[]}}, {applicationResponse:{}},
  {applicationResponse:{appInfos:[{appId:6918724721415458464}]}}, {signingLookupFailure:'service'}, {signingLookupFailure:'permission'}]){
@@ -447,3 +552,75 @@ for(const options of [{transientSigningFailures:1},{materialFailureCount:1}]){
  assert.doesNotMatch(ui.message,/导入|文件|原安装账号/);ui.dispose();
 }
 console.log('sideload-coordinator: automatic service retry, bounded same-key renewal, no transient failure UI and single install dispatch passed');
+
+// 从真实 ViewModel 的重试入口进入。服务持续缺项时，计时、关闭页面再打开均不能自动重发。
+for(const showLate of [true,false]){
+ const f=await fixture();f.loseSigningKey();f.faults.certificateReply='accepted';
+ const ui=f.render();
+ const failed=()=>boundedBoundary(snapshotReached(f.coordinator,s=>!s.working&&s.phase==='failed'&&s.signingIssue==='response'),f,'等待受理结果');
+ await failed();assert.equal(f.counters.certificateRequests,1);
+ ui.start();await failed();assert.match(ui.message,/已受理/);
+ f.faults.clockStep=360000;
+ ui.start();await failed();assert.match(ui.message,/重试更新/);assert.equal(f.counters.certificateRequests,1);
+ ui.dispose();const next=f.render();await failed();assert.equal(f.counters.certificateRequests,1);
+ assert.match(next.message,/重试更新/);
+ if(showLate)f.revealCreatedCertificate();
+ f.faults.certificateReply='late-visible';
+ next.start();
+ await boundedBoundary(snapshotReached(f.coordinator,s=>s.phase==='installing'&&!s.finishing),f,'已受理但消失的申请在提示后手动重试');
+ assert.equal(f.counters.certificateRequests,showLate?1:2);
+ assert.equal(f.counters.dispatch,1);assert.equal(f.counters.sign,1);
+ next.dispose();
+}
+
+// HUKS 已完成生成，刚准备写第二份交接记录时失败。真实 UI 逐轮重试，未确认前不能再次写云端。
+{
+ const f=await fixture();f.loseSigningKey();f.faults.matchCachedCert=true;
+ const rename=f.kitfs.renameSync;let writes=0;
+ f.kitfs.renameSync=(a,b)=>{
+  if(b.endsWith('/signing-key-loss.json')&&++writes===2)throw Error('fixture: storage full');
+  rename(a,b);
+ };
+ const view=f.render();
+ const paused=()=>boundedBoundary(snapshotReached(f.coordinator,s=>!s.working&&s.signingIssue!==''),f,'等待交接确认');
+ await paused();assert.equal(writes,2);assert.equal(f.counters.dispatch,0);
+ const first=f.counters.certificateCreates??0;
+ view.start();await paused();assert.match(view.message,/重试更新/);
+ assert.equal(f.counters.dispatch,0);assert.equal(f.counters.certificateCreates??0,first);
+ view.start();
+ await boundedBoundary(snapshotReached(f.coordinator,s=>s.phase==='installing'&&!s.finishing),f,'确认中断交接后签名');
+ assert.equal(f.counters.keygen,1);assert.equal(f.counters.signingKeyCreated,1);assert.equal(f.counters.dispatch,1);
+ assert.equal(f.counters.certificateCreates??0,first);assert.equal(f.counters.sign,1);
+ view.dispose();
+}
+console.log('PASS 仅在原失败提示后恢复交接，证书迟到时优先复用，同一轮只派发一次');
+
+// 全新安装时下载和账号先完成，HDC 在最后才失去系统信任。必须直接检查订阅者，
+// 不能用随后主动读取 coordinator.snapshot() 掩盖 UI 留在旧“正在检查”快照的回归。
+{
+ const f=await fixture({delayConnect:true,usableSigningJdks:[]}),ui=f.render();
+ await settle();
+ assert.equal(f.coordinator.state().phase,'downloaded');assert(ui.checking);assert.equal(f.counters.sign,0);
+ f.connectionGate.resolve(Promise.reject(Error('尚未完成调试连接验证，请允许设备上的调试提示后重新检查')));
+ await settle();
+ assert.equal(ui.checking,false);assert.equal(ui.connectionRetry,true);
+ assert.equal(f.counters.download,1);assert.equal(f.counters.dispatch,0);
+ assert(f.diagnostics.some(x=>x.msg.includes('stage=device result=blocked')));
+ ui.dispose();f.coordinator.setAbilityForeground(false);
+}
+console.log('PASS delayed trust: retry published after download, no stale spinner or second dispatch');
+
+// 明确拒绝与等待超时都要回收本轮私有连接，保留原件，日志只记录固定原因和系统码。
+for(const status of ['refused','timeout']){
+ const f=await fixture({delayConnect:true,usableSigningJdks:[]}),ui=f.render();
+ await settle();
+ const before=f.counters.closeSettled;
+ f.coordinator.connection.trustResult=status;
+ f.connectionGate.resolve(Promise.reject(Error(status==='refused'?'系统未授权本次连接（E000003）':'等待超时')));
+ await settle();
+ assert.equal(ui.checking,false);assert.equal(ui.connectionRetry,true);
+ assert.equal(f.counters.closeSettled,before+1);
+ assert.equal(f.counters.download,1);assert.equal(f.counters.dispatch,0);
+ assert(f.diagnostics.some(x=>x.msg.includes('stage=device result='+status+' value='+(status==='refused'?3:2))));
+ ui.dispose();f.coordinator.setAbilityForeground(false);
+}

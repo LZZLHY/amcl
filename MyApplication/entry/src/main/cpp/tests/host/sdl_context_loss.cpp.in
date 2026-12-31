@@ -4,6 +4,34 @@
 #include <cstdio>
 #include <iostream>
 #include <string>
+#include <cstddef>
+#include <cstring>
+#define _Thread_local thread_local
+#include <thread>
+#define SDL_strtoull std::strtoull
+#define SDLCALL
+using Uint32=uint32_t;using EGLSurface=void*;using EGLContext=void*;using Uint64=uint64_t;
+#define SDL_PRIu64 "llu"
+#define EGL_DRAW 0x3059
+#define EGL_READ 0x305a
+#define EGL_WIDTH 0x3057
+#define EGL_HEIGHT 0x3056
+#define EGL_DEFAULT_DISPLAY nullptr
+#define SDL_strcmp std::strcmp
+#define SDL_LogWarn(...) logWarnings++
+#define SDL_LogInfo(...) logInfo++
+#include "@REVIEW_HEADER@"
+struct Owner { uint64_t token = 0, generation = 0; void* native_window = nullptr; };
+const AmclDrawableReviewV1* AMCL_PresentationReview(Owner*) { return nullptr; }
+struct AmclGraphicsRuntimeV1 {
+    size_t structSize=0;const char* profile="nativegl";void* (*eglProc)(const char*)=nullptr;
+    Uint64 (*presentSequence)()=nullptr;void* reserveContext=nullptr;
+};
+struct EglApi {void* egl_display=nullptr;EGLSurface (*eglGetCurrentSurface)(int)=nullptr;
+    bool (*eglQuerySurface)(void*,void*,int,int*)=nullptr;int (*eglGetError)()=nullptr;};
+struct AMCL_GraphicsObserverV1 {void(*fatal)(const char*,uint32_t,uint64_t);void(*swapped)(const char*,Uint64,int,uint32_t);void(*presented)(const char*)=nullptr;};
+int logWarnings=0,logInfo=0;
+
 using SDL_GLContext=void*;using SDL_WindowID=int;using EGLint=int;
 #define OPENHARMONY_SURFACE_READY 1
 #define OPENHARMONY_SURFACE_LOST 2
@@ -27,17 +55,30 @@ using SDL_GLContext=void*;using SDL_WindowID=int;using EGLint=int;
 struct SDL_WindowData {
     bool is_current=true;int owner_thread=11;SDL_GLContext last_context=reinterpret_cast<void*>(3);
     int surface_state=1;bool amcl_surface_suspended=false;void* egl_surface=reinterpret_cast<void*>(2);
-    int pending_width=0,role=0;uint64_t amcl_generation=17;
+    int pending_width=0,pending_height=0,role=0,egl_config_id=2;uint64_t amcl_generation=17;
+    bool amcl_last_swap_presented=false;Owner presentation;
+    int has_swap_interval=0,swap_interval=0;
+    Uint64 amcl_drawable_revision=0,amcl_frame_attempts=0,amcl_frame_skips=0;
+    bool amcl_unconfirmed_drawable=false,amcl_waiting_for_redraw=false,amcl_swap_rebuilt=false,amcl_swap_rebound=false;
+    Uint64 amcl_probe_copy=0;
+    SDL_GLContext amcl_resume_context=nullptr;int amcl_resume_thread=0;
+    void* native_xcomponent=nullptr;bool amcl_recovery_in_progress=false;
 };
 struct SDL_Window {SDL_WindowData* internal;int id=1;int flags=SDL_WINDOW_OPENGL;};
-struct SDL_VideoData {bool renderer_fatal=false;int makecurrent_fail=0,makecurrent_ok=0;};
+struct SDL_VideoData {
+    bool renderer_fatal=false;int makecurrent_fail=0,makecurrent_ok=0;
+    int swap_fail=0,swap_ok=0,presented_notify=0,presented_swap_success=0,interval_replay_ok=0,interval_replay_fail=0;
+    bool desired_swap_interval_valid=false;int desired_swap_interval=0;
+    void* (*amcl_nativegl_context)()=nullptr;
+};
 struct SDL_VideoDevice {
     SDL_Window* current_glwin=nullptr;SDL_GLContext current_glctx=nullptr;
     int current_glwin_tls=1,current_glctx_tls=2;SDL_VideoData* internal;
-    bool gl_allow_no_surface=false;
+    bool gl_allow_no_surface=false;EglApi* egl_data=nullptr;
+    bool (*GL_SwapWindow)(SDL_VideoDevice*,SDL_Window*)=nullptr;
     bool (*GL_MakeCurrent)(SDL_VideoDevice*,SDL_Window*,SDL_GLContext)=nullptr;
 };
-struct AMCL_GraphicsObserverV1 {void(*fatal)(const char*,uint32_t,uint64_t);};
+
 SDL_Window* current=nullptr;SDL_Window* live=nullptr;SDL_GLContext currentContext=nullptr;
 SDL_VideoDevice* deviceOwner=nullptr;
 SDL_VideoDevice* _this=nullptr;
@@ -48,15 +89,33 @@ uint32_t firstCode=0;uint64_t firstGeneration=0;std::string firstStage;
 void recordFatal(const char* stage,uint32_t code,uint64_t generation){
     if(fatalCalls++==0){firstCode=code;firstGeneration=generation;firstStage=stage;}
 }
-AMCL_GraphicsObserverV1 observer{recordFatal};
+// 注册先回调初值，后续通知在写入当前线程执行。观察者可在交换完成后同步销毁窗口。
+bool destroyOnSwap=false;
+using HintFn=void(*)(void*,const char*,const char*,const char*);
+HintFn sampleHook=nullptr;
+void submitSample(int id,unsigned copy){
+    CHECK(sampleHook);
+    const std::string text=std::to_string((Uint64(id)<<32)|copy);
+    sampleHook(nullptr,"AMCL.frameProbe.copy","",text.c_str());
+}
+bool SDL_AddHintCallback(const char* key,HintFn fn,void* user){
+    CHECK(!std::strcmp(key,"AMCL.frameProbe.copy") && !user);
+    sampleHook=fn;const char *old="4294967303";
+    fn(user,key,old,old);return true;
+}
+int reportedSwaps=0,reportedFailures=0;
+void recordSwap(const char*,Uint64,int success,uint32_t){++reportedSwaps;if(!success)++reportedFailures;
+    if(destroyOnSwap && live){live->internal=nullptr;live=nullptr;}}
+AMCL_GraphicsObserverV1 observer{recordFatal,recordSwap};
 const AMCL_GraphicsObserverV1* AMCL_GraphicsObserver(){return &observer;}
 SDL_Window* SDL_GL_GetCurrentWindow(){return current;}
 SDL_GLContext SDL_GL_GetCurrentContext(){return currentContext;}
 SDL_Window* SDL_GetWindowFromID(int id){return live&&live->id==id?live:nullptr;}
 SDL_VideoDevice* SDL_GetVideoDevice(){return deviceOwner;}
-int SDL_GetCurrentThreadID(){return 11;}
+thread_local int threadId=11;
+int SDL_GetCurrentThreadID(){return threadId;}
 void SDL_SetTLS(int* key,void* value,void*){if(*key==1)current=static_cast<SDL_Window*>(value);else currentContext=value;}
-bool SDL_SetError(const char*){return false;}
+bool SDL_SetError(const char*,...){return false;}
 bool SDL_UninitializedVideo(){return false;}
 const char* SDL_GetError(){return "injected EGL context loss";}
 void SDL_LogError(int,const char*,...){}
@@ -64,17 +123,62 @@ void OPENHARMONY_AMCL_RequestRendererRestart(){restartRequired=true;}
 void SDL_SendWindowEvent(SDL_Window* window,int,int,int){++closeCalls;if(destroyOnClose){window->internal=nullptr;live=nullptr;}}
 void OPENHARMONY_AMCL_UpdatePresentedForeground(){}
 bool OPENHARMONY_ApplyPendingAuxiliaryResize(SDL_VideoDevice*,SDL_Window*,SDL_GLContext){return true;}
-bool OPENHARMONY_AMCL_PreparePresentedWindow(SDL_VideoDevice*,SDL_Window*,SDL_GLContext,bool){return true;}
-bool OPENHARMONY_GLES_ReplaySwapInterval(SDL_VideoDevice*,SDL_Window*,bool){return true;}
-bool SDL_EGL_MakeCurrentWithError(SDL_VideoDevice*,void*,SDL_GLContext context,EGLint* error){
+// 仅替换宿主窗口和 EGL 边界。强制恢复沿用旧的句柄数值，模拟驱动立即复用地址。
+bool replaceOnPrepare=false,deferPrepare=false,intervalFails=false,repairIgnored=false;
+int replacements=0,intervalCalls=0,swapCalls=0,notifies=0,staleSwaps=0,drawRevision=0;
+int nextSwapError=EGL_SUCCESS,queries=0;EGLContext realContext=nullptr;EGLSurface drawSurface=nullptr;
+EGLContext getContext(){++queries;return realContext;}
+bool splitRead = false;
+EGLSurface getSurface(int which){++queries;return which==EGL_READ && splitRead ? nullptr : drawSurface;}
+void* eglLookup(const char*){return reinterpret_cast<void*>(getContext);}
+AmclGraphicsRuntimeV1 runtime{sizeof(AmclGraphicsRuntimeV1),"nativegl",eglLookup};
+const AmclGraphicsRuntimeV1* AMCL_GraphicsRuntime(){return &runtime;}
+bool AMCL_GraphicsSamplingEnabled(const AMCL_GraphicsObserverV1*){return false;}
+Uint64 SDL_GetTicksNS(){return 0;}
+int AMCL_PresentationGeometryFlags(Owner*){return 0;}
+void AMCL_PresentationGeometryCheckpoint(Owner*){}
+void AMCL_PresentationObserveDrawable(Owner*,int,int,int){}
+void OPENHARMONY_AMCL_NotifyFramePresented(){++notifies;}
+bool SDL_EGL_LoadLibrary(SDL_VideoDevice*,const char*,void*){return true;}
+bool SDL_EGL_SwapBuffersWithError(SDL_VideoDevice*,void* surface,int* error){
+    ++swapCalls; *error=nextSwapError;nextSwapError=EGL_SUCCESS;
+    if(*error!=EGL_SUCCESS)return false;
+    if(drawRevision!=replacements || drawSurface!=surface)++staleSwaps;
+    return true;
+}
+@COMMIT_DRAWABLE@
+bool OPENHARMONY_AMCL_PreparePresentedWindow(SDL_VideoDevice*,SDL_Window* w,SDL_GLContext ctx,bool force){
+    if(deferPrepare){w->internal->amcl_surface_suspended=true;w->internal->surface_state=OPENHARMONY_SURFACE_RECREATE_PENDING;return false;}
+    w->internal->amcl_surface_suspended=false;w->internal->surface_state=OPENHARMONY_SURFACE_READY;
+    if(force||replaceOnPrepare){
+        ++replacements;replaceOnPrepare=false;
+        OPENHARMONY_AMCL_CommitRecoveredDrawable(w->internal,w->internal->egl_surface,w->internal->amcl_generation,ctx);
+        realContext=ctx;drawSurface=w->internal->egl_surface;
+    }
+    return true;
+}
+bool SDL_EGL_SetSwapIntervalWithError(SDL_VideoDevice*,int,int* error){
+    ++intervalCalls;*error=intervalFails?EGL_BAD_SURFACE:EGL_SUCCESS;return !intervalFails;
+}
+bool SDL_EGL_SetSwapInterval(SDL_VideoDevice* dev,int x){int e;return SDL_EGL_SetSwapIntervalWithError(dev,x,&e);}
+bool SDL_EGL_GetSwapInterval(SDL_VideoDevice*,int* out){*out=0;return true;}
+void SDL_ClearError(){}
+bool SDL_GL_MakeCurrent(SDL_Window*,SDL_GLContext);
+bool OPENHARMONY_GLES_MakeCurrent(SDL_VideoDevice*,SDL_Window*,SDL_GLContext);
+
+
+bool SDL_EGL_MakeCurrentWithError(SDL_VideoDevice*,void* surface,SDL_GLContext context,EGLint* error){
     ++driverCalls;*error=driverFails?driverError:EGL_SUCCESS;
-    if(driverFails)return false;currentContext=context;return true;
+    if(driverFails)return false;if(!repairIgnored){realContext=context;drawSurface=surface;}return true;
 }
 bool SDL_EGL_MakeCurrent(SDL_VideoDevice* device,void* surface,SDL_GLContext context){
     EGLint error;return SDL_EGL_MakeCurrentWithError(device,surface,context,&error);
 }
+// 生产方法原文由现有配方抽取器注入。
 @PRODUCTION@
+@FRAME_TESTS@
 int main(){
+    checkDelivery();
     for(int scenario=0;scenario<4;++scenario){
         SDL_WindowData data;data.role=scenario==1?OPENHARMONY_WINDOW_AUXILIARY_PBUFFER:OPENHARMONY_WINDOW_PRESENTED;
         SDL_Window window{&data,1};SDL_VideoData video;SDL_VideoDevice device;device.internal=&video;

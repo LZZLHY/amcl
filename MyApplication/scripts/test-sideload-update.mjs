@@ -21,6 +21,8 @@ function load(path, modules = {}, platform = {}) {
 }
 const models = load('update/src/main/ets/SideloadUpdateModels.ets');
 const signingErrors = load('entry/src/main/ets/sideload/SigningPreparationError.ets');
+// 授权服务与证书恢复共用正式的响应校验逻辑，避免宿主夹具把无效回包当成成功。
+const signingResponse = load('entry/src/main/ets/sideload/SigningServiceResponse.ets');
 // 更新资产与事务已共用运行时要求校验；加载真实纯业务实现，平台替身不能把声明校验变成恒真。
 const runtimeRequirements = load('commons/src/main/ets/common/RuntimeRequirementPolicy.ets');
 // 模拟真机重复mkdir的EEXIST：保险库与事务服务共用目录时只能创建一次。
@@ -125,7 +127,7 @@ function authSession(saved, responses) {
       async read() { if (data.saved instanceof Error) throw data.saved; return data.saved; }
       async save(value, current) { if (current()) { data.saved = value; data.writes++; } }
     } },
-    './SigningPreparationError': signingErrors,
+    './SigningPreparationError': signingErrors, './SigningServiceResponse': signingResponse,
   }, {
     // 有界重试仍由生产服务决定。宿主调度记录请求的延时，无需实际等待。
     setTimeout(callback, delay) { data.delays.push(delay); return setImmediate(callback); }, clearTimeout: clearImmediate,
@@ -184,8 +186,12 @@ console.log('sideload-update: official login refresh, empty/rejected credentials
       ({ name: 'com.amcl.launcher', signatureInfo: { appId: 'installed-key', appIdentifier: 'installed-app' } }) } },
     '@kit.NetworkKit': { http: { RequestMethod: { GET: 'GET' } } }, '@kit.ArkTS': {}, '@kit.CoreFileKit': {},
     '@kit.CryptoArchitectureKit': {}, 'libentry.so': {}, './DeveloperAuthSession': authSession(undefined, []).auth,
-    './SigningVault': {}, './SideloadFiles': {}, './SigningPreparationError': signingErrors, commons: {},
+    './SigningVault': {}, './SideloadFiles': {}, './SigningPreparationError': signingErrors, './SigningServiceResponse': signingResponse, commons: {},
   };
+  // 过期授权必须在访问原生签名或写入草稿前终止，使用当前签名服务接口核验这个边界。
+  let nativeCalls = 0;
+  modules['libentry.so'] = {default:{sideloadSigningRequest:async()=>{nativeCalls++;throw Error('unexpected signing');}}};
+  modules['./NativeSigning'] = load('entry/src/main/ets/sideload/NativeSigning.ets', modules);
   modules['./OriginalSigningRecovery'] = load('entry/src/main/ets/sideload/OriginalSigningRecovery.ets', modules);
   const { DeveloperSigningService: signing } = load('entry/src/main/ets/sideload/DeveloperSigningService.ets', modules);
   const auth = { teamIds: () => ['team'], preferredTeamId: () => 'team', async request(path, method) {
@@ -193,7 +199,8 @@ console.log('sideload-update: official login refresh, empty/rejected credentials
   } };
   const vault = { readDraft: async () => ({ appIdentifier: 'installed-app', teamId: 'team', originalAppId: 'different-key' }),
     saveDraft: async () => { assert.fail('过期授权不能保存签名草稿'); } };
-  await assert.rejects(signing.prepare({}, auth, vault, 'A'.repeat(64), '', '', '', () => {}), /华为登录已过期/);
+  await assert.rejects(signing.prepare({}, auth, vault, 'A'.repeat(64), () => {}), /华为登录已过期/);
+  assert.equal(nativeCalls, 0);
   assert.equal(requests.length, 1); assert.equal(requests[0].method, 'GET');
   assert.match(requests[0].path, /\/manage\/app\/brief-info\/list\?packageNames=com\.amcl\.launcher$/);
   assert.throws(() => signing.find([{ id: 'same' }, { id: 'same' }], 'id', 'same'), /重复记录/);

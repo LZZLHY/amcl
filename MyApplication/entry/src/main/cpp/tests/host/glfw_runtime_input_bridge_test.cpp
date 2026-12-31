@@ -149,6 +149,7 @@ struct Harness {
     double lastCursorY = 0.0;
     std::vector<unsigned int> chars;
     std::vector<std::pair<int,int>> rawHighKeyEdges;
+    std::vector<std::pair<int,int>> discardedKeyEdges;
     int expectedLeftShift = -1;
     // 真实legacy回调中触发Hide或Hide→Show，模拟GLFW的同步用户回调重入。
     int activationReentry = 0;
@@ -187,6 +188,13 @@ struct Harness {
                             const GlfwAggregateKeyEvent& event) {
         auto& self = *static_cast<Harness*>(context);
         const bool pressed = event.action != GlfwAggregateAction::kRelease;
+        // 与 dispatchAggregateKey 的轮询范围一致。原始 ABI 允许 512，窗口只有 0 到 511。
+        // 拒绝时归还原票，避免调用者把未写过的键误认成已生效的边沿。
+        if (event.key < 0 || static_cast<size_t>(event.key) >= self.keys.size()) {
+            self.discardedKeyEdges.emplace_back(event.key, static_cast<int>(event.action));
+            self.aggregate.Complete(event.receipt, AMCL_CONTROL_DISCARDED);
+            return;
+        }
         self.keys[static_cast<size_t>(event.key)] = pressed ? 1 : 0;
         self.committedBeforeCallback &=
             self.aggregate.IsKeyPressed(event.key) == pressed;
@@ -238,7 +246,7 @@ struct Harness {
     static void LegacyKey(void* context, int key, int scanCode,
                           int action, int modifiers) {
         auto& self = *static_cast<Harness*>(context);
-        // 511/512的原始legacy ABI边沿照常接收；末级GLFW标准polling范围另由aggregate判断。
+        // 511/512的原始legacy ABI边沿照常接收；末级窗口只接收可查询的键位。
         if(key==511||key==512) self.rawHighKeyEdges.emplace_back(key,action);
         self.aggregate.SubmitKey(
             GlfwSourcePlane::kLegacy, key, scanCode,
@@ -2442,7 +2450,10 @@ void TestHighLegacyKeyRecovery(Harness& h){
     for(int consumer=0;consumer<3;++consumer){
         inputBridge_cancelAllState(&h,5);inputBridge_glfwSetActive(&h,1);amclBackendInputHostStubReset();
         if(consumer==1)inputBridge_l2SetActive(1);if(consumer==2)inputBridge_sdlSetActive(1);
-        h.rawHighKeyEdges.clear();std::vector<std::pair<int,int>>wireEdges;
+        h.rawHighKeyEdges.clear();
+        h.discardedKeyEdges.clear();
+        const size_t beforeCallbacks = h.keyCallbacks.size();
+        std::vector<std::pair<int,int>> wireEdges;
         InputLedger ordinary([](const Output& output,int action){inputBridge_pushEvent(kKeyEvent,output.code,31,action,0);});
         ordinary.acquire(9500,{OutputKind::Key,511});ordinary.acquire(9500,{OutputKind::Key,512});
         ordinary.acquire(9501,{OutputKind::Key,512});
@@ -2453,9 +2464,22 @@ void TestHighLegacyKeyRecovery(Harness& h){
                     if(type==kKeyEvent&&(a==511||a==512))wireEdges.emplace_back(a,c);}};
         drain();const auto&edges=consumer==0?h.rawHighKeyEdges:wireEdges;
         CHECK(edges==(std::vector<std::pair<int,int>>{{511,1},{512,1}}));
+        if (consumer == 0) {
+            CHECK(h.keys[511] == 1);
+            CHECK(h.keyCallbacks.size() == beforeCallbacks + 1 && h.keyCallbacks.back().key == 511);
+            CHECK(h.discardedKeyEdges == (std::vector<std::pair<int,int>>{{512, 1}}));
+        }
         ordinary.releaseOwner(9500);drain();CHECK(edges.back()==std::make_pair(511,0));
         CHECK(ordinary.owns(9501,{OutputKind::Key,512}));ordinary.releaseOwner(9501);drain();
-        CHECK(edges.back()==std::make_pair(512,0)&&ordinary.ownerCount()==0);
+        CHECK(ordinary.ownerCount() == 0);
+        CHECK(edges == (std::vector<std::pair<int,int>>{{511, 1}, {512, 1}, {511, 0}, {512, 0}}));
+        if (consumer == 0) {
+            CHECK(h.keys[511] == 0);
+            CHECK(h.keyCallbacks.size() == beforeCallbacks + 2 && h.keyCallbacks.back().key == 511);
+            // 512 的按下没有写入窗口，最后一次释放只撤销来源持有，不会再发窗口释放。
+            CHECK(!h.aggregate.IsKeyPressed(512));
+            CHECK(h.discardedKeyEdges == (std::vector<std::pair<int,int>>{{512, 1}}));
+        }
         if(consumer==1)inputBridge_l2SetActive(0);if(consumer==2)inputBridge_sdlSetActive(0);
     }
 }

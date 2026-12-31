@@ -401,6 +401,9 @@ export class SessionRecoveryCoordinator {
         if (text.length === 0) this.emptyPublicationDigest_ = digest;
       }
     }
+    // 旧活动没有此文件时保留原始指纹，避免仅因升级就让全部历史重新参与恢复。
+    const graphics = await readRecoveryTextAsync(directory + '/graphics-failure.json', 4096);
+    if (graphics.length > 0) publications.push(await recoveryTextDigestAsync(graphics));
     return recoveryTextDigestAsync(JSON.stringify({ activityId: manifest.activityId, runNonce: manifest.runNonce ?? '',
       ownerPid: manifest.ownerPid ?? 0, publications: publications }));
   }
@@ -584,7 +587,8 @@ export class SessionRecoveryCoordinator {
         if (manifest === null) continue; // 本进程已经准入但尚未建baseline，不能把正常派发窗口当清单丢失。
         if (!this.hooks_.isIdle()) return;
         if (id === this.latestDispatch_ && !markers.some((item: McSessionInfo): boolean => item.startedAt === id) && (await readRecoveryTextAsync(this.filesDir_ + '/game-exits/' + id + '.json', 65536)).length === 0
-          && (await readRecoveryTextAsync(ledgerDirOf(this.filesDir_, id) + '/game-terminal.json', 65536)).length === 0) continue;
+          && (await readRecoveryTextAsync(ledgerDirOf(this.filesDir_, id) + '/game-terminal.json', 65536)).length === 0
+          && (await readRecoveryTextAsync(ledgerDirOf(this.filesDir_, id) + '/graphics-failure.json', 4096)).length === 0) continue;
         this.observeLaunch_(manifest); this.admittedLaunches_.delete(id);
         this.admissionTokens_.delete(id);
       }

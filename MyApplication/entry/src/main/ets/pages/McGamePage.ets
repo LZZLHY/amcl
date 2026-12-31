@@ -1,3 +1,4 @@
+import { GameContentWindow } from '../window/GameContentWindow'
 import { DesktopGameResults } from '../runtime/DesktopGameResults'
 import { MessageLifecycle } from '../announcements/MessageLifecycle';
 import { GameRunAdmission } from '../runtime/GameRunAdmission'
@@ -13,6 +14,7 @@ import { ConfigurationConstant } from '@kit.AbilityKit'
 import { applyNativeTheme } from '../components/AppTheme'
 import { DesktopFileDrop } from '../runtime/DesktopFileDrop'
 import { GameResolutionGuard } from '../components/GameResolutionGuard'
+import { parseGameResolutionState } from '../runtime/GameResolutionState'
 import { DiagnosticPolicy } from 'commons'
 /**
  * McGamePage.ets — MC 全屏渲染页面（横屏）
@@ -75,12 +77,11 @@ import { GraphicsProfileInput, GraphicsGameApi, LaunchProfileBuilder, LaunchProf
 import { MinecraftGraphicsPreferenceInput, MinecraftGraphicsRequest, resolveMinecraftGraphicsRequest,
   minecraftGraphicsBackendForProfile } from 'launch';
 import { prepareGraphicsProfileInput } from '../runtime/GraphicsCapabilityAdapter';
-import { GraphicsHistoryStore, GraphicsHistoryOutcome } from '../runtime/GraphicsHistoryStore';
-import { GraphicsLaunchFailure, parseGraphicsLaunchFailure, graphicsLaunchFailureMessage } from '../runtime/GraphicsLaunchFailure';
+import { GraphicsAttempt } from '../runtime/GameGraphicsSession';
+import { LaunchDisposition } from '../runtime/NativeLaunchExecutor';
+import { GraphicsLaunchFailure, graphicsLaunchFailureMessage } from '../runtime/GraphicsLaunchFailure';
 import { GraphicsRecoveryStore } from '../runtime/GraphicsRecoveryStore';
-import { verifyLwjglRuntimeSlot } from 'launch';
-import { GraphicsRecoveryTicket, GraphicsRecoveryFailure, GraphicsRuntimeState, graphicsFailureRetryable,
-  graphicsRecoveryCandidate, parseGraphicsRuntimeState } from '../runtime/GraphicsRecoveryPolicy';
+import { GraphicsRecoveryTicket, graphicsRecoveryCandidate } from '../runtime/GraphicsRecoveryPolicy';
 import { RuntimeDeployer } from 'launch';
 import { SUPPORTED_JDK_VERSION, isJdkSlotVersion } from 'commons';
 import { getAccountManager } from 'account';
@@ -172,6 +173,14 @@ struct McGamePage {
   // 保存文字输入是否暂时拥有焦点，仅在退出文字会话时重新请求游戏焦点。
   private textHadFocus_: boolean = false
   @State private resolutionFailed: boolean = false
+  // 独立于布局、IME 和游戏鼠标捕获。自动复查成功不能关闭玩家主动打开的帮助。
+  @State private pictureHelpOpen: boolean = false
+  @State private pictureHelpRequest: number = 0
+  @State private pictureResumeSerial: number = 0
+  @State private graphicsError: string = ''
+  private lastGameTransform: number = -1
+  private lastMappedDisplay: number = -1
+  private lastGameDensity: number = 0
   private pageVisible: boolean = true
   private surfaceFocused: boolean = true
   private gameWindowReady: boolean = false
@@ -189,6 +198,7 @@ struct McGamePage {
   private pageStepFaultCounts_: Map<string, number> = new Map<string, number>()
   // 游戏窗口 id，用于 OH_WindowManager_LockCursor。0 表示尚未取到。
   private gameWindowId: number = 0
+  private contentWindowId_: number = 0
   private gameDisplayId: number = -1
   private requestedFixedRefreshRate: number = 0
   private supportedFixedRefreshRate: number = 0
@@ -365,6 +375,15 @@ struct McGamePage {
           context.refreshRateHz, context.transform, context.validFields,
           context.generation)
         if (accepted) {
+          // 同尺寸旋转或 UI 密度改变也会改变事件坐标。纯刷新率与窗口平移不撤回当前画面。
+          if (this.mcStarted && this.lastMappedDisplay >= 0 &&
+            (this.lastMappedDisplay !== context.displayId || this.lastGameTransform !== context.transform ||
+              this.lastGameDensity !== context.density)) {
+            testNapi.mcRecheckResolution()
+          }
+          this.lastMappedDisplay = context.displayId
+          this.lastGameTransform = context.transform
+          this.lastGameDensity = context.density
           this.nativeSurfaceContextGeneration = context.generation
           this.nativeSurfaceContextMetadata = metadata
         }
@@ -525,6 +544,9 @@ struct McGamePage {
   async aboutToAppear(): Promise<void> {
     // 必须在 XComponent 创建前声明：配置随 controller 带到 Surface，晚设会先按混合走一轮。
     this.applyOpaqueSurfaceConfig_()
+    // 取当前页面的 Stage 储存，不把 AppStorage 返回的上下文代理当作窗口键。
+    try { this.contentWindowId_ = GameContentWindow.source(this.getUIContext().getSharedLocalStorage()) }
+    catch (_) { this.contentWindowId_ = 0 }
     this.applyToolTheme_()
     let activityId: number = AppStorage.get<number>('mcLaunchActivityId') ?? 0
     try { activityId = (this.getUIContext().getRouter().getParams() as McGameRouteParams).activityId ?? activityId }
@@ -543,6 +565,21 @@ struct McGamePage {
         this.isInGame = grabbed
         this.pageInputActive = active
       },
+      onGraphicsMessage: (message: string): void => {
+        this.graphicsError = message
+        this.statusText = message
+        this.showLog = true
+      },
+      onLaunchConfirmed: (): void => {
+        this.mcStarted = this.sessionHost.isRunning()
+        if (this.mcStarted) {
+          this.launchStartedAt_ = this.sessionHost.sessionActivity()
+          this.graphicsError = this.sessionHost.graphicsMessage()
+          this.statusText = 'MC 运行中'
+          this.restoreGameKeyboardFocus_()
+          this.publishInitialDeviceInventory()
+        }
+      },
       onMaintenance: (): void => {
         this.flushPhysicalKeyRetirements()
         this.reconcileTextFocus_()
@@ -550,8 +587,6 @@ struct McGamePage {
         try {
           this.syncInputSurfaceContext(this.gameWindowCoordinator.snapshot(), 'window-heartbeat')
         } catch (e) { this.notePageStepFault_('frontend', 'surface-context', e) }
-        try { this.pollGraphicsFailure_() } catch (e) { this.notePageStepFault_('frontend', 'graphics-failure', e) }
-        try { this.collectGraphicsMetrics_() } catch (e) { this.notePageStepFault_('frontend', 'graphics-metrics', e) }
       },
       onLog: (): void => {
         // 复用本局运行时心跳；仅本次开发会话已绑定的私有游戏读取自己的观测请求。
@@ -568,12 +603,19 @@ struct McGamePage {
     const frontend: GameFrontendLease | undefined = this.frontendLease
     const expectedLifecycleEpoch: number = this.inputLifecycleEpoch
     this.mcStarted = this.sessionHost.isRunning()
+    // 从宿主恢复原活动。换页只替换前端，不能重新造一个时间戳或用空身份确认退出。
+    if (this.mcStarted || this.sessionHost.holdsLaunchResources()) {
+      this.launchStartedAt_ = this.sessionHost.sessionActivity()
+    }
     if (this.mcStarted) {
       this.mcDir = this.sessionHost.minecraftDirectory
       this.touchGameDirectory = this.sessionHost.gameDirectory
       this.touchRealGameVersion = this.sessionHost.realGameVersion
       this.statusText = 'MC 运行中'
     }
+    const notice = this.sessionHost.graphicsMessage()
+    if (notice.length > 0) { this.graphicsError = notice; this.statusText = notice; this.showLog = true }
+    if (this.mcStarted) this.pictureResumeSerial++
     this.pageVisible = true
     this.gameWindowReady = false
     this.updatePageInputActive()
@@ -621,7 +663,7 @@ struct McGamePage {
     // try/catch，且页面启动失败后没有恢复。source-set seam 现在同时拥有进入与幂等恢复。
     try {
       const windowSnapshot: ProductGameWindowSnapshot =
-        await this.sessionHost.enterWindow(frontend, this.context)
+        await this.sessionHost.enterWindow(frontend, this.contentWindowId_)
       if (expectedLifecycleEpoch !== this.inputLifecycleEpoch || !this.sessionHost.accepts(frontend)) {
         await this.restoreGameWindow(
           this.gameWindowCoordinator, 'page-disposed-during-window-enter')
@@ -726,7 +768,7 @@ struct McGamePage {
     // 只发布本前端的原始事实。Ability/来源资格由宿主单独合取，不能把投影后的
     // pageInputActive=false当成页面事实，否则后台/晚到focus会永久抹掉恢复期望。
     const eligible: boolean = this.pageVisible && this.surfaceFocused && this.gameWindowReady &&
-      !this.inputOverlayPaused && !this.resolutionFailed
+      !this.inputOverlayPaused && !this.resolutionFailed && !this.pictureHelpOpen
     this.sessionHost.setFrontendState(this.frontendLease, eligible, this.gameWindowId)
   }
 
@@ -738,6 +780,17 @@ struct McGamePage {
   onBackPress(): boolean {
     if (!this.sessionHost.accepts(this.frontendLease)) return true
     if (!this.mcStarted) return false
+    if (this.pictureHelpOpen || this.resolutionFailed) return true
+    // 正常返回保留 ESC 语义，已运行过的游戏无法恢复时优先提供独立帮助。
+    if (phoneGameRestartApi() > 0 && !this.inputOverlayPaused) {
+      try {
+        const status = parseGameResolutionState(testNapi.mcGetResolutionState())
+        if ((status.everConfirmed === true && !status.interactive) || this.graphicsError.length > 0) {
+          this.pictureHelpRequest++
+          return true
+        }
+      } catch (_) { /* 读取失败保留既有操作，独立守卫仍可用。 */ }
+    }
     // R4：仅在确有物理键盘接入时，才把"刚发生的物理 ESC"视为 onBackPress 的副作用并抑制。
     // 纯触摸设备没有物理 ESC，不需要抑制，避免误吞真实的返回手势。
     const hasKeyboard = getInputDeviceMonitor().capabilityNow().keyboard
@@ -777,110 +830,13 @@ struct McGamePage {
   }
 
   /** 按钮和既有退出轮询的统一 void 入口，异步返回请求失败不能产生未处理 Promise。 */
-  private graphicsRecoveryTicket_: GraphicsRecoveryTicket | undefined = undefined
-  private graphicsRecoveryNext_: string = ''
-  private graphicsRecoveryAutomatic_: boolean = false
-  private graphicsCurrentProfile_: string = ''
-  private graphicsCurrentVersion_: string = ''
-  private graphicsFaultHandled_: boolean = false
-  private graphicsMetricsAt_: number = 0
-  private graphicsHistoryScope_: string = ''
-  private graphicsOutcomeSent_: boolean = false
-  private graphicsFirstPresentAt_: number = 0
-  /** 启动期冻结的观测许可；首次读取后，静默且无历史回执待办就停止周期取快照。 */
-  private graphicsMetricsEnabled_: boolean | undefined = undefined
-  // 成功启动后交由进程寿命持有 native fd，页面隐藏/前后台切换不能释放运行库读租约。
-  private runtimeSlotLease_: string = ''
-
-  /** 只将经过父快照验证的首尝试交回父进程。先 fsync 原因，再退出旧进程，绝不在本页重入 JVM。 */
-  private requestGraphicsRecovery_(stage: string, code: string, frames: number, diagnosticInjected: boolean = false): boolean {
-    this.reportGraphicsHistory_('startup-failed', stage, code, frames, diagnosticInjected)
-    const ticket = this.graphicsRecoveryTicket_
-    if (ticket === undefined || ticket.attempt !== 0 || !this.graphicsRecoveryAutomatic_
-      || this.graphicsRecoveryNext_.length === 0 || !graphicsFailureRetryable(stage, code, frames)
-      || AppStorage.get<boolean>('desktopGameProcess') !== true) return false
-    try {
-      const failure: GraphicsRecoveryFailure = { id: ticket.id, parentPid: ticket.parentPid,
-        activityId: ticket.activityId, childPid: testNapi.desktopProcessId(), createdAt: Date.now(),
-        profile: this.graphicsCurrentProfile_, nextProfile: this.graphicsRecoveryNext_, stage: stage,
-        code: code, presentCount: frames, automatic: true,
-        diagnosticInjected: diagnosticInjected || ticket.diagnosticInjected === true }
-      GraphicsRecoveryStore.report(this.context.filesDir, failure)
-      this.launchLogger_().warn(TAG, 'graphics_recovery_handoff ' + JSON.stringify(failure), undefined, LOG_DOMAIN_LAUNCH)
-      AppLogger.flush()
-      return true
-    } catch (error) {
-      this.launchLogger_().warn(TAG, 'Graphics recovery unavailable; original failure retained', error, LOG_DOMAIN_LAUNCH)
-      return false
-    }
-  }
-
-  /** 复用现有心跳消费异步致命故障。出帧后的故障保留游戏自身保存/退出流程，不强制重开世界。 */
-  private pollGraphicsFailure_(exitAfterHandoff: boolean = true): void {
-    if (!this.mcStarted || this.graphicsFaultHandled_) return
-    try {
-      const state: GraphicsRuntimeState | undefined = parseGraphicsRuntimeState(testNapi.mcGetGraphicsRuntimeFailure())
-      if (state === undefined || state.failureSequence === 0 || state.pid !== testNapi.desktopProcessId()
-        || state.profile !== this.graphicsCurrentProfile_) return
-      this.graphicsFaultHandled_ = true
-      this.statusText = '图形后端发生错误：' + state.failureStage + '（' + state.failureCode + '）'
-      this.showLog = true
-      this.recordLaunchFailure_(this.graphicsCurrentVersion_, this.statusText).then((saved: boolean): void => {
-        if (!saved) { this.graphicsFaultHandled_ = false; return }
-        const handedOff: boolean = this.requestGraphicsRecovery_('render', state.failureStage,
-          Math.max(state.presentCount, state.failurePresentCount))
-        if (handedOff && exitAfterHandoff) this.requestExit_()
-      })
-    } catch (error) { this.launchLogger_().warn(TAG, 'Graphics fault observation failed', error, LOG_DOMAIN_LAUNCH) }
-  }
-
-  /**
-   * 显式诊断时UI每5秒采样，退出前补一次快照；计算和日志不进入游戏呈现线程。
-   * 静默会话仅为自动候选的一次历史回执观察真实present，完成后停止周期查询。
-   * 致命故障由独立pollGraphicsFailure_读取，不能因关闭性能日志失去故障/退出处理。
-   */
-  private collectGraphicsMetrics_(force: boolean = false): void {
-    if (!this.mcStarted) return
-    // 自动候选需要真实呈现事实完成一次历史回执。它与详细性能采样独立；回执完成
-    // 或本局根本没有回执资格时，静默会话不再每5秒组JSON/查询能力/写日志。
-    const historyPending: boolean = !this.graphicsOutcomeSent_ && this.graphicsRecoveryTicket_ !== undefined &&
-      this.graphicsRecoveryAutomatic_ && this.graphicsHistoryScope_.length > 0
-    if (this.graphicsMetricsEnabled_ === false && !historyPending) return
-    const now: number = Date.now()
-    if (!force && now >= this.graphicsMetricsAt_ && now - this.graphicsMetricsAt_ < 5000) return
-    this.graphicsMetricsAt_ = now
-    try {
-      const wire: string = testNapi.mcGetGraphicsRuntimeState()
-      const state: GraphicsRuntimeState | undefined = parseGraphicsRuntimeState(wire)
-      if (state === undefined || state.pid !== testNapi.desktopProcessId()
-        || state.profile !== this.graphicsCurrentProfile_) return
-      this.graphicsMetricsEnabled_ = state.samplesEnabled === true
-      if (state.presentCount > 0 && this.graphicsFirstPresentAt_ === 0) this.graphicsFirstPresentAt_ = now
-      if (state.failureSequence === 0 && state.presentCount >= 300 && this.graphicsFirstPresentAt_ > 0
-        && now - this.graphicsFirstPresentAt_ >= 10000) this.reportGraphicsHistory_('presented', '', '', state.presentCount)
-      if (!this.graphicsMetricsEnabled_) return
-      this.launchLogger_().info(TAG, 'graphics_frame_stats ' + wire, LOG_DOMAIN_LAUNCH)
-      this.launchLogger_().info(TAG, `graphics_present pid=${state.pid} selected_profile=${state.profile} ` +
-        `api_family=${state.apiFamily} window_provider=${state.provider} ` +
-        `surface_generation=${state.surfaceGeneration} present_count=${state.presentCount}`, LOG_DOMAIN_LAUNCH)
-    } catch (error) { this.launchLogger_().warn(TAG, 'Graphics metrics collection failed', error, LOG_DOMAIN_LAUNCH) }
-  }
-
-  /** 单局回执只陈述已验证呈现/明确首帧前失败，由父进程确认退出后持久化为排序历史。 */
-  private reportGraphicsHistory_(status: string, stage: string, code: string, frames: number,
-    diagnostic: boolean = false): void {
-    const ticket = this.graphicsRecoveryTicket_
-    if (this.graphicsOutcomeSent_ || ticket === undefined || !this.graphicsRecoveryAutomatic_
-      || this.graphicsHistoryScope_.length === 0 || diagnostic || ticket.diagnosticInjected === true
-      || (status === 'startup-failed' && !graphicsFailureRetryable(stage, code, frames))) return
-    const outcome: GraphicsHistoryOutcome = { id: ticket.id, parentPid: ticket.parentPid,
-      childPid: testNapi.desktopProcessId(), activityId: ticket.activityId, createdAt: Date.now(),
-      scopeHash: this.graphicsHistoryScope_, profile: this.graphicsCurrentProfile_, status: status,
-      stage: stage, code: code, presentCount: frames, automatic: true, diagnosticInjected: false }
-    try {
-      GraphicsHistoryStore.report(this.context.filesDir, outcome); this.graphicsOutcomeSent_ = true
-      this.launchLogger_().info(TAG, 'graphics_history_outcome ' + JSON.stringify(outcome), LOG_DOMAIN_LAUNCH)
-    } catch (error) { this.launchLogger_().warn(TAG, 'Optional graphics history outcome deferred', error, LOG_DOMAIN_LAUNCH) }
+  private confirmPictureExit_(): boolean {
+    // 对话框返回时再次检查当前页面与活动，迟到的确认不能结束下一局。
+    if (this.navigatedAway || !this.pageVisible || !this.mcStarted || !this.sessionHost.isRunning() ||
+        !this.sessionHost.accepts(this.frontendLease) ||
+        !(this.launchStartedAt_ > 0) || this.launchStartedAt_ !== this.sessionHost.sessionActivity()) return false
+    this.requestExit_()
+    return true
   }
 
   private requestExit_(): void {
@@ -897,8 +853,6 @@ struct McGamePage {
    */
   private async doExit(): Promise<void> {
     if (this.navigatedAway) return
-    this.pollGraphicsFailure_(false)
-    this.collectGraphicsMetrics_(true)
     this.navigatedAway = true
     // 会话持有原context/activity和停止事务；前端销毁后退出检测仍可执行。
     await this.sessionHost.requestExit()
@@ -951,6 +905,8 @@ struct McGamePage {
       this.updatePageInputActive()
       return
     }
+    // 先显示临时帮助，再异步等系统窗口。平台迟迟不返回时玩家仍可主动离开。
+    if (this.mcStarted && this.sessionHost.accepts(this.frontendLease)) this.pictureResumeSerial++
     if (this.windowResumeInFlight) {
       this.windowResumeQueued = true
       return
@@ -1044,7 +1000,7 @@ struct McGamePage {
     }
     if (!this.pageVisible || this.navigatedAway ||
         expectedGeneration !== this.windowLifecycleGeneration) return
-    const snapshot: ProductGameWindowSnapshot = await this.sessionHost.enterWindow(this.frontendLease, this.context)
+    const snapshot: ProductGameWindowSnapshot = await this.sessionHost.enterWindow(this.frontendLease, this.contentWindowId_)
     const coordinator: ProductGameWindowCoordinator = this.sessionHost.windowCoordinator
     this.gameWindowCoordinator = coordinator
     if (!this.pageVisible || this.navigatedAway ||
@@ -1059,6 +1015,9 @@ struct McGamePage {
     this.syncInputSurfaceContext(snapshot, 'page-show')
     this.installWindowInputFilters()
     this.windowRestoreRequestedForHide = false
+    if (this.mcStarted) {
+      try { testNapi.mcRecheckResolution() } catch (error) { this.notePageStepFault_('window', 'recheck', error) }
+    }
     this.gameWindowReady = true
     this.updatePageInputActive()
     this.restoreGameKeyboardFocus_()
@@ -1180,7 +1139,8 @@ struct McGamePage {
           realGameVersion: this.touchRealGameVersion,
           isGrabbed: this.isInGame,
           surfaceContextGeneration: this.surfaceContextGeneration,
-          pageActive: this.pageInputActive,
+          pageActive: this.pageInputActive, sharedPhone: phoneGameRestartApi() > 0,
+          onEndGame: (): boolean => this.confirmPictureExit_(),
           onInputPause: (paused: boolean): void => {
             const returningFromTool: boolean = this.inputOverlayPaused && !paused
             this.inputOverlayPaused = paused
@@ -1192,10 +1152,25 @@ struct McGamePage {
         })
       }
       if (this.mcStarted) {
-        GameResolutionGuard({ toolTheme: this.toolTheme, onFailure: (): void => {
-          this.resolutionFailed = true
-          this.updatePageInputActive()
-        } })
+        GameResolutionGuard({ toolTheme: this.toolTheme, resumeSerial: this.pictureResumeSerial,
+          openSerial: this.pictureHelpRequest, runtimeError: this.graphicsError, sharedPhone: phoneGameRestartApi() > 0,
+          onEndGame: (): boolean => this.confirmPictureExit_(),
+          onFailure: (): void => {
+            this.resolutionFailed = true
+            this.retirePhysicalHeldKeys()
+            this.updatePageInputActive()
+          },
+          onHelp: (visible: boolean): void => {
+            if (!this.sessionHost.accepts(this.frontendLease)) return
+            this.pictureHelpOpen = visible
+            if (visible) this.retirePhysicalHeldKeys()
+            this.updatePageInputActive()
+            if (!visible) {
+              this.rearmPhysicalKeyRetirements()
+              this.restoreGameKeyboardFocus_()
+            }
+          }
+        })
       }
     }
     .width('100%')
@@ -1435,7 +1410,7 @@ struct McGamePage {
   /** 启动层退出、工具关闭和窗口返回后请求下一帧重新落到游戏画面，不抢文字框焦点。 */
   private restoreGameKeyboardFocus_(): void {
     if (!this.mcStarted || !this.pageVisible || !this.gameWindowReady || this.inputOverlayPaused ||
-      this.resolutionFailed || !this.sessionHost.accepts(this.frontendLease) ||
+      this.resolutionFailed || this.pictureHelpOpen || !this.sessionHost.accepts(this.frontendLease) ||
       isEntrySoftTextInputRequested() || getImeActivationGate().isActive()) return
     try {
       this.getUIContext().getFocusController().requestFocus('mc-game-keyboard-surface')
@@ -2396,7 +2371,7 @@ struct McGamePage {
       // 窗口；真正隔离 GameAbility 不取得父进程预约，下载/导出仍可并行。
       processLaunch = GameRunAdmission.reserveProcessLaunch(ProductInputProfile.selection().isolatedGameProcess)
       if (ProductInputProfile.selection().desktopWindow) {
-        const snapshot: ProductGameWindowSnapshot = await this.sessionHost.enterWindow(this.frontendLease, this.context)
+        const snapshot: ProductGameWindowSnapshot = await this.sessionHost.enterWindow(this.frontendLease, this.contentWindowId_)
         if (snapshot.windowId <= 0 || snapshot.contextGeneration <= 0 || snapshot.width <= 0 || snapshot.height <= 0) {
           throw new Error('桌面窗口或输入几何尚未就绪')
         }
@@ -2417,7 +2392,7 @@ struct McGamePage {
       if (processLaunch !== undefined) processLaunch.releasePreparation()
       // 所有早退（参数缺失、资源失败、profile 拒绝、native rc）统一经过这里；
       // 不再要求每个新增失败分支记得手工恢复窗口。
-      if (!this.mcStarted) {
+      if (!this.mcStarted && !this.sessionHost.holdsLaunchResources()) {
         await this.restoreGameWindow(this.gameWindowCoordinator, 'launch-failed')
       }
     }
@@ -2428,15 +2403,11 @@ struct McGamePage {
     if (processError.length > 0) { this.statusText = processError; return; }
     if (this.mcStarted) return
 
-    // 检查是否有残留的 JVM 进程（上次 MC 退出后进程未被完全杀死）
-    try {
-      if (testNapi.mcIsRunning()) {
-        this.launchLogger_().warn(TAG, 'Previous MC instance still running, force killing process', null, LOG_DOMAIN_LAUNCH)
-        this.statusText = '检测到残留进程，正在重启...'
-        try { testNapi.mcForceExit() } catch (e) { /* ignore */ }
-        return // _exit 会杀死进程，不会到这里
-      }
-    } catch (e) { /* ignore */ }
+    // 运行中的真实进程不能仅因页面局部变量为空就被自动强制结束。
+    if (this.sessionHost.holdsLaunchResources() || testNapi.mcIsRunning()) {
+      this.statusText = '已有游戏在运行或正在核实状态，请等待原会话结束。'
+      return
+    }
 
     // 从 router params 或 AppStorage 读取参数（兼容单窗口/新窗口两种模式）
     // 2026-05-23 API NEXT 迁移：router.getParams 全局函数弃用，
@@ -2556,6 +2527,8 @@ struct McGamePage {
     const accountManager = getAccountManager()
     await accountManager.init(this.context)
     const account = accountManager.getSelectedForLaunch()
+    // 和生产版保持相同的派发边界。异步准备期间既可能换号，也可能原对象已指向不同玩家。
+    const launchPlayerId = account.uuid
     if (ProcessPreferences.isGameProcess()) {
       const expected: string = ProcessPreferences.open(this.context, 'amcl_accounts').getSync('selected_account_id', '') as string
       if (!expected || account.id !== expected) throw new Error('无法恢复本次启动账户，请在启动器重新登录')
@@ -2574,7 +2547,7 @@ struct McGamePage {
     let surfaceH = 0
     try {
       const snapshot: ProductGameWindowSnapshot =
-        await this.sessionHost.enterWindow(this.frontendLease, this.context)
+        await this.sessionHost.enterWindow(this.frontendLease, this.contentWindowId_)
       this.syncInputSurfaceContext(snapshot, 'launch-window-size')
       const surfaceContext: InputSurfaceContext =
         getInputSurfaceContextStore().snapshot()
@@ -2584,7 +2557,8 @@ struct McGamePage {
       }
     } catch (e) {
       this.launchLogger_().warn(TAG, 'Current game Window size unavailable', e, LOG_DOMAIN_LAUNCH)
-      if (ProductInputProfile.selection().desktopWindow) throw e as Error
+      // 本次 Stage 已丢失时继续创建 JVM 会留下看得到却无法操作的游戏。原错误交给启动失败流程。
+      throw e as Error
     }
     const nativeGlValidation: boolean = testNapi.nativeGlValidationEnabled()
     const preferenceManager: PreferenceManager = new PreferenceManager(this.context)
@@ -2604,8 +2578,8 @@ struct McGamePage {
     }
     const graphicsRequest: MinecraftGraphicsRequest = resolveMinecraftGraphicsRequest(graphicsEnvironment, graphicsPreference)
     const recoveryId: string = AppStorage.get<string>('graphicsRecoveryId') ?? ''
-    this.graphicsRecoveryTicket_ = recoveryId.length > 0 ? GraphicsRecoveryStore.ticket(filesDir, recoveryId) : undefined
-    const recoveryTicket = this.graphicsRecoveryTicket_
+    const recoveryTicket: GraphicsRecoveryTicket | undefined =
+      recoveryId.length > 0 ? GraphicsRecoveryStore.ticket(filesDir, recoveryId) : undefined
     if (recoveryTicket !== undefined && recoveryTicket.attempt === 1
       && (graphicsRequest.preferenceExplicit || graphicsRequest.requireVulkan || devRendererOverride.length > 0)) {
       this.statusText = '图形设置已更改，已停止自动恢复，请重新启动游戏'
@@ -2674,14 +2648,6 @@ struct McGamePage {
         return
       }
     }
-    this.graphicsCurrentVersion_ = mcVersion
-    this.graphicsHistoryScope_ = graphicsEnvironment.graphicsHistoryScope ?? ''
-    if (profile !== null && profile.graphicsPlan !== undefined) {
-      this.graphicsCurrentProfile_ = profile.graphicsPlan.profile
-      this.graphicsRecoveryNext_ = graphicsRecoveryCandidate(profile.graphicsPlan)
-      this.graphicsRecoveryAutomatic_ = !graphicsRequest.preferenceExplicit && !graphicsRequest.requireVulkan
-        && devRendererOverride.length === 0
-    }
     if (nativeGlValidation && profile !== null && !profile.extraJvmArgs.includes('-Damcl.gl.backend=nativegl')) {
       this.statusText = '此版本不在原生 OpenGL 验证范围内'
       await this.recordLaunchFailure_(mcVersion, this.statusText)
@@ -2744,105 +2710,76 @@ struct McGamePage {
       this.launchLogger_().warn(TAG, 'ledger begin for game session failed', e, LOG_DOMAIN_LAUNCH)
     }
 
+    // 真实尝试只装配一次。页面负责最后的用户意图核对，文件租约、原生调用和运行证据归宿主。
+    const prepared: LaunchProfile = profile
+    const isolated = ProductInputProfile.selection().isolatedGameProcess
+    const attempt: GraphicsAttempt = {
+      activityId: sessionStartedAt, filesDir: filesDir, isolated: isolated,
+      profile: prepared.graphicsPlan?.profile ?? '',
+      automatic: !graphicsRequest.preferenceExplicit && !graphicsRequest.requireVulkan && !devRendererOverride,
+      next: prepared.graphicsPlan === undefined ? '' : graphicsRecoveryCandidate(prepared.graphicsPlan),
+      historyScope: graphicsEnvironment.graphicsHistoryScope ?? '', ticket: recoveryTicket
+    }
     try {
-      // v4 数据驱动启动：参数数组直传（避免逗号拼接破坏 Forge 参数）。
-      //
-      // 关键修复：以前 V2 失败 + !isForgeLaunch 时会降级到 V1 字符串协议（mcArgs.join(',')），
-      // 但 Vanilla MC 1.13+ 的 game args 也可能含逗号（如 quickPlay 系列、Paper 服务器 IP 等），
-      // 字符串拼接会破坏参数语义。统一禁用降级：V2 失败就是失败，让上层走错误路径。
-      this.runtimeSlotLease_ = testNapi.runtimeSlotAcquire(profile.lwjglJarDir)
-      this.sessionHost.bindPlan(profile.inputPlanWire ?? '')
+      this.sessionHost.bindPlan(prepared.inputPlanWire ?? '')
       this.sessionHost.rememberGame(gameDir, this.touchRealGameVersion, this.mcDir)
-      // 游戏进程租约内按同一 JDK 复核派生身份，禁止按原始源槽摘要误验或误放。
-      const leasedSlot = await verifyLwjglRuntimeSlot(profile.lwjglJarDir, Number(profile.jdkVersion))
-      if (!leasedSlot.ok) {
-        testNapi.runtimeSlotRelease(this.runtimeSlotLease_)
-        this.runtimeSlotLease_ = ''
-        throw new Error(leasedSlot.detail)
-      }
-      // await期间前端/会话退休必须在创建JVM前再次核验原身份；finally归还未使用租约。
-      if (this.launchLifecycleEpoch !== this.inputLifecycleEpoch ||
-          !this.sessionHost.accepts(this.launchFrontendLease)) return
-      // 构建profile及运行槽校验经过多段await；创建JVM前最后重读门控，关闭再打开不续旧请求。
-      GameRunAdmission.assertToken(this.context, this.runAdmissionToken_)
-      // 认证后仍有布局、运行时和窗口准备；最后一次同步校验和派发之间不能再 await。
-      if (accountManager.getSelectedForLaunch() !== account) throw new Error('启动账户已更改，请重试')
-      account.consumeLaunch(proof)
-      this.sessionHost.markNativeAttempted(this.launchFrontendLease)
-      if (!ProductInputProfile.selection().isolatedGameProcess && processLaunch === undefined) {
-        throw new Error('共享游戏进程缺少启动预约，请从启动器重新发起')
-      }
-      // 只有本机手机共享会话授权Native正常退出交接，其余产品继续使用原进程路线。
-      if (processLaunch !== undefined) processLaunch.commitNativeDispatch()
-      let rc = testNapi.mcLaunchWithProfileV2(
-        profile.filesDir, profile.gameDir, profile.jdkVersion, profile.xmxMb,
-        profile.mainClass, profile.classpath, profile.mcArgs, profile.extraJvmArgs,
-        processLaunch !== undefined && phoneGameRestartApi() > 0
-      )
-      if (rc !== 0) {
-        if (this.runtimeSlotLease_.length > 0) {
-          testNapi.runtimeSlotRelease(this.runtimeSlotLease_)
-          this.runtimeSlotLease_ = ''
-        }
-        this.launchLogger_().error(TAG,
-          `mcLaunchWithProfileV2 failed (rc=${rc}, generation=${profile.generation}, delivery=${profile.classpathDelivery}); legacy V1 fallback disabled to avoid arg corruption`,
-          null, LOG_DOMAIN_LAUNCH)
-      }
-      if (rc !== 0) {
-        let status: string = testNapi.mcGetStatus()
-        // 只消费本次同步调用的结构化失败。已锁存 provider 的进程通过现有“返回”流程
-        // 退出后才能重新启动；不在此处循环调用 native 或静默改掉用户的 Vulkan 请求。
-        let graphicsFailure: GraphicsLaunchFailure | undefined = undefined
-        try {
-          graphicsFailure = parseGraphicsLaunchFailure(testNapi.mcGetGraphicsLaunchFailure(), rc)
-        } catch (error) {
-          this.launchLogger_().warn(TAG, 'Graphics failure detail unavailable', error, LOG_DOMAIN_LAUNCH)
-        }
-        if (graphicsFailure !== undefined) {
-          this.launchLogger_().error(TAG, 'Graphics launch rejected: ' + JSON.stringify(graphicsFailure), null, LOG_DOMAIN_LAUNCH)
-        }
-        this.statusText = '❌ ' + graphicsLaunchFailureMessage(status, graphicsFailure)
+      const result = await this.sessionHost.nativeLaunch.execute(prepared, processLaunch, isolated,
+        phoneGameRestartApi() > 0, (): boolean => {
+          if (this.launchLifecycleEpoch !== this.inputLifecycleEpoch || this.navigatedAway ||
+            !this.sessionHost.accepts(this.launchFrontendLease)) return false
+          GameRunAdmission.assertToken(this.context, this.runAdmissionToken_)
+          if (accountManager.getSelectedForLaunch() !== account || account.uuid !== launchPlayerId) throw new Error('启动账户已变化，请重新启动')
+          account.consumeLaunch(proof)
+          this.sessionHost.armGraphics(this.launchFrontendLease, attempt)
+          return true
+        })
+      if (result === undefined) return
+      if (this.sessionHost.nativeLaunch.uncertain()) {
+        this.statusText = '正在核实游戏启动状态。请勿重复启动，可返回查看本局记录。'
         this.showLog = true
-        this.refreshLog()
-        const failureSaved = await this.recordLaunchFailure_(mcVersion, 'mcLaunchWithProfileV2 rc=' + rc + ': ' + status
-          + (graphicsFailure === undefined ? '' : ' [' + graphicsFailure.stage + '/' + graphicsFailure.code + ']'))
-        if (failureSaved && graphicsFailure !== undefined && graphicsFailure.profile === this.graphicsCurrentProfile_) {
-          if (this.requestGraphicsRecovery_(graphicsFailure.stage, graphicsFailure.code, 0, graphicsFailure.diagnosticInjected === true)) this.requestExit_()
-        }
         return
       }
-      this.mcStarted = true
-      this.sessionHost.markRunning()
-      // 只有真实游戏调用成功才增加本地次数，重复绑定窗口不记账。
-      MessageLifecycle.recordGame(this.context, sessionStartedAt)
-      this.restoreGameKeyboardFocus_()
-      // Phase 3.3：native session 已建立，补报启动前就已接入的设备。
-      // 必须在 mcStarted 之后：更早 publish 只会被 ingress 记成 stale consumer 噪声。
-      this.publishInitialDeviceInventory()
-      this.statusText = 'MC 运行中'
-      this.launchLogger_().info(TAG, 'MC launched successfully', LOG_DOMAIN_LAUNCH)
-
-      // 写 SessionMarker：冷启动通过它将上一局与正常退出回执或真正的故障证据配对，
-      // 由恢复流程决定是否需要显示诊断。
-      // mcDir 用于冷启动后定位 mc_output.log；版本隔离场景下必传。
-      // 详见 SessionMarker.ets 文件头注释 + docs/archive/jdk21-awt-headless-journey-202605.md §5.2。
-      // 传入上面开账本用的同一个 sessionStartedAt（活动账本 · L3）：
-      // marker / 活动记录 / 账本必须共用一个主键，否则冷启动回流时对不上。
-      SessionMarker.writeStart(filesDir, mcVersion, this.mcDir, sessionStartedAt)
-
-      // 宿主已接管grab订阅、250ms必要维护与1s退出检测；前端日志是可关闭的观察者。
-    } catch (e) {
-      this.statusText = '❌ 启动异常: ' + formatError(e)
-      this.showLog = true
-      await this.recordLaunchFailure_(mcVersion, '启动异常: ' + formatError(e))
-    } finally {
-      // 校验异常和 NAPI 抛错同样必须归还未使用的租约；一旦 native 启动成功，
-      // JVM 仍可能延迟加载类，租约必须保留到整个游戏进程退出，不能随页面销毁释放。
-      if (!this.mcStarted && this.runtimeSlotLease_.length > 0) {
-        testNapi.runtimeSlotRelease(this.runtimeSlotLease_)
-        this.runtimeSlotLease_ = ''
+      if (result.state !== LaunchDisposition.Accepted) {
+        const rc = result.code
+        const graphicsFailure: GraphicsLaunchFailure | undefined = result.graphics
+        const status = testNapi.mcGetStatus()
+        this.statusText = '❌ ' + graphicsLaunchFailureMessage(status, graphicsFailure)
+        this.showLog = true
+        const saved = await this.recordLaunchFailure_(mcVersion, 'mcLaunchWithProfileV2 rc=' + rc + ' ' + status
+          + (graphicsFailure === undefined ? '' : ' [' + graphicsFailure.stage + '/' + graphicsFailure.code + ']'))
+        if (saved && graphicsFailure !== undefined && this.sessionHost.accepts(this.launchFrontendLease) &&
+            this.sessionHost.transferAdmission(graphicsFailure)) this.requestExit_()
+        return
       }
+      // 当前进程已经接受。后续附加报告失败不能让窗口或读租约退回启动准备方。
+      if (!this.sessionHost.isEnded() && !this.sessionHost.isRunning()) this.sessionHost.markRunning()
+      this.mcStarted = this.sessionHost.isRunning()
+      this.noteAcceptedLaunch_(mcVersion, filesDir, sessionStartedAt)
+      if (this.mcStarted && this.sessionHost.accepts(this.launchFrontendLease)) {
+        this.statusText = 'MC 运行中'
+        this.restoreGameKeyboardFocus_()
+        this.publishInitialDeviceInventory()
+      }
+    } catch (e) {
+      if (this.sessionHost.holdsLaunchResources()) {
+        this.mcStarted = this.sessionHost.isRunning()
+        this.notePageStepFault_('running', 'launch-notification', e)
+        return
+      }
+      this.statusText = '❌ 启动异常 ' + formatError(e)
+      this.showLog = true
+      await this.recordLaunchFailure_(mcVersion, '启动异常 ' + formatError(e))
     }
+  }
+
+  /** 各项附加工作互不取消，不能因为其中一项失败就在活动账本另写一条准备失败。 */
+  private noteAcceptedLaunch_(version: string, filesDir: string, activity: number): void {
+    try { SessionMarker.writeStart(filesDir, version, this.mcDir, activity) }
+    catch (error) { this.notePageStepFault_('running', 'start-marker', error) }
+    try { MessageLifecycle.recordGame(this.context, activity) }
+    catch (error) { this.notePageStepFault_('running', 'message-activity', error) }
+    try { this.launchLogger_().info(TAG, 'MC launched successfully', LOG_DOMAIN_LAUNCH) }
+    catch (error) { this.notePageStepFault_('running', 'launch-log', error) }
   }
 
   /** 只读取游戏选项快照；是否支持 API 偏好由纯逻辑使用真实基础版本判断。缺文件沿用默认。 */

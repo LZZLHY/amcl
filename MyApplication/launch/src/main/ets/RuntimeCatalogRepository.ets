@@ -75,21 +75,22 @@ export async function verifyRuntimeEnvelope(raw: string, keys: RuntimeTrustedKey
 }
 
 /**
- * 请求前选择目录路径。网关关闭时独立web仍需opt-in，显式GitHub不含代理；网关开启
- * 可用固定第一方目录缓存再向GitHub回源，两者仍必须通过相同JWS验签，绝不探第三方。
+ * 每一代目录都与安装包按同一偏好选源。官网失败转 GitHub，网关模式不引入第三方。
+ * 官网关闭时连缓存也不尝试，手选 GitHub 或官网时不访问另一个来源。
  */
 export function runtimeCatalogUrls(channel: string, source: string, webEnabled: boolean, version: number = 1,
   gatewayEnabled: boolean = false): string[] {
   const file = (channel === 'preview' ? 'preview' : 'stable') + '.json';
   const github = RAW_BASE + version.toString() + '/' + file;
-  if (gatewayEnabled) return [WEB_BASE + version.toString() + '/' + file,github];
+  const website = WEB_BASE + version.toString() + '/' + file;
   const mirrored: string[] = ['https://ghfast.top/' + github, 'https://gh-proxy.com/' + github];
-  if (source === 'web') return webEnabled ? [WEB_BASE + version.toString() + '/' + file] : [];
+  if (source === 'web') return webEnabled ? [website] : [];
+  const preferWeb = source === 'auto' && webEnabled;
+  if (gatewayEnabled) return preferWeb ? [website,github] : [github];
   if (source === 'github') return [github];
   if (source === 'mirror') return mirrored;
-  const result: string[] = [github];
+  const result: string[] = preferWeb ? [website,github] : [github];
   for (const url of mirrored) result.push(url);
-  if (webEnabled) result.push(WEB_BASE + version.toString() + '/' + file);
   return result;
 }
 

@@ -1,6 +1,6 @@
 """校验桌面回归生成器的精确 hunk 偏移及真实 SDL 补丁链，所有输出位于系统临时目录。
 
-默认从现役 series 重放稀疏源并生成/执行四个 SDL 宿主目标；--repo 显式提供只读 SDL
+默认从现役 series 重放稀疏源并生成/执行 SDL 和 GLFW 的宿主目标；--repo 显式提供只读 SDL
 仓库时，再从 deps.lock pin 导出被补丁引用的原始文件，以真正的 git apply 逐个重放，
 逐已知行核对生成器结果。此测试不修改 SDL checkout、patch 或 pin，也不构建 HAP。
 """
@@ -97,10 +97,12 @@ with workspace_temporary_directory(prefix='amcl-desktop-generator-') as director
         standalone = temporary / 'standalone'
         subprocess.run([sys.executable, str(root / 'scripts/generate-desktop-review-tests.py'),
                         '--out', str(standalone), '--sdl-repo', str(applied)], check=True)
-        for file in generated.iterdir():
-            assert file.read_bytes() == (standalone / file.name).read_bytes(), file.name
+        expected = {f.relative_to(generated) for f in generated.rglob('*') if f.is_file()}
+        assert expected == {f.relative_to(standalone) for f in standalone.rglob('*') if f.is_file()}
+        for relative in expected:
+            assert (generated / relative).read_bytes() == (standalone / relative).read_bytes(), relative
         print('PASS standalone --sdl-repo verified against pinned --repo generated sources')
-    for unit in ['sdl_profile', 'sdl_owner', 'sdl_hide', 'sdl_fullscreen']:
+    for unit in ['glfw_monitor', 'glfw_context', 'sdl_profile', 'sdl_owner', 'sdl_hide', 'sdl_fullscreen']:
         binary = temporary / (unit + '.exe')
         compile_cpp(generated / (unit + '.cpp'), binary, defines=['AMCL_NATIVE_DESKTOP_ONLY=0'])
         subprocess.run([str(binary)], check=True, timeout=20)

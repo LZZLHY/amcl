@@ -19,7 +19,8 @@ import { util } from '@kit.ArkTS';
 import { DesktopLaunchSnapshot, DesktopLaunchSnapshotRef } from '../runtime/DesktopLaunchSnapshot';
 import { GraphicsRecoveryStore } from '../runtime/GraphicsRecoveryStore';
 import { GraphicsHistoryStore } from '../runtime/GraphicsHistoryStore';
-import { GraphicsRecoveryTicket, GraphicsRecoveryDispatch, graphicsRecoveryPermitted } from '../runtime/GraphicsRecoveryPolicy';
+import { GraphicsRecoveryTicket, GraphicsRecoveryDispatch } from '../runtime/GraphicsRecoveryPolicy';
+import { getGraphicsRecoveryOwner } from '../runtime/GraphicsRecoveryOwner';
 import { GameLayoutJournal, GameLayoutImportReport } from '../runtime/GameLayoutJournal';
 import { SessionRecoveryRuntime } from '../runtime/SessionRecoveryRuntime';
 import { GameRunAdmission } from '../runtime/GameRunAdmission';
@@ -422,6 +423,28 @@ struct Index {
   private versionExportDismiss_: ((back?: boolean) => void) | undefined = undefined
   // M2 Phase B：账户管理 Sheet
   @State @Watch('syncDock_') showAccountListSheet: boolean = false
+  @State private openLoginFirst_: boolean = false
+  /** 只消费用户在消息详情主动点按的本机意图。离开消息页后若首页不可用，不在稍后突然唤起授权。 */
+  private requestPlayerLogin_(): void {
+    if (!this.readyForNotice_() || this.showAccountListSheet || this.showMessages_ ||
+      this.updateDialogCtrl_ !== null || this.remoteDialog_ !== null) return;
+    const manager = getAccountManager();
+    if (!manager.isReady()) { this.safeToast_('正在读取账号，请稍后重试'); return; }
+    const current = manager.getAvailableSelection();
+    if (current instanceof MicrosoftAccount && !current.requiresSignIn()) return;
+    this.showAppearanceFirst_ = false;
+    this.openLoginFirst_ = manager.loginMigrationKind() !== 'choose' &&
+      !(manager.hasUnavailableAccounts && !current) && !(manager.list().length > 0 && !current);
+    this.showAccountListSheet = true;
+  }
+
+  private consumeLoginNotice_(): void {
+    const at = AppStorage.get<number>('amclPlayerLoginIntent') ?? 0;
+    if (!at || !this.readyForNotice_() || this.showMessages_) return;
+    AppStorage.setOrCreate<number>('amclPlayerLoginIntent', 0);
+    const age = Date.now() - at;
+    if (age >= 0 && age < 10000 && getAccountManager().loginMigrationKind()) this.requestPlayerLogin_();
+  }
   @State accountUsername: string = '未登录'
   @State accountTypeLabel: string = '点击登录以验证游戏资格'
   /** 当前账户的 MC UUID（36 位 dash 格式）；HomeTab 拼 Crafatar 头像 URL 用。 */
@@ -489,8 +512,8 @@ struct Index {
   @StorageProp('desktopSessionRevision') @Watch('onDesktopSessionChanged') private desktopSessionRevision: number = 0
   @StorageProp('desktopLaunchError') @Watch('onDesktopLaunchError') private desktopLaunchError: string = ''
   @StorageProp('graphicsRecoverySignal') @Watch('onGraphicsRecoverySignal_') private graphicsRecoverySignal_: number = 0
-  private pendingGraphicsRecoveryId_: string = ''
-  private graphicsRecoveryPolling_: boolean = false
+  // 只有当前装载的页面可在父侧完成派发。待处理尝试和启动授权由进程内的原受理者保存。
+  private recoveryViewEpoch_: number = 0
   private graphicsPreferenceStamp_(): string {
     const preferences = new PreferenceManager(this.context)
     return GraphicsRecoveryStore.preferenceHash(preferences.graphicsProfile + ':' + preferences.graphicsProfileExplicit
@@ -527,61 +550,30 @@ struct Index {
       this.safeToast_('图形恢复未能完成：' + error.message)
     })
   }
-  /** 返回信号只唤醒核验。必须等待游戏锁和原 PID 都结束，且用户没有另选实例/设置。 */
+  /** 入口只提供当前设置和原业务派发。页面被替换后，旧异步结果不能启动另一局。 */
   private async recoverGraphics_(): Promise<void> {
-    if (!GameRunAdmission.isAllowed()) return
-    if (this.graphicsRecoveryPolling_ || this.pendingGraphicsRecoveryId_.length === 0) return
-    const id: string = this.pendingGraphicsRecoveryId_
-    const ticket = GraphicsRecoveryStore.ticket(this.context.filesDir, id)
-    const failure = GraphicsRecoveryStore.failure(this.context.filesDir, id)
-    const outcome = GraphicsHistoryStore.outcome(this.context.filesDir, id)
-    if (ticket === undefined || (failure === undefined && outcome === undefined)) return
-    // 恢复仍属于原用户启动，不能在等待旧进程结束后重新捕获授权给旧请求续命。
-    const admission: string = this.pendingRunAdmission_
-    GameRunAdmission.assertToken(this.context, admission)
-    const childPid: number = failure !== undefined ? failure.childPid : outcome!.childPid
-    this.graphicsRecoveryPolling_ = true
-    try {
-      const deadline: number = Date.now() + 5000
-      let state: number = -1
-      let alive: number = -1
-      do {
-        GameRunAdmission.assertToken(this.context, admission)
-        if (this.pendingGraphicsRecoveryId_ !== id) return
-        state = testNapi.desktopGameProcessState(this.context.filesDir, 0)
-        alive = testNapi.desktopProcessAlive(childPid)
-        if (state === 0 && alive === 0) break
-        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 100) })
-      } while (Date.now() < deadline)
-      GameRunAdmission.assertToken(this.context, admission)
-      if (state === 0 && alive === 0 && outcome !== undefined && outcome.childPid === childPid && failure?.diagnosticInjected !== true) {
-        try {
-          if (GraphicsHistoryStore.learn(this.context.filesDir, ticket, outcome, testNapi.desktopProcessId(),
-            this.pendingGraphicsRecoveryId_, Date.now())) AppLogger.info(TAG,
-            `graphics_history_learned profile=${outcome.profile} scope=${outcome.scopeHash} status=${outcome.status}`, LOG_DOMAIN_LAUNCH)
-        } catch (historyError) { AppLogger.warn(TAG, 'Optional graphics history persistence deferred', historyError, LOG_DOMAIN_LAUNCH) }
+    const epoch = this.recoveryViewEpoch_
+    await getGraphicsRecoveryOwner().wake(this.context, {
+      current: (): boolean => epoch === this.recoveryViewEpoch_ && this.launcherWorkVisible_ &&
+        this.launcherWorkForeground_ && this.launcherInitializationComplete_,
+      launchStamp: (ticket: GraphicsRecoveryTicket): string => {
+        if (ticket.mcDir !== this.mcRoot() || ticket.version !== this.mcVersion) return ''
+        return this.graphicsLaunchStamp_(ticket.gameDir, ticket.jdk, ticket.xmx)
+      },
+      rejected: (): void => { this.safeToast_('玩家、实例或启动设置已变化，请手动重新启动游戏') },
+      dispatch: async (ticket: GraphicsRecoveryTicket, retry: GraphicsRecoveryDispatch, admission: string): Promise<void> => {
+        if (epoch !== this.recoveryViewEpoch_) return
+        if (this.pendingDesktopSnapshot === ticket.id) {
+          DesktopLaunchSnapshot.discard(this.context, ticket.id)
+          this.pendingDesktopSnapshot = ''
+        }
+        this.preLaunchGameDir = ticket.gameDir
+        this.preLaunchJdkVersion = ticket.jdk
+        this.preLaunchXmx = ticket.xmx
+        this.safeToast_('图形初始化失败，正在新进程尝试兼容后端')
+        await this.performLaunch(retry, admission)
       }
-      if (failure === undefined || id !== this.pendingGraphicsRecoveryId_) return
-      const stamp = this.graphicsLaunchStamp_(ticket.gameDir, ticket.jdk, ticket.xmx)
-      if (!stamp || stamp !== ticket.preferenceStamp || ticket.mcDir !== this.mcRoot() || ticket.version !== this.mcVersion) {
-        this.pendingGraphicsRecoveryId_ = ''
-        this.safeToast_('玩家、实例或启动设置已变化，请手动重新启动游戏')
-        return
-      }
-      if (!graphicsRecoveryPermitted(ticket, failure, this.pendingGraphicsRecoveryId_, testNapi.desktopProcessId(),
-        state, alive, this.mcVersion, this.mcRoot(), stamp, Date.now())) return
-      if (!GraphicsRecoveryStore.claim(this.context.filesDir, id)) return
-      this.pendingGraphicsRecoveryId_ = ''
-      DesktopLaunchSnapshot.discard(this.context, this.pendingDesktopSnapshot)
-      this.pendingDesktopSnapshot = ''
-      this.preLaunchGameDir = ticket.gameDir; this.preLaunchJdkVersion = ticket.jdk; this.preLaunchXmx = ticket.xmx
-      this.safeToast_('图形初始化失败，正在新进程尝试兼容后端')
-      AppLogger.warn(TAG, `graphics_recovery_start root=${ticket.rootActivityId} previous=${ticket.activityId}`
-        + ` failed=${failure.profile} candidate=${failure.nextProfile}`, undefined, LOG_DOMAIN_LAUNCH)
-      const retry: GraphicsRecoveryDispatch = { rootActivityId: ticket.rootActivityId, attempt: 1, profile: failure.nextProfile, launchStamp: stamp }
-      if (failure.diagnosticInjected === true || ticket.diagnosticInjected === true) retry.diagnosticInjected = true
-      await this.performLaunch(retry, admission)
-    } finally { this.graphicsRecoveryPolling_ = false }
+    })
   }
   @StorageProp('gameLayoutSyncNotice') @Watch('onGameLayoutSyncNotice') private gameLayoutSyncNotice: string = ''
   /** 布局保存的冲突/暂失败不伪装成游戏启动失败；原文保留，用户知道去哪里查看。 */
@@ -777,6 +769,8 @@ struct Index {
       return
     }
     this.remoteWake_();
+    // 页面先可见、Ability 后回前台时也必须重新核验原请求，不能只有单一信号来源。
+    this.onGraphicsRecoverySignal_()
     if (this.tasksProjectionDirty_) {
       this.tasksProjectionDirty_ = false
       this.tasksRev++
@@ -892,7 +886,9 @@ struct Index {
   private remoteWake_():void {
     if(!this.readyForNotice_())return;
     try{
+      if(getAccountManager().isReady())this.announcements_.syncLoginReminder(getAccountManager().loginMigrationKind());
       const fresh=this.announcements_.enter(this.context,false);
+      this.consumeLoginNotice_();
       if(fresh){this.remoteRefreshAt_=0;this.gameLaunchedThisSession=false;this.shownUpdateKey_='';this.shownUpdateRequired_=false;}
       this.remoteLater_(350);
     }catch(_){ /* 存储不可用不改变原本启动器的就绪条件。 */ }
@@ -1000,6 +996,13 @@ struct Index {
           this.showUpdateDialog(decision.manifest,true);
         }
       }else if(item){
+        if(choice==='primary'&&item.action==='microsoftLogin'){
+          if(!this.announcements_.same(item)||!getAccountManager().loginMigrationKind())return;
+          // 标读失败不阻断玩家主动登录。等待期间若已切换账号或撤回，不能重新打开窗口。
+          try{await this.announcements_.act(item,choice);}catch(_){}
+          if(this.announcements_.same(item)&&getAccountManager().loginMigrationKind())this.requestPlayerLogin_();
+          return;
+        }
         if(choice==='primary'&&!await takeAction(this.context,this.getUIContext(),item)){this.safeToast_('消息已失效或目标暂不可用');return;}
         await this.announcements_.act(item,choice);
       }
@@ -1031,13 +1034,13 @@ struct Index {
   }
   private recoveryPromptShown: boolean = false
   private autoUpdateCheckStarted: boolean = false
-  /** 自更新缺少运行时的明确出口；只切到既有设置页，不自行下载用户运行时。 */
+  /** 新签名器不依赖 JDK。旧事务或 App/JDK 联合计划仍可能需要运行时修复，直接定位下载页对应分类。 */
   @StorageProp('amclUpdateOpenSettings') @Watch('onUpdateOpenSettings_') private updateOpenSettings_: number = 0
   // 更新服务独立于本页面封账；成功/失败/取消都刷新最近活动，不能只等待路由再次显示。
   @StorageProp('amclUpdateActivityRevision') @Watch('refreshRecentActivities_') private updateActivityRevision_: number = 0
   /** 普通任务只在耐久开账/封账边沿刷新历史，进度tick不再承担存储事务。 */
   @StorageProp('amclTaskActivityRevision') @Watch('refreshRecentActivities_') private taskActivityRevision_: number = 0
-  private onUpdateOpenSettings_(): void { this.currentTab = 2; }
+  private onUpdateOpenSettings_(): void { this.jumpToDownloadSub(5); }
   @StorageProp('amclUpdateRecoveryRequested') @Watch('onUpdateRecoveryRequested_') private updateRecoveryRequested_: number = 0
   private handledUpdateRecovery_: number = 0
   private onUpdateRecoveryRequested_(): void {
@@ -1248,6 +1251,7 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    this.recoveryViewEpoch_++
     this.startupAlive_ = true;
     this.bindShellSkills_();
     this.bindSettingsSkill_();
@@ -1579,7 +1583,7 @@ struct Index {
     }
     // 冷启动经「打开方式」拉起（EntryAbility.onCreate 已写入 uri）→ 消费并跳到导入流程。
     this.tryConsumeLayoutImport()
-    this.onGraphicsRecoverySignal_()
+    this.consumeLoginNotice_()
     this.drainUpdateDialogs_()
     this.showUpdateRecovery_()
     // 路由被覆盖时保留的通知不会再次触发 Watch，返回后按真实可见资格补消费。
@@ -1647,7 +1651,9 @@ struct Index {
 
   /** 从 AccountManager 同步当前账户名 / 类型 / UUID 到 @State，驱动 HomeTab 头部卡片刷新。 */
   private refreshCurrentAccount(): void {
-    const acc = getAccountManager().getAvailableSelection()
+    const manager = getAccountManager()
+    const acc = manager.getAvailableSelection()
+    if (manager.isReady()) this.announcements_.syncLoginReminder(manager.loginMigrationKind())
     if (!acc) {
       this.accountUsername = getAccountManager().hasUnavailableAccounts ? '账号暂不可用' : '未登录'
       this.accountTypeLabel = '点击登录以验证游戏资格'
@@ -1657,13 +1663,14 @@ struct Index {
       return
     }
     this.accountUsername = acc.getDisplayName()
-    this.accountTypeLabel = acc instanceof MicrosoftAccount && acc.requiresSignIn() ? '需重新授权' : '微软账户'
+    this.accountTypeLabel = acc instanceof MicrosoftAccount && acc.requiresSignIn() ? '需重新登录' : '微软账户'
     this.accountUuid = acc.uuid
     this.accountSkinUrl = acc.getSkinUrl() ?? ''
     this.accountSlim_ = acc.getSkinVariant() === 'SLIM'
   }
 
   aboutToDisappear() {
+    this.recoveryViewEpoch_++
     this.dockBehavior_?.dispose()
     this.dockBehavior_ = undefined
     this.unbindSettingsSkill_();
@@ -1933,6 +1940,7 @@ struct Index {
    * 任一步失败都不破坏现状（保持原位置 + Toast）。
    */
   private handleStorageLocationChange(loc: string, migrate?: boolean, report: (outcome: string) => void = (): void => {}): void {
+    if (this.storageSwitching_) { report('failed'); return; }
     let target = parseStorageLocation(loc)
     if (target === this.storageLocation) {
       const prefs=this.getPrefManager_();
@@ -2016,38 +2024,50 @@ struct Index {
     }
   }
 
-  /** 真正执行切换。migrate=true 时先把当前根的数据复制到目标根。 */
+  private storageSwitching_: boolean = false;
+  /** 迁移前冻结来源，位置保存和最终复核与复制共用一次独占预约。 */
   private applyStorageSwitch(target: StorageLocation, migrate: boolean, report: (outcome: string) => void = (): void => {}): void {
-    let from = GameStorage.resolveMcDir(this.context, this.storageLocation)
-    let to = GameStorage.resolveMcDir(this.context, target)
-
-    let commit = (): void => {
-      this.saveLauncherChange_({'mcStorageLocation':target}, (): void => {
-        this.storageLocation = this.getPrefManager_().mcStorageLocation as StorageLocation
-        if (migrate) this.toast_('数据迁移完成')
-        // 私有游戏进程仍活跃时推迟部署；不能因切换首页路径改写正在使用的运行时。
-        this.deployRuntimeIfIdle_()
-        this.scanVersions()
-        this.updateJdkReadyState()
-        this.toast_('已切换到' + (target === StorageLocation.EXTERNAL ? '外部存储 (Download/AMCL)' : '沙箱存储'))
-      }).then((saved: boolean): void => { report(saved ? 'saved' : 'unconfirmed'); });
+    if (this.storageSwitching_ || this.launchDispatching_ || this.showPreLaunchSheet ||
+        this.managementAccess_().gameBusy() || DesktopLaunchSnapshot.pending(this.context,this.pendingDesktopSnapshot)) {
+      this.toast_('请先结束游戏、启动准备或正在进行的存储切换'); report('failed'); return;
     }
-
-    if (migrate) {
-      this.toast_('正在迁移游戏数据，请稍候...')
-      let migLabel = (this.storageLocation === StorageLocation.EXTERNAL ? '外部' : '沙箱')
-        + ' → ' + (target === StorageLocation.EXTERNAL ? '外部' : '沙箱')
-      getTaskActivityOwner().run<void>({ category: ActivityCategory.STORAGE, title: '存储迁移' },
-        async (activity: BusinessActivity): Promise<void> => { activity.event(migLabel); await GameStorage.migrate(from, to) },
-        (): BusinessActivityResult => ({ state: LedgerState.SUCCESS, summary: migLabel })).then(() => {
-        commit()
-      }).catch((e: Error) => {
-        AppLogger.error(TAG, 'migrate failed', e, LOG_DOMAIN_LAUNCH)
-        this.toast_('迁移失败：' + e.message + '（已保持原位置）'); report('failed')
-      })
-    } else {
-      commit()
-    }
+    const original=this.storageLocation;
+    const from=GameStorage.resolveMcDir(this.context,original), to=GameStorage.resolveMcDir(this.context,target);
+    const active=(): boolean=>this.startupAlive_ && this.storageLocation===original && !this.managementAccess_().gameBusy() &&
+      this.mcRoot()===from && GameStorage.resolveMcDir(this.context,target)===to;
+    this.storageSwitching_=true;
+    const commit=(): Promise<boolean>=>this.saveLauncherChange_({'mcStorageLocation':target},(): void=>{
+      this.storageLocation=this.getPrefManager_().mcStorageLocation as StorageLocation;
+    },active);
+    const label=(original===StorageLocation.EXTERNAL?'外部':'沙箱')+' → '+(target===StorageLocation.EXTERNAL?'外部':'沙箱');
+    if (migrate) this.toast_('正在复制并核对游戏数据，请勿修改两侧文件…');
+    const task=migrate ? getTaskActivityOwner().run<boolean>({category:ActivityCategory.STORAGE,title:'存储迁移'},
+      async (activity: BusinessActivity): Promise<boolean>=>{
+        activity.event(label);
+        if(!active()) throw new Error('存储位置或游戏状态已变化');
+        await GameStorage.migrate(from,to);
+        if(!active()) throw new Error('存储位置或游戏状态已变化');
+        return await commit();
+      },(saved: boolean): BusinessActivityResult=>({
+        state:saved?LedgerState.SUCCESS:LedgerState.FAILED,summary:saved?label:'复制已完成，但位置保存未确认'
+      })) : commit();
+    task.then((saved: boolean): void=>{
+      this.storageSwitching_=false;
+      if (!saved) { report('unconfirmed'); return; }
+      if (migrate) this.toast_('数据迁移完成');
+      // 位置已经确认，刷新失败也必须让请求收口，不能再报告仍使用旧位置。
+      try {
+        this.deployRuntimeIfIdle_();
+        this.scanVersions();
+        this.updateJdkReadyState();
+      } catch (e) { AppLogger.warn(TAG,'refresh after storage switch failed',e,LOG_DOMAIN_LAUNCH); }
+      this.toast_('已切换到'+(target===StorageLocation.EXTERNAL?'外部存储':'沙箱存储'));
+      report('saved');
+    },(e: Error): void=>{
+      this.storageSwitching_=false;
+      AppLogger.error(TAG,'migrate failed',e,LOG_DOMAIN_LAUNCH);
+      this.toast_('迁移失败：'+e.message+'（已保持原位置）');report('failed');
+    });
   }
 
   /** 先退出首页临时视图，其余返回仍交给设置二级分区或原路由。 */
@@ -2200,7 +2220,12 @@ struct Index {
     const required = installerJdkMajor(game, loader);
     if (!required) return '';
     if (!pickInstalledJdkMajor(required, this.installedJdkMajors_())) return 'INSTALLER_JDK_REQUIRED';
-    try { if (testNapi.checkJitAvailable()) return ''; } catch (_) { /* 无有效 JIT 不启动安装器。 */ }
+    try { if (testNapi.checkJitAvailable()) return ''; }
+    catch (_) {
+      // 无法查询和确认不可用都拒绝进入安装器，前者单独保留诊断。
+      try { AppLogger.warn(TAG, '无法核验安装器的 JIT 能力', undefined, LOG_DOMAIN_LAUNCH); }
+      catch (_) { return 'INSTALLER_JIT_REQUIRED'; }
+    }
     return 'INSTALLER_JIT_REQUIRED';
   }
 
@@ -2441,9 +2466,14 @@ struct Index {
       const ticket=GraphicsRecoveryStore.ticket(this.context.filesDir,id)
       if (!ticket || ticket.rootActivityId!==activity || ticket.mcDir!==this.mcRoot()) continue
       const outcome=GraphicsHistoryStore.outcome(this.context.filesDir,id)
-      const failure=GraphicsRecoveryStore.failure(this.context.filesDir,id)
+      // 领取文件和下一次实际尝试是独立证据。读取不会重开票据，也不会把领取推断为成功。
+      const claimed=GraphicsRecoveryStore.claimed(this.context.filesDir,ticket)
+      const failure=claimed ?? GraphicsRecoveryStore.failure(this.context.filesDir,id)
       attempts.push({'activityId':ticket.activityId,'rootActivityId':ticket.rootActivityId,'attempt':ticket.attempt,'instance':ticket.version,
-        'retryProfile':ticket.retryProfile,'failureCode':failure?.code ?? outcome?.code ?? '', 'outcome':outcome?.status ?? 'unknown','stage':outcome?.stage ?? failure?.stage ?? '','profile':outcome?.profile ?? '', 'savedOutcome':outcome!==undefined})
+        'retryProfile':ticket.retryProfile, 'failureCode':failure?.code ?? outcome?.code ?? '',
+        'outcome':outcome?.status ?? 'unknown', 'stage':outcome?.stage ?? failure?.stage ?? '',
+        'profile':outcome?.profile ?? failure?.profile ?? '', 'savedOutcome':outcome!==undefined,
+        'retryClaimed':claimed!==undefined})
     }
     return attempts.length?{'state':'ready','attempts':attempts}:{'state':'unavailable','reason':'noRetainedTickets'}
   }
@@ -3064,9 +3094,12 @@ struct Index {
       return;
     }
     // 面向所有入口给出可操作的早期提示；真正的联网校验在游戏准备流程执行。
-    if (!getAccountManager().getAvailableSelection()) {
+    const player = getAccountManager().getAvailableSelection();
+    if (!(player instanceof MicrosoftAccount) || player.requiresSignIn()) {
       observer?.stop('needsUser', 'launch-admission')
-      this.safeToast_('请点击首页头像，登录拥有 Minecraft Java 版的微软账户')
+      // 机器入口只返回等待用户；直接点启动则就地带回登录，不自动续启游戏。
+      if (!observer) this.requestPlayerLogin_();
+      else this.safeToast_('请在账号管理中登录微软账号')
       return
     }
     try { this.pendingRunAdmission_ = GameRunAdmission.capture(this.context) }
@@ -3242,6 +3275,7 @@ struct Index {
     admission: string = this.pendingRunAdmission_, observer?: LaunchAttemptObserver): Promise<void> {
     if (recovery !== undefined) this.assertGraphicsRetry_(recovery)
     if (observer!==undefined && !this.launchStillCurrent_(observer)) { observer.stop('blocked','launch-context-changed'); return }
+    if (this.storageSwitching_) throw new Error('游戏存储位置正在切换，请完成后再启动');
     if (this.desktopPreparing || DesktopLaunchSnapshot.pending(this.context, this.pendingDesktopSnapshot)) { observer?.stop('blocked','launch-busy'); return }
     if (getGameSessionHost().isRunning()) {
       await this.returnExistingGame_(observer)
@@ -3272,6 +3306,8 @@ struct Index {
       }
     }
     if (recovery !== undefined) this.assertGraphicsRetry_(recovery)
+    // 在前面的布局同步 await 期间也可能收到存储切换请求。
+    if (this.storageSwitching_) throw new Error('游戏存储位置正在切换，请完成后再启动');
     let mcDir = this.mcRoot()
     let gameDir = this.preLaunchGameDir
     let jdkVer = this.preLaunchJdkVersion
@@ -3319,7 +3355,7 @@ struct Index {
         if (state === 1 && observer!==undefined) { observer.stop('blocked','existing-session-identity-unverified'); return }
         if (state === 0) {
           // 聚焦仍在运行的GameAbility不能清掉其待消费回执；只有确实新建一局才替换身份。
-          if (recovery === undefined) this.pendingGraphicsRecoveryId_ = ''
+          if (recovery === undefined) getGraphicsRecoveryOwner().replace('', '')
           // 核验账号和持久化快照期间也可能换人或换设置，不得把变化后的身份贴回原启动票据。
           const stamp = this.graphicsLaunchStamp_(gameDir, jdkVer, xmx)
           const snapshot: DesktopLaunchSnapshotRef = await DesktopLaunchSnapshot.prepare(this.context,
@@ -3340,9 +3376,9 @@ struct Index {
             // 票据提交之后才做有界维护；当前启动身份排除，缓存清理失败不能改变启动结果。
             try { testNapi.graphicsRecoveryMaintain(this.context.filesDir + '/graphics-recovery', snapshot.id) }
             catch (maintenanceError) { AppLogger.warn(TAG, 'Graphics ticket maintenance deferred', maintenanceError, LOG_DOMAIN_LAUNCH) }
-            this.pendingGraphicsRecoveryId_ = snapshot.id
+            getGraphicsRecoveryOwner().replace(snapshot.id, admission)
           } catch (recoveryError) {
-            this.pendingGraphicsRecoveryId_ = ''
+            getGraphicsRecoveryOwner().replace('', '')
             // 首次正常启动的可选恢复记录失败，不应阻断已经准备好的游戏启动。
             // 重试则必须携带明确候选；票据失败时拒绝派发，防止又回到原自动后端。
             if (recovery !== undefined) throw recoveryError as Error
@@ -3694,7 +3730,7 @@ struct Index {
       return;
     }
 
-    if ((m.updateChannel ?? 'stable') !== this.getPrefManager_().appUpdateChannel) return
+    if ((UpdateChecker.selectedChannel(m)) !== this.getPrefManager_().appUpdateChannel) return
     const key=UpdateChecker.targetKey(m,ProductBuildProfile.product);
     if(!manual&&key===this.shownUpdateKey_)return;
     const candidate = SideloadUpdatePromptPolicy.candidate(m, manual)
@@ -3721,7 +3757,7 @@ struct Index {
         entries.unshift({type:'notice',text:bodyOf(rule.rule,english)+'\n'+rule.rule.consequence+date});
       }
       // 展示面固定本次清单，后续重新检查不会替换已经展示的目标。
-      const selfUpdateParams: SideloadUpdatePageParams | undefined = ProductBuildProfile.storeChannel
+      const selfUpdateParams: SideloadUpdatePageParams | undefined = !DistributionPolicy.allowSideloadUpdates()
         ? undefined : { manifest: m, autoStart: true }
       // 正在展示的新提示已经消费旧的延后状态；若用户再次点「稍后」，回调会写入新时间。
       // 延后由成功检查时的目标身份变化自动清理。
@@ -3737,8 +3773,8 @@ struct Index {
         },
         builder: UpdateDialog({
           theme: this.theme,
-          newVersion: m.versionName.length > 0 ? m.versionName : m.tag,
-          currentVersion: UpdateChecker.currentVersionName() || APP_VERSION,
+          newVersion: m.versionName.length > 0 ? UpdateChecker.targetLabel(m) : m.tag,
+          currentVersion: UpdateChecker.currentLabel(),
           title: rule?titleOf(rule.rule,english):(UpdateChecker.isStableReturn(m) ? '返回正式版' : ''),
           releaseDate: m.date,
           sizeLabel: m.sizeBytes > 0 ? formatBytes(m.sizeBytes) : '',
@@ -3746,12 +3782,13 @@ struct Index {
           requiredNotice:{reason:rule?bodyOf(rule.rule,english):'',consequence:rule?.rule.consequence??'',exitLabel:required?'暂不启动游戏':'暂不使用'},
           entries: entries,
           showChangelogEntry: true,
-          actionLabel: UpdateChecker.isStableReturn(m) ? '返回此正式版' : '立即更新',
+          actionLabel: DistributionPolicy.isDesktopInstaller() ? '前往官网下载直装包' :
+            (UpdateChecker.isStableReturn(m) ? '返回此正式版' : '立即更新'),
           selfUpdateParams: selfUpdateParams,
           onDismissGuardReady: (guard: () => boolean): void => { allowDismiss = guard; },
           onExitGuardReady: (exit: () => boolean): void => { this.exitPresentedUpdate = exit; },
-          sourceLabel: 'GitHub 发布',
-          showManualDownload: !ProductBuildProfile.storeChannel,
+          sourceLabel: DistributionPolicy.isDesktopInstaller() ? 'AMCL 官网 · 已签名 APP' : 'GitHub 发布',
+          showManualDownload: DistributionPolicy.allowSideloadUpdates(),
           onManualDownload: (): void => {
             this.closeUpdateDialog_()
             this.openExternalUrl(m.url)
@@ -3762,7 +3799,7 @@ struct Index {
             this.openExternalUrl(m.url)
           },
           onLater: () => {
-            this.getPrefManager_().deferAppUpdate(ProductBuildProfile.product,m.updateChannel ?? 'stable',UpdateChecker.targetKey(m,ProductBuildProfile.product))
+            this.getPrefManager_().deferAppUpdate(ProductBuildProfile.product,UpdateChecker.selectedChannel(m),UpdateChecker.targetKey(m,ProductBuildProfile.product))
             // updateDot/latestSeenVersionCode 均不清除，所以下次启动红点仍在。
             this.closeUpdateDialog_()
           },
@@ -3774,7 +3811,7 @@ struct Index {
         autoCancel: !m.mandatory&&!required,
         onWillDismiss: (action: DismissDialogAction): void => { if (allowDismiss()) action.dismiss(); },
         cancel: (): void => {
-          this.getPrefManager_().deferAppUpdate(ProductBuildProfile.product,m.updateChannel ?? 'stable',UpdateChecker.targetKey(m,ProductBuildProfile.product))
+          this.getPrefManager_().deferAppUpdate(ProductBuildProfile.product,UpdateChecker.selectedChannel(m),UpdateChecker.targetKey(m,ProductBuildProfile.product))
           this.updateDialogCtrl_ = null
           UpdatePromptPresenter.release(this.updatePresenterOwner)
           this.drainUpdateDialogs_()
@@ -3796,7 +3833,7 @@ struct Index {
   /** 恢复入口独立于新清单；已安装latest但系统执行权未知仍能进入真实核实。 */
   private showUpdateRecovery_(): void {
     if (!this.startupFinished_ || this.showMcErrorSheet || this.recoveringSessions_ || this.recoveryPresentationDeferred_) return;
-    if (ProductBuildProfile.storeChannel || this.recoveryPromptShown || this.updateDialogCtrl_ !== null || this.showPrivacy ||
+    if (!DistributionPolicy.allowSideloadUpdates() || this.recoveryPromptShown || this.updateDialogCtrl_ !== null || this.showPrivacy ||
       AppStorage.get<boolean>('amclHostPageVisible') !== true) return
     const service = SideloadUpdateService.get(this.context)
     if (!service.needsAttention() || !UpdatePromptPresenter.claim(this.updatePresenterOwner)) return
@@ -3858,9 +3895,9 @@ struct Index {
       // 出队时重核通道，已过期的应用结果不能阻塞后续运行时提示。
       const candidate = SideloadUpdatePromptPolicy.select(this.pendingAppUpdate_, this.gameLaunchedThisSession)
       this.pendingAppUpdate_ = null
-      if (candidate !== null && (candidate.manifest.updateChannel ?? 'stable') === this.getPrefManager_().appUpdateChannel) {
+      if (candidate !== null && (UpdateChecker.selectedChannel(candidate.manifest)) === this.getPrefManager_().appUpdateChannel) {
         // 更新页或关于页可能在首页隐藏时完成了同通道的新查询；旧红点和旧弹窗必须一同失效。
-        const latest = this.getPrefManager_().appUpdateTarget(ProductBuildProfile.product, candidate.manifest.updateChannel ?? 'stable');
+        const latest = this.getPrefManager_().appUpdateTarget(ProductBuildProfile.product, UpdateChecker.selectedChannel(candidate.manifest));
         const key = UpdateChecker.targetKey(candidate.manifest, ProductBuildProfile.product);
         if (!latest || latest === key) {
           this.showUpdateDialog(candidate.manifest, candidate.manual);
@@ -3970,6 +4007,11 @@ struct Index {
   /** 续作元数据I/O故障只留下可解释状态，不能打断主App已完成的首页交接。 */
   private markRuntimeAppVerified_(): void {
     // 只有Coordinator核原终态/实际包后能确认绑定意图；首页不能用任意历史Verified授予许可。
+    if (DistributionPolicy.isDesktopInstaller()) {
+      // 系统安装不拥有自签事务；仍由运行时服务复核已装宿主，不能把网页跳转记作成功。
+      this.resumeRuntimeDependency_();
+      return;
+    }
     SideloadUpdateService.get(this.context).resumeVerifiedCompletion().then((): void=>{this.resumeRuntimeDependency_();})
       .catch((error: Error): void=>{this.jdkCatalogStatus='更新交接等待：'+error.message;});
   }
@@ -4359,7 +4401,7 @@ struct Index {
     UpdateChecker.checkForUpdate(undefined, ProductBuildProfile.product, channel).then((res: UpdateCheckResult) => {
       if(channel !== this.getPrefManager_().appUpdateChannel) return
       this.applyUpdateResult(res)
-      if (res.ok && res.hasUpdate && res.manifest !== null && !this.gameLaunchedThisSession
+      if (res.ok && res.hasUpdate && res.manifest !== null && !UpdateChecker.isStableReturn(res.manifest) && !this.gameLaunchedThisSession
           && UpdateChecker.shouldShowAutoPrompt(Date.now(), this.getPrefManager_().appUpdateDeferredAt(ProductBuildProfile.product,this.getPrefManager_().appUpdateChannel))) {
         this.showUpdateDialog(res.manifest, false)
       }
@@ -4372,10 +4414,10 @@ struct Index {
   private applyUpdateResult(res: UpdateCheckResult): void {
     if (!res.ok || res.manifest === null) return
     const channel=this.getPrefManager_().appUpdateChannel
-    if((res.manifest.updateChannel ?? 'stable')!==channel) return
+    if((UpdateChecker.selectedChannel(res.manifest))!==channel) return
     this.getPrefManager_().rememberAppUpdate(ProductBuildProfile.product,channel,res.manifest.versionCode,
       UpdateChecker.targetKey(res.manifest,ProductBuildProfile.product))
-    this.updateDot=res.hasUpdate
+    this.updateDot=res.hasUpdate && !UpdateChecker.isStableReturn(res.manifest)
   }
 
   /** 用系统浏览器打开外部链接（release 下载页）。 */
@@ -5606,7 +5648,11 @@ struct Index {
   private MessagesPanel_() {
     MessageCenterContent({
       panel: true, hostVisible: this.showMessages_ && this.downloadHostVisible_,
-      onClose: (): void => { this.showMessages_ = false }
+      onClose: (): void => { this.showMessages_ = false },
+      onLoginRequested: (): void => {
+        this.showMessages_ = false
+        setTimeout((): void => { this.consumeLoginNotice_() }, 0)
+      }
     })
   }
 
@@ -5620,8 +5666,10 @@ struct Index {
       deviceForm: this.deviceForm,
       appBreakpoint: this.appBreakpoint,
       openAppearanceFirst: this.showAppearanceFirst_,
+      openLoginFirst: this.openLoginFirst_,
+      onLoginConsumed: (): void => { this.openLoginFirst_ = false },
       onAppearanceConsumed: (): void => { this.showAppearanceFirst_ = false },
-      onClose: () => { this.showAppearanceFirst_ = false; this.showAccountListSheet = false },
+      onClose: (): void => { this.openLoginFirst_ = false; this.showAppearanceFirst_ = false; this.showAccountListSheet = false },
       onAccountsChanged: () => { this.refreshCurrentAccount() },
     })
   }

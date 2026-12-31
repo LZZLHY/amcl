@@ -13,6 +13,8 @@ export { SideloadUpdatePageParams } from './SideloadUpdatePromptPolicy';
 export class SideloadUpdateViewModel {
   message: string = '正在准备更新';
   version: string = '';
+  /** 恢复中的同名包也要展示实际发行类型。 */
+  releaseKind?: string;
   phase: string = 'idle';
   materialReady: boolean = false;
   working: boolean = false;
@@ -68,7 +70,7 @@ export class SideloadUpdateViewModel {
     if (value.runtimeGeneration !== this.runtimeGeneration) { this.retireRuntime(); return; }
     this.attemptId = value.attemptId;
     this.message = value.message;
-    this.version = value.version;
+    this.version = value.version; this.releaseKind=value.releaseKind;
     this.phase = value.phase;
     this.materialReady = value.materialReady;
     this.working = value.working;

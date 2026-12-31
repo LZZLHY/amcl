@@ -185,6 +185,14 @@ def function(source, name):
     return block(source, match.start())
 
 
+def glfw_review_headers(output):
+    """将真实窗口 ABI 与复查定义按源码相对位置复制到独立生成目录。"""
+    for name in ('glfw/amcl_native_window_lease_broker_abi.h', 'platform/drawable_review_abi.h'):
+        dest = output / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes((ROOT / 'entry/src/main/cpp' / name).read_bytes())
+
+
 def generate_glfw_context(output):
     """独立抽取当前 GLFW 生产函数；SDL 全量补丁回归仍由原 generate 路径严格校验。"""
     glfw = (ROOT / 'entry/src/main/cpp/glfw/glfw_compat.cpp').read_text(encoding='utf-8')
@@ -194,6 +202,7 @@ def generate_glfw_context(output):
                               'glfwSwapBuffers', 'glfwSwapInterval'])
     template = (HOST / 'desktop_review/glfw_context.cpp.in').read_text(encoding='utf-8')
     output.mkdir(parents=True, exist_ok=True)
+    glfw_review_headers(output)
     (output / 'glfw_context.cpp').write_text(template.replace('@PRODUCTION@', production),
                                             encoding='utf-8', newline='\n')
     print('GLFW context regression generated from current production functions; SDL recipe not evaluated')
@@ -238,7 +247,8 @@ def generate(output, sdl_repo=None, *, originals=None):
             'clearEglTlsAfterPartialDetach', 'makeGlfwContextCurrent', 'glfwMakeContextCurrent',
             'glfwOHOS_MakeContextCurrentChecked', 'glfwSwapBuffers', 'glfwSwapInterval']],
         'glfw_monitor': [error_slot[0], function(callbacks, 'glfwSetWindowIcon'),
-                         function(callbacks, 'glfwOHOS_ApplyInitialMonitor')],
+                         function(callbacks, 'glfwOHOS_ApplyInitialMonitor'), function(callbacks, 'desktopCommand'),
+                         function(callbacks, 'glfwSetWindowMonitor')],
         'sdl_profile': [function(gl, name) for name in ['OPENHARMONY_GLES_NativeGlRequired',
             'OPENHARMONY_GLES_EnsureUsableProfile', 'OPENHARMONY_GLES_TryPinConfig']],
         'sdl_hide': [function(desktop, 'Presented'), function(desktop, 'OPENHARMONY_DesktopCommand'), function(window, 'OPENHARMONY_HideWindow')],
@@ -289,6 +299,7 @@ def generate(output, sdl_repo=None, *, originals=None):
     if 'if (monitor && !glfwOHOS_ApplyInitialMonitor(win, monitor, width, height))' not in creation:
         raise ValueError('Initial monitor request disconnected from glfwCreateWindow')
     output.mkdir(parents=True, exist_ok=True)
+    glfw_review_headers(output)
     (output / 'graphics_runtime_abi.h').write_text(sdl['graphics_runtime_abi.h'], encoding='utf-8', newline='\n')
     (output / 'graphics_context_abi.h').write_text(sdl['graphics_context_abi.h'], encoding='utf-8', newline='\n')
     (output / 'sdl_aux_runtime_abi.h').write_text(sdl['sdl_aux_runtime_abi.h'], encoding='utf-8', newline='\n')

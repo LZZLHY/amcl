@@ -1,5 +1,5 @@
+import { GameContentWindow } from './GameContentWindow'
 import { GameWindowSnapshot } from './GameWindowSnapshot'
-import { common } from '@kit.AbilityKit'
 import { display, window } from '@kit.ArkUI'
 import {
   InputSurfaceContext,
@@ -13,6 +13,7 @@ let activeGameWindowOwnerId: number = 0
 let gameWindowRestoreBarrier: Promise<void> | undefined = undefined
 class MobileGameWindowBaseline {
   windowId: number = 0
+  source: GameContentWindow | undefined = undefined
   orientation: window.Orientation = window.Orientation.UNSPECIFIED
   layoutFullScreen: boolean = false
   restoreFailed: boolean = false
@@ -20,22 +21,27 @@ class MobileGameWindowBaseline {
 let gameWindowBaseline: MobileGameWindowBaseline | undefined = undefined
 
 function acquireGameWindowOwner(
+  source: GameContentWindow,
   windowId: number,
   orientation: window.Orientation,
   layoutFullScreen: boolean
 ): number {
+  // 新 Stage 可复用窗口号，绝不继承前一次装载留下的方向、布局或失败锁存。
+  if (gameWindowBaseline !== undefined && gameWindowBaseline.source !== source &&
+    gameWindowBaseline.source?.current() !== true) gameWindowBaseline = undefined
   const baseline: MobileGameWindowBaseline | undefined = gameWindowBaseline
-  if (baseline !== undefined && baseline.windowId !== windowId) return 0
+  if (baseline !== undefined && (baseline.source !== source || baseline.windowId !== windowId)) return 0
   if (baseline !== undefined && baseline.restoreFailed) return 0
   if (baseline === undefined) {
     const initial = new MobileGameWindowBaseline()
+    initial.source = source
     initial.windowId = windowId
     initial.orientation = orientation
     initial.layoutFullScreen = layoutFullScreen
     gameWindowBaseline = initial
   }
-  const id: number = nextGameWindowOwnerId
-  if (nextGameWindowOwnerId < 9007199254740991) nextGameWindowOwnerId++
+  if (nextGameWindowOwnerId >= 9007199254740991) return 0
+  const id: number = nextGameWindowOwnerId++
   activeGameWindowOwnerId = id
   return id
 }
@@ -61,6 +67,15 @@ function trackGameWindowRestore(pending: Promise<void>): void {
  */
 export class MobileGameWindowCoordinator {
   private activeWindow: window.Window | undefined = undefined
+  private content: GameContentWindow | undefined = undefined
+  private retired: (() => void) | undefined = undefined
+  private readonly onRetired = (): void => {
+    // 先撤销旧窗口的操作权。宿主负责输入与常亮，协调器只收回自己登记的订阅。
+    const callback = this.retired
+    this.retired = undefined
+    if (callback !== undefined) callback()
+    else this.restore().catch((): void => {})
+  }
   private initialOrientation: window.Orientation = window.Orientation.UNSPECIFIED
   private initialLayoutFullScreen: boolean = false
   private entered: boolean = false
@@ -75,9 +90,10 @@ export class MobileGameWindowCoordinator {
   private displayIdChangeListener: Callback<number> =
     (_displayId: number): void => { this.updateSnapshotFromActiveWindow() }
 
-  enter(context: common.UIAbilityContext): Promise<GameWindowSnapshot> {
+  enter(contentId: number, retired?: () => void): Promise<GameWindowSnapshot> {
+    if (this.enterPromise === undefined) this.retired = retired
     if (this.enterPromise !== undefined) return this.enterPromise
-    this.enterPromise = this.enterInternal(context)
+    this.enterPromise = this.enterInternal(contentId)
     return this.enterPromise
   }
 
@@ -94,10 +110,13 @@ export class MobileGameWindowCoordinator {
   }
 
   /** 输入与画面几何借用相同窗口对象，页面恢复后由新协调器重新登记。 */
-  inputWindow(): window.Window | undefined { return this.activeWindow }
+  inputWindow(): window.Window | undefined {
+    const win = this.activeWindow
+    return win !== undefined && this.content?.owns(win) === true ? win : undefined
+  }
 
   snapshot(): GameWindowSnapshot {
-    if (this.activeWindow !== undefined) {
+    if (this.activeWindow !== undefined && this.ownsGameWindow() && !this.restoreRequested) {
       this.lastSnapshot = MobileGameWindowCoordinator.readSnapshot(
         this.activeWindow, this.surfacePublisher)
     }
@@ -105,21 +124,24 @@ export class MobileGameWindowCoordinator {
   }
 
   private async enterInternal(
-    context: common.UIAbilityContext
+    contentId: number
   ): Promise<GameWindowSnapshot> {
     try {
       if (this.restoreRequested) throw new Error('Game window enter cancelled')
+      const content = GameContentWindow.borrow(contentId)
+      this.content = content
       const restoreBarrier: Promise<void> | undefined = gameWindowRestoreBarrier
       if (restoreBarrier !== undefined) {
         try { await restoreBarrier } catch (_) {}
       }
       if (this.restoreRequested) throw new Error('Game window enter cancelled')
-      const win: window.Window = await window.getLastWindow(context)
-      if (this.restoreRequested) throw new Error('Game window enter cancelled')
+      const win: window.Window = await content.acquire()
+      if (this.restoreRequested || !content.owns(win)) throw new Error('Game window enter cancelled')
+      content.bind(this.onRetired)
       const before: window.WindowProperties = win.getWindowProperties()
       const orientation: window.Orientation = win.getPreferredOrientation()
       this.windowOwnerId = acquireGameWindowOwner(
-        before.id, orientation, before.isLayoutFullScreen)
+        content, before.id, orientation, before.isLayoutFullScreen)
       if (!this.ownsGameWindow()) throw new Error('Game window ownership rejected')
       this.activeWindow = win
       this.entered = true
@@ -139,11 +161,11 @@ export class MobileGameWindowCoordinator {
       // 否则用户关闭系统旋转锁定后会进入不支持的竖屏游戏。180° 翻转虽不改变宽高，
       // McGamePage 的 Display change 通知仍会重新采样 transform，推进输入/触控身份。
       await win.setPreferredOrientation(window.Orientation.AUTO_ROTATION_LANDSCAPE_RESTRICTED)
-      if (!this.ownsGameWindow()) throw new Error('Game window ownership replaced')
+      if (!this.ownsGameWindow() || this.restoreRequested) throw new Error('Game window ownership replaced')
       await win.setWindowLayoutFullScreen(true)
-      if (!this.ownsGameWindow()) throw new Error('Game window ownership replaced')
+      if (!this.ownsGameWindow() || this.restoreRequested) throw new Error('Game window ownership replaced')
       await win.setWindowSystemBarEnable([])
-      if (!this.ownsGameWindow()) throw new Error('Game window ownership replaced')
+      if (!this.ownsGameWindow() || this.restoreRequested) throw new Error('Game window ownership replaced')
 
       this.lastSnapshot = MobileGameWindowCoordinator.readSnapshot(win, this.surfacePublisher)
       return this.lastSnapshot
@@ -162,6 +184,8 @@ export class MobileGameWindowCoordinator {
         // 所以下面仍会对同一 Window 做 best-effort 回滚。
       }
     }
+    this.content?.unbind(this.onRetired)
+    this.retired = undefined
     const win: window.Window | undefined = this.activeWindow
     if (win === undefined) {
       this.closeSurfacePublisher()
@@ -193,18 +217,18 @@ export class MobileGameWindowCoordinator {
       firstError = e as Error
     }
     try {
-      await win.setWindowLayoutFullScreen(this.initialLayoutFullScreen)
+      if (this.ownsGameWindow()) await win.setWindowLayoutFullScreen(this.initialLayoutFullScreen)
     } catch (e) {
       if (firstError === undefined) firstError = e as Error
     }
     try {
-      await win.setPreferredOrientation(this.initialOrientation)
+      if (this.ownsGameWindow()) await win.setPreferredOrientation(this.initialOrientation)
     } catch (e) {
       if (firstError === undefined) firstError = e as Error
     }
     this.removeContextListeners(win)
     this.closeSurfacePublisher()
-    if (firstError !== undefined) {
+    if (firstError !== undefined && this.ownsGameWindow()) {
       const baseline: MobileGameWindowBaseline | undefined = gameWindowBaseline
       if (baseline !== undefined) baseline.restoreFailed = true
       throw firstError
@@ -238,6 +262,7 @@ export class MobileGameWindowCoordinator {
           // A known Window displayId must not be replaced with the default display.
         }
       }
+      snapshot.readContentDensity(win)
       const candidate = new InputSurfaceContextCandidate()
       candidate.windowId = snapshot.windowId
       candidate.displayId = snapshot.displayId
@@ -271,7 +296,7 @@ export class MobileGameWindowCoordinator {
 
   private updateSnapshotFromActiveWindow(): void {
     const win: window.Window | undefined = this.activeWindow
-    if (win === undefined) return
+    if (win === undefined || !this.ownsGameWindow() || this.restoreRequested) return
     try {
       this.lastSnapshot = MobileGameWindowCoordinator.readSnapshot(
         win, this.surfacePublisher)
@@ -285,11 +310,12 @@ export class MobileGameWindowCoordinator {
   }
 
   private ownsGameWindow(): boolean {
-    return this.windowOwnerId !== 0 && activeGameWindowOwnerId === this.windowOwnerId
+    return this.windowOwnerId !== 0 && activeGameWindowOwnerId === this.windowOwnerId &&
+      this.content?.current() === true && gameWindowBaseline?.source === this.content
   }
 
   private releaseGameWindowOwner(): void {
-    if (this.ownsGameWindow()) {
+    if (this.windowOwnerId !== 0 && this.windowOwnerId === activeGameWindowOwnerId) {
       activeGameWindowOwnerId = 0
       gameWindowBaseline = undefined
     }

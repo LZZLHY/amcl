@@ -9,11 +9,11 @@
 // 符号被调用，如 MC 26.1 的 IME 回调）抛异常崩溃。
 //
 // 本脚本核对：上游 generated GLFW.java 里 apiGetFunctionAddress[Optional](GLFW, "glfwXxx") 列出的
-// 全部 C 符号（118 必需 + 7 Optional），是否都在 entry/src/main/cpp/glfw/*.{cpp,c} 里实现。
+// 全部 C 符号（118 必需 + 7 Optional），是否由 entry/src/main/cpp/glfw 的 C/C++ 源文件或其显式引入的实现片段提供。
 //   - 必需符号缺失 → 一定崩（类初始化），硬失败。
 //   - Optional 符号缺失 → 被实际调用时才崩（MC 26.1 IME NPE 就是这么来的），默认也按硬失败处理
 //     （阈值 --max-optional-missing 控制；方案 B 下应 0）。
-// 另外校验 native glfw_compat.cpp 的 glfwGetVersionString 版本号与 deps.lock 部署版本一致。
+// 核对 GLFW 的文本标识与同一实现的数字接口。LWJGL 发布版本另列，两者采用不同的版本序列。
 //
 // 退出码：0 = 通过；非 0 = 超阈值。
 // 用法：
@@ -91,24 +91,39 @@ function upstreamSymbols(text) {
 // ── native 实现的 C 符号（定义或前向声明都算"可导出"）──────────
 function nativeImplementedSymbols(dir) {
   const set = new Set();
-  const files = fs.readdirSync(dir).filter((f) => /\.(c|cpp)$/.test(f));
+  // 只读取翻译单元实际引入的同目录实现。孤立的 .inc 和仅有声明的头不提供可调用符号。
+  const files = new Set(fs.readdirSync(dir).filter((f) => /\.(c|cpp)$/.test(f)));
   const reAny = /\b(glfw[A-Za-z0-9_]+)\s*\(/g;
   for (const f of files) {
     const txt = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const include of txt.matchAll(/^[ \t]*#[ \t]*include[ \t]+"([\w.-]+\.inc)"/gm)) {
+      files.add(include[1]);
+    }
     let m;
     while ((m = reAny.exec(txt))) set.add(m[1]);
   }
   return set;
 }
 
+// GLFW 数值契约与 JVM 加载的 LWJGL 发布号是两个独立的事实。
+function nativeApiVersion() {
+  const header = readOrDie(path.join(NATIVE_GLFW_DIR, 'glfw_compat.h'), 'GLFW ABI header');
+  const parts = ['MAJOR','MINOR','REVISION'].map(name =>
+    header.match(new RegExp('^#define\\s+GLFW_VERSION_' + name + '\\s+([0-9]+)\\s*$', 'm'))?.[1]);
+  return parts.every(Boolean) ? parts.join('.') : null;
+}
+
 // native glfw_compat.cpp 的版本串
 function nativeVersionNum() {
   if (!fs.existsSync(NATIVE_COMPAT)) return { str: null, num: null };
   const txt = fs.readFileSync(NATIVE_COMPAT, 'utf8');
-  const m = txt.match(/glfwGetVersionString\(void\)\s*\{\s*return\s*"([^"]+)"/);
-  const str = m ? m[1] : null;
-  const num = str ? (str.match(/\d+\.\d+\.\d+/) || [null])[0] : null;
-  return { str, num };
+  // 桌面和移动分支分别返回标识。两端均要读到，不再把 #if 后的实际版本误报为 null。
+  const body = txt.match(/glfwGetVersionString\(void\)\s*\{([^{}]*)\}/)?.[1] ?? '';
+  const api = nativeApiVersion();
+  const names = [...body.matchAll(/\breturn\s+(AMCL_GLFW_VERSION_TEXT\s+)?"([^"]+)"\s*;/g)]
+    .map(m => (m[1] ? api ?? '' : '') + m[2]);
+  const versions = new Set(names.map(name => name.match(/^\d+\.\d+\.\d+/)?.[0] ?? null));
+  return { str: names.join(' | ') || null, num: versions.size === 1 ? [...versions][0] : null };
 }
 
 // deps.lock [lwjgl-jars].version
@@ -132,9 +147,11 @@ const nativeMissing = [...required].filter((x) => !nativeSyms.has(x)).sort();
 const nativeOptMissing = [...optional].filter((x) => !nativeSyms.has(x)).sort();
 const nv = nativeVersionNum();
 const depVer = deployedVersion();
+const apiVersion = nativeApiVersion();
 
 const result = {
   deployedVersion: depVer,
+  nativeApiVersion: apiVersion,
   upstreamDistinctMethods: upMethods.size,
   requiredSymbolCount: required.size,
   optionalSymbolCount: optional.size,
@@ -153,7 +170,7 @@ if (hasFlag('json')) {
 
 const reqOk = nativeMissing.length <= DEFAULTS.maxNativeMissing;
 const optOk = nativeOptMissing.length <= DEFAULTS.maxOptionalMissing;
-const versionMismatch = depVer && nv.num && depVer !== nv.num;
+const versionMismatch = !apiVersion || !nv.num || apiVersion !== nv.num;
 const ok = reqOk && optOk; // 版本不一致只 WARN，不阻断（升级中途允许临时不一致）
 
 if (!hasFlag('json')) {
@@ -171,10 +188,10 @@ if (!hasFlag('json')) {
     `${optOk ? green(' OK ') : red('FAIL')}  native-optional    : 缺 ${nativeOptMissing.length} / ${optional.size} Optional 符号 (阈值 ${DEFAULTS.maxOptionalMissing})`,
   );
   console.log(
-    `${versionMismatch ? yellow('WARN') : green(' OK ')}  version-sync       : deps.lock=${depVer}  native="${nv.str}" (${nv.num})`,
+    `${versionMismatch ? yellow('WARN') : green(' OK ')}  version-sync       : glfwGetVersion=${apiVersion}  native="${nv.str}" (${nv.num})`,
   );
   if (versionMismatch) {
-    console.log(yellow(`       ⚠️ native 版本串与 deps.lock 部署版本不一致，升级时需同步刷新 glfw_compat.cpp。`));
+    console.log(yellow(`       ⚠️ GLFW 标识串缺失或与数字接口不一致，请核查两个前端分支。`));
   }
 
   if (hasFlag('list')) {

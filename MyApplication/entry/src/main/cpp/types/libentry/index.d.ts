@@ -31,7 +31,9 @@ export const isJvmTestRunning: () => boolean;
 // P6: MC 启动器
 // ⚰️ 2026-08-27：legacy mcLaunch 已退役（绕过 AmclClassLoader 隔离契约），见 napi_mc.cpp 墓碑。
 export const mcLaunchWithProfile: (filesDir: string, gameDir: string, jdkVersion: string, xmxMb: number, mainClass: string, classpath: string, mcArgsStr: string, extraJvmArgs?: string) => number;
-export const mcLaunchWithProfileV2: (filesDir: string, gameDir: string, jdkVersion: string, xmxMb: number, mainClass: string, classpath: string, mcArgs: string[], extraJvmArgs?: string[], returnToLauncherOnExit?: boolean) => number;
+export const mcLaunchWithProfileV2: (filesDir: string, gameDir: string, jdkVersion: string, xmxMb: number, mainClass: string, classpath: string, mcArgs: string[], extraJvmArgs?: string[], returnToLauncherOnExit?: boolean, dispatchLease?: string) => number;
+/** 只按已取得的同进程运行库租约核实这一笔启动调用。 */
+export const mcReadLaunchReceipt: (handle: string) => string;
 export const mcGetStatus: () => string;
 /** 同步启动后的图形失败 JSON（v1）；读取必须与启动调用处于同一线程。 */
 export const mcGetGraphicsLaunchFailure: () => string;
@@ -41,6 +43,11 @@ export const mcGetGraphicsRuntimeState: () => string;
 export const mcRequestResolutionScale: (percent: number) => boolean;
 /** 当前请求、逻辑/实际尺寸、观测来源与失败状态的v1 JSON，代次使用十进制字符串。 */
 export const mcGetResolutionState: () => string;
+/** 由游戏会话维护恢复期限。读取状态本身不改变结果。 */
+/** 可选原局 GUI 作用域仅用于已识别客户端的异步窗口核对，返回值不承诺已采用。 */
+export const mcMaintainResolution: (guiScope?: number) => boolean;
+/** 复核当前位置的实际画布，无需改变显示比例。 */
+export const mcRecheckResolution: () => boolean;
 export const mcGetGraphicsRuntimeFailure: () => string;
 export const desktopProcessAlive: (pid: number) => number;
 export const runtimeSlotCreateStage: (destination: string) => string;
@@ -697,6 +704,8 @@ export const startSideloadHdc: (identityRoot: string) => Promise<number>;
 export const configureSideloadInstallRoot: (filesDir: string) => boolean;
 /** 实际_POSIX CLK_TCK，用于严格绑定bm进程startTicks与hilog单调时间；未知返回0。 */
 export const sideloadInstallClockTicks: () => number;
+/** 异步执行本机签名操作。输入不可记录，返回固定错误分类或当前请求结果。 */
+export const sideloadSigningRequest: (request: string) => Promise<string>;
 /** SH租约持有到实际Native/processor收敛；空filesDir使用已固定root，失败返回0。 */
 export const acquireSideloadFileLease: (filesDir: string) => number;
 /** 只释放本PID的确切token，重复/旧token不会解除新的租约。 */
@@ -1240,11 +1249,14 @@ declare const testNapi: {
   // MC 启动器
   mcLaunchWithProfile: typeof mcLaunchWithProfile;
   mcLaunchWithProfileV2: typeof mcLaunchWithProfileV2;
+  mcReadLaunchReceipt: typeof mcReadLaunchReceipt;
   mcGetStatus: typeof mcGetStatus;
     mcGetGraphicsLaunchFailure: typeof mcGetGraphicsLaunchFailure;
     mcGetGraphicsRuntimeState: typeof mcGetGraphicsRuntimeState;
     mcRequestResolutionScale: typeof mcRequestResolutionScale;
     mcGetResolutionState: typeof mcGetResolutionState;
+    mcMaintainResolution: typeof mcMaintainResolution;
+    mcRecheckResolution: typeof mcRecheckResolution;
     mcGetGraphicsRuntimeFailure: typeof mcGetGraphicsRuntimeFailure;
     desktopProcessAlive: typeof desktopProcessAlive;
     runtimeSlotCreateStage: typeof runtimeSlotCreateStage;
@@ -1415,6 +1427,7 @@ declare const testNapi: {
   startSideloadHdc: typeof startSideloadHdc;
   configureSideloadInstallRoot: typeof configureSideloadInstallRoot;
   sideloadInstallClockTicks: typeof sideloadInstallClockTicks;
+  sideloadSigningRequest: typeof sideloadSigningRequest;
   acquireSideloadFileLease: typeof acquireSideloadFileLease;
   releaseSideloadFileLease: typeof releaseSideloadFileLease;
   discoverSideloadPort: typeof discoverSideloadPort;

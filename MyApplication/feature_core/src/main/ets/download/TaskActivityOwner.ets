@@ -224,7 +224,8 @@ export class TaskActivityOwner {
    */
   async run<T>(meta: LedgerBeginMeta, action: (activity: BusinessActivity) => Promise<T>,
     classify: (value: T) => BusinessActivityResult): Promise<T> {
-    const release = ProcessActivityCoordinator.instance().acquireFileTask(meta.title);
+    // 存储迁移的独占期覆盖最终复核、偏好提交与收尾。其他业务仍可彼此并行。
+    const release = ProcessActivityCoordinator.instance().acquireFileTask(meta.title, meta.category===ActivityCategory.STORAGE);
     let activity: BusinessActivity | undefined = undefined;
     try {
       activity = await this.begin(meta);

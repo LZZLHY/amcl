@@ -2,12 +2,17 @@
 import argparse
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = [
     'commons/src/main/ets/utils/ActivityLedger.ets',
+    'entry/src/main/ets/runtime/SessionRecoveryRuntime.ets',
+    'entry/src/main/ets/runtime/NativeLaunchExecutor.ets',
+    'launch/src/main/ets/SessionRecoveryCoordinator.ets',
+    'launch/src/main/ets/SessionOutcomeResolver.ets',
     'commons/src/main/ets/utils/EvidenceIo.ets',
     'commons/src/main/ets/utils/SessionCapture.ets',
     'commons/src/main/ets/utils/EvidenceExportSnapshot.ets',
@@ -32,8 +37,13 @@ def source(relative):
     return (ROOT / relative).read_text(encoding='utf-8')
 
 
-def verify(hap, mapping):
-    targets = json.loads(source('entry/build-profile.json5'))['targets']
+def verify_sources():
+    """桌面入口与实际收尾所有者共用主源码。配置沿用产品 JSON5 解析器，允许注释和尾逗号。"""
+    parser = ("import {parseJson5} from './scripts/product-contract.mjs';"
+              "import {readFileSync} from 'node:fs';"
+              "process.stdout.write(JSON.stringify(parseJson5(readFileSync('entry/build-profile.json5','utf8')).targets));")
+    targets = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', parser],
+                                                 cwd=ROOT, timeout=30))
     products = json.loads(source('config/products.json'))['products']
     desktop_products = [name for name, item in products.items() if item['family'] == 'desktop']
     assert desktop_products, 'no declared desktop product'
@@ -48,16 +58,32 @@ def verify(hap, mapping):
     assert "context.filesDir + '/logs/game'" in runtime
     assert 'setLedgerScopeSink(new EntryLedgerScopeSink())' in runtime
     game = source('entry/src/main/ets/pages/McGamePage.ets')
-    begin = game.index('ledgerBegin(profile.filesDir, sessionStartedAt, meta)')
+    begin = game.index('await ledgerBeginAsync(profile.filesDir, sessionStartedAt,')
     assert begin < game.index('testNapi.amclLedgerSetLaunchActivity(sessionStartedAt)', begin)
-    assert begin < game.index('testNapi.mcLaunchWithProfileV2(', begin)
+    # 同一启动仍须先取得活动身份。Native 边界只有一份运行库执行者。
+    assert begin < game.index('this.sessionHost.nativeLaunch.execute(', begin)
+    assert 'testNapi.mcLaunchWithProfileV2(' not in game
+    assert source('entry/src/main/ets/runtime/NativeLaunchExecutor.ets').count('testNapi.mcLaunchWithProfileV2(') == 1
     index = source('entry/src/main/ets/pages/Index.ets')
     assert '@Watch(\'onDesktopSessionChanged\')' in index
-    assert 'ledgerEnd(this.context.filesDir, startedAt, outcome)' in index
+    assert 'ledgerEnd(this.context.filesDir, startedAt, outcome)' not in index
     assert 'SettingsTab({' in index
     entry = source('entry/src/main/ets/entryability/EntryAbility.ets')
-    assert 'SessionMarker.readAndClear(this.context.filesDir)' in entry
-    assert "AppStorage.setOrCreate<number>('desktopSessionRevision'" in entry
+    # 由 Ability 唤醒现有协调器。读取待办、确认后清理和结果持久化不依赖首页存活。
+    assert 'SessionRecoveryRuntime.wake(this.context,' in entry and 'SessionMarker.readAndClear(' not in entry
+    recovery = source('entry/src/main/ets/runtime/SessionRecoveryRuntime.ets')
+    assert 'new SessionRecoveryCoordinator(context.filesDir,' in recovery
+    assert "AppStorage.setOrCreate<number>('desktopSessionRevision', revision + 1)" in recovery
+    coordinator = source('launch/src/main/ets/SessionRecoveryCoordinator.ets')
+    assert 'SessionMarker.pendingAsync(' in coordinator and 'SessionMarker.clearMatchingAsync(' in coordinator
+    assert 'await ledgerEndAsync(this.filesDir_, id, outcome,' in coordinator
+    for module in MODULES:
+        assert (ROOT / module).is_file(), module
+    return desktop_products
+
+
+def verify(hap, mapping):
+    desktop_products = verify_sources()
     maps = json.loads(mapping.read_text(encoding='utf-8'))
     with zipfile.ZipFile(hap) as package:
         abc = package.read('ets/modules.abc')

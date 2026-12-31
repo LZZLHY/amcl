@@ -152,6 +152,8 @@ mcGetGraphicsLaunchFailure
 mcGetGraphicsRuntimeState
 mcRequestResolutionScale
 mcGetResolutionState
+mcMaintainResolution
+mcRecheckResolution
 mcGetGraphicsRuntimeFailure
 desktopProcessAlive
 runtimeSlotCreateStage
@@ -168,6 +170,7 @@ graphicsRecoveryMaintain
 mcIsRunning
 mcLaunchWithProfile
 mcLaunchWithProfileV2
+mcReadLaunchReceipt
 mcReadLog
 probeNativePath
 verifyGameDirectoryWritable
@@ -191,6 +194,7 @@ runVulkanSelfTest
 runJavaProcessor
 cancelJavaProcessor
 # 自更新桥的属性名与Native注册表保持一致，不能被release混淆重命名。
+sideloadSigningRequest
 startSideloadHdc
 discoverSideloadPort
 runSideloadHdcCommand

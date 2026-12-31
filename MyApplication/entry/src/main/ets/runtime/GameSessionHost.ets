@@ -22,6 +22,9 @@ import { EntryTouchInputMaintenanceLease, startEntryTouchInputMaintenance,
   reconcileEntryTouchInputMaintenance, reconcileEntryTouchInputMaintenanceCleanup,
   EntryTouchInputMaintenanceStopReceipt, stopEntryTouchInputMaintenance } from '../components/EntryTouchInputMaintenance'
 import { GameLaunchGate } from './GameLaunchGate'
+import { GameGraphicsSession, GraphicsAttempt } from './GameGraphicsSession'
+import { NativeLaunchExecutor, LaunchDisposition } from './NativeLaunchExecutor'
+import { GraphicsLaunchFailure } from './GraphicsLaunchFailure'
 import { GameDialogRuntime } from './GameDialogRuntime'
 import { GameWindowKeepScreenOn } from './GameWindowKeepScreenOn'
 import { GameWindowInput } from './GameWindowInput'
@@ -44,6 +47,8 @@ export interface GameSessionFrontend {
   onState: (grabbed: boolean, active: boolean) => void
   /** 只在实际窗口重新获得系统焦点后请求页面恢复键盘接收节点。 */
   onWindowFocus?: () => void
+  onGraphicsMessage?: (message: string) => void
+  onLaunchConfirmed?: () => void
   onMaintenance: () => void
   onLog: () => void
 }
@@ -94,6 +99,53 @@ export class GameSessionHost {
   readonly textInputRuntime: EntryTextInputRuntime = new EntryTextInputRuntime()
   /** 单局single-flight属于会话，重建页面不能并行准备第二次Native/JVM启动。 */
   readonly launchGate: GameLaunchGate = new GameLaunchGate()
+  /** 生命周期由 Host 持有。准备阶段不跨 await 借页面，最终校验函数只在派发前同步运行。 */
+  readonly nativeLaunch: NativeLaunchExecutor = new NativeLaunchExecutor()
+  private graphics: GameGraphicsSession | undefined = undefined
+  private launchNotice: string = ''
+
+  private showGraphicsMessage(text: string): void {
+    this.launchNotice = text
+    const view = this.frontend
+    if (view !== undefined) this.runStep('graphics-message', (): void => { view.onGraphicsMessage?.(text) })
+  }
+
+  graphicsMessage(): string { return this.launchNotice }
+  holdsLaunchResources(): boolean { return this.nativeLaunch.accepted() || this.nativeLaunch.uncertain() }
+
+  /** 先装配本次活动信息，再进入实际 Native 调用。新挂页不生成新的尝试。 */
+  armGraphics(lease: GameFrontendLease | undefined, facts: GraphicsAttempt): void {
+    if (!this.accepts(lease) || this.graphics !== undefined || this.activityId <= 0 ||
+      facts.activityId !== this.activityId || (facts.ticket !== undefined && facts.ticket.activityId !== this.activityId)) {
+      throw new Error('图形启动尝试与当前会话不匹配')
+    }
+    const owner: GameGraphicsSession = new GameGraphicsSession(facts,
+      (): boolean => this.graphics === owner && !this.ended() && !this.exitStarted && this.activityId === facts.activityId,
+      (message: string): void => { this.showGraphicsMessage(message) },
+      (): void => { this.requestExit().catch((error: Error): void => { this.noteFault('graphics-exit', error) }) })
+    this.graphics = owner
+    this.markNativeAttempted(lease)
+  }
+
+  /** 同步准入失败必须匹配实际 profile。运行期错误只能由本局图形维护提交。 */
+  transferAdmission(launch: GraphicsLaunchFailure): boolean {
+    return !this.exitStarted && !this.ended() &&
+      this.graphics?.transferAdmission(launch.profile, launch.stage, launch.code, launch.diagnosticInjected === true) === true
+  }
+
+  /** 返回丢失时按原读租约再次对账。核实前不进入退出轮询、不重放启动操作。 */
+  private reconcileNativeLaunch(): void {
+    const outcome = this.nativeLaunch.reconcile()
+    if (outcome === undefined || this.ended() || this.exitStarted) return
+    if (outcome.state === LaunchDisposition.Accepted) {
+      if (!this.launched) this.markRunning()
+      this.launchNotice = ''
+      this.frontend?.onLaunchConfirmed?.()
+    } else {
+      this.showGraphicsMessage('原启动请求未成功，已停止自动重试。请返回启动器查看详情。')
+    }
+  }
+
   private configuration: InputConfigurationRuntime = new InputConfigurationRuntime()
   private state: string = 'Created'
   private activityId: number = 0
@@ -142,6 +194,7 @@ export class GameSessionHost {
   private boundInputPlan: ResolvedInputPlan | undefined = undefined
   private coordinator: ProductGameWindowCoordinator = new ProductGameWindowCoordinator()
   private windowEntered: boolean = false
+  private windowContentId: number = 0
   private windowInput: GameWindowInput | undefined = undefined
   // 首次实际运行时锁存用户偏好。同一局切前后台或重建页面仍使用同一个值。
   private keepScreenOnForGame: boolean | undefined = undefined
@@ -187,49 +240,59 @@ export class GameSessionHost {
    * 窗口获取/释放串行属于本局资源绑定。新前端等待原enter及原restore收口后才取得
    * 新publisher；迟到旧enter只恢复它原来取得的coordinator，不碰后来窗口。
    */
-  async enterWindow(lease: GameFrontendLease | undefined, context: common.UIAbilityContext): Promise<ProductGameWindowSnapshot> {
+  async enterWindow(lease: GameFrontendLease | undefined, contentId: number): Promise<ProductGameWindowSnapshot> {
     const pending: Promise<ProductGameWindowSnapshot> | undefined = this.enteringWindow
     if (pending !== undefined) { try { await pending } catch (_) { /* 原获取已自行恢复。 */ } }
     if (this.restoringWindow !== undefined) await this.restoringWindow
     if (!this.accepts(lease)) throw new Error('Stale frontend window acquisition')
-    if (this.windowEntered) return this.coordinator.snapshot()
+    if (!Number.isSafeInteger(contentId) || contentId <= 0) throw new Error('Game Stage is unavailable')
+    if (this.windowEntered) {
+      if (contentId !== this.windowContentId || this.coordinator.inputWindow() === undefined) {
+        throw new Error('Game window no longer belongs to this Stage')
+      }
+      return this.coordinator.snapshot()
+    }
     const coordinator: ProductGameWindowCoordinator = new ProductGameWindowCoordinator()
     this.coordinator = coordinator
-    const entering: Promise<ProductGameWindowSnapshot> = this.enterWindowInternal(lease, context, coordinator)
+    const entering: Promise<ProductGameWindowSnapshot> = this.enterWindowInternal(lease, contentId, coordinator)
     this.enteringWindow = entering
     try { return await entering }
     finally { if (this.enteringWindow === entering) this.enteringWindow = undefined }
   }
 
   private async enterWindowInternal(lease: GameFrontendLease | undefined,
-    context: common.UIAbilityContext, coordinator: ProductGameWindowCoordinator): Promise<ProductGameWindowSnapshot> {
+    contentId: number, coordinator: ProductGameWindowCoordinator): Promise<ProductGameWindowSnapshot> {
     try {
-      const snapshot: ProductGameWindowSnapshot = await coordinator.enter(context)
+      const snapshot: ProductGameWindowSnapshot = await coordinator.enter(contentId, (): void => {
+        if (this.coordinator !== coordinator) return
+        this.restoreWindow(coordinator).catch((error: Error): void => { this.noteFault('content-window-retired', error) })
+      })
       if (!this.accepts(lease)) throw new Error('Frontend retired during window acquisition')
+      this.windowContentId = contentId
       this.windowEntered = true
       this.windowId = snapshot.windowId
       const target = coordinator.inputWindow()
-      if (target !== undefined) {
-        const input: GameWindowInput = new GameWindowInput(target, (focused: boolean): void => {
-          // 迟到的旧窗口回调不能注销新窗口的捕获，即使系统复用了原窗口编号。
-          if (this.windowInput !== input || !this.accepts(lease) || coordinator !== this.coordinator) return
-          if (!focused && this.launched) {
-            this.runStep('window-focus-lost', (): void => { testNapi.noteCursorLockFocusLost() })
-          }
-          this.refreshEligibility()
-          if (focused && this.windowInput === input && input.allowsInput() && this.accepts(lease)) {
-            this.runStep('frontend-window-focus', (): void => { this.frontend?.onWindowFocus?.() })
-          }
-        }, (step: string, error: Error): void => { this.noteFault(step, error) })
-        this.windowInput = input
-        input.start()
-        if (this.windowInput !== input || !this.accepts(lease)) throw new Error('Window retired during input binding')
-      }
+      if (target === undefined) throw new Error('Game window retired before input registration')
+      const input: GameWindowInput = new GameWindowInput(target, (focused: boolean): void => {
+        // 迟到的旧窗口回调不能注销新窗口的捕获，即使系统复用了原窗口编号。
+        if (this.windowInput !== input || !this.accepts(lease) || coordinator !== this.coordinator) return
+        if (!focused && this.launched) {
+          this.runStep('window-focus-lost', (): void => { testNapi.noteCursorLockFocusLost() })
+        }
+        this.refreshEligibility()
+        if (focused && this.windowInput === input && input.allowsInput() && this.accepts(lease)) {
+          this.runStep('frontend-window-focus', (): void => { this.frontend?.onWindowFocus?.() })
+        }
+      }, (step: string, error: Error): void => { this.noteFault(step, error) })
+      this.windowInput = input
+      input.start()
+      if (this.windowInput !== input || !this.accepts(lease)) throw new Error('Window retired during input binding')
       this.startWindowKeepScreenOn()
       return snapshot
     } catch (error) {
       if (this.coordinator === coordinator) {
         this.windowEntered = false
+        this.windowContentId = 0
         this.closeWindowInput()
       }
       try { await coordinator.restore() } catch (restoreError) { this.noteFault('window-prepare-restore', restoreError) }
@@ -241,6 +304,7 @@ export class GameSessionHost {
   async restoreWindow(coordinator: ProductGameWindowCoordinator): Promise<void> {
     if (this.coordinator !== coordinator) { await coordinator.restore(); return }
     this.windowEntered = false
+    this.windowContentId = 0
     this.closeWindowInput()
     // 重复退出共用同一恢复屏障，后来的游戏窗口必须等原常亮写入和释放都结束。
     if (this.restoringWindow !== undefined) { await this.restoringWindow; return }
@@ -269,7 +333,9 @@ export class GameSessionHost {
       }
       if (!this.keepScreenOnForGame) return
       // 主窗口承载游戏页面。取当前进程的最后一个窗口可能选中游戏的子窗口。
-      this.windowKeepScreenOn = new GameWindowKeepScreenOn(context.windowStage.getMainWindowSync(),
+      const target = this.coordinator.inputWindow()
+      if (target === undefined) return
+      this.windowKeepScreenOn = new GameWindowKeepScreenOn(target,
         (error: Error): void => { this.noteFault('game-window-keep-screen-on', error) })
       this.windowKeepScreenOn.start()
     } catch (error) {
@@ -499,6 +565,7 @@ export class GameSessionHost {
     if (this.ended() || this.inputPlanWire.length === 0) throw new Error('Input session launch not prepared')
     if (!this.inputPrepared) throw new Error('Input baseline not prepared')
     this.launched = true
+    this.graphics?.start()
     this.state = 'Running'
     this.startWindowKeepScreenOn()
     if (!this.grabSubscribed) {
@@ -531,6 +598,20 @@ export class GameSessionHost {
   stop(reason: string): GameSessionCleanupStep[] {
     if (this.ended()) return this.cleanupSnapshot()
     this.state = 'Stopping'
+    if (this.graphics !== undefined) {
+      // 保存与窗口释放共享原来的退出期限，不能为诊断另加一次阻塞。已停止的异步写回没有重试资格。
+      const result: GameSessionCleanupStep = { name: 'graphics-final-observation', completed: false, reason: 'Pending' }
+      this.cleanup.push(result)
+      this.graphics.close().then((): void => {
+        if (!this.exitReadinessFinalized) {
+          result.completed = true; result.reason = ''; this.logOutcome(reason)
+        }
+      }).catch((error: Error): void => {
+        if (!this.exitReadinessFinalized) {
+          result.reason = error.message; this.noteFault('graphics-final-observation', error); this.logOutcome(reason)
+        }
+      })
+    }
     // 已认领的资源异步释放；Pending不得被同步stop返回伪写为完成。
     if (this.sessionResource !== undefined) {
       const textureStep: GameSessionCleanupStep = { name: 'session-resource-stop', completed: false, reason: 'Pending' }
@@ -893,6 +974,8 @@ export class GameSessionHost {
       if (this.ended()) return
       this.heartbeat = -1
       this.maintenanceExecuting = true
+      this.runStep('native-receipt', (): void => { this.reconcileNativeLaunch() })
+      if (this.launched) this.runStep('graphics-maintenance', (): void => { this.graphics?.maintain() })
       this.runStep('window-focus', (): void => { this.windowInput?.maintain() })
       this.runStep('grab-state', (): void => { this.applyGrab(testNapi.isGrabbed()) })
       this.runStep('configuration', (): void => { this.configuration.reconcile() })
@@ -913,6 +996,15 @@ export class GameSessionHost {
       })
       this.runStep('pointer-maintenance', (): void => { getPointerVisibility().tick() })
       this.runStep('input-invariant', (): void => { testNapi.inputInvariantTick() })
+      // 复查与恢复计时属于游戏会话。无页面、关闭诊断或驱动无新帧时也必须执行。
+      if (this.launched) this.runStep('drawable-review', (): void => {
+        // 只按真实基础版本启用已验证的 SDL 游戏回读。独立进程和无触控面板也由本局统一维护。
+        if (this.realGameVersion === '26.4.1' && this.guiObservationScope > 0) {
+          testNapi.mcMaintainResolution(this.guiObservationScope)
+        } else {
+          testNapi.mcMaintainResolution()
+        }
+      })
       const frontend: GameSessionFrontend | undefined = this.frontend
       if (frontend !== undefined) this.runStep('frontend-maintenance', (): void => { frontend.onMaintenance() })
       this.maintenanceExecuting = false

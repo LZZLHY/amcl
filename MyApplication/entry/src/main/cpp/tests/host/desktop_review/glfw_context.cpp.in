@@ -1,3 +1,4 @@
+#include "glfw/amcl_native_window_lease_broker_abi.h"
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
@@ -27,6 +28,7 @@ using EGLDisplay=void*; using EGLSurface=void*; using EGLContext=void*; using EG
 #define EGL_NO_SURFACE nullptr
 #define EGL_NO_CONTEXT nullptr
 #define EGL_TRUE 1
+#define EGL_SUCCESS 0x3000
 #define EGL_OPENGL_API 1
 #define EGL_OPENGL_ES_API 4
 #define EGL_DRAW 2
@@ -48,15 +50,35 @@ using EGLDisplay=void*; using EGLSurface=void*; using EGLContext=void*; using EG
 #define AMCL_EXTERNAL_LOG_E(...) ((void)0)
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"%d: %s\n",__LINE__,#x); return 1; } } while(0)
 // 本夹具只观察GLFW跨入几何owner的调用，完整几何事务由backend-session回归验证。
+#if defined(AMCL_TEST_PHYSICAL_HANDOFF)
+struct BackendSessionHandle {
+    BackendSession* session;
+    bool presentRecordFailureLogged = false;
+};
+static uint64_t physical = 1, drawn = 1, acceptedStale = 0;
+static long long simulatedTime = 10;
+long long currentTimeMs() { return simulatedTime; }
+#else
 struct GeometryOwnerFixture {
     uint32_t flags=0, observedKind=99;int checkpoints=0,width=-1,height=-1;
+    bool presentationIdentity(uint64_t& token){token=57;return true;}
     uint32_t geometryWorkFlags(){return flags;}
     void geometryCheckpoint(){++checkpoints;}
     void observeDrawable(int w,int h,uint32_t kind){width=w;height=h;observedKind=kind;}
 };
 struct BackendSessionHandle {GeometryOwnerFixture* session;};
+#endif
 struct GLFWwindow {
+#if defined(AMCL_TEST_PHYSICAL_HANDOFF)
+    void* nativeWindowLeaseObject = nullptr;
+    int width = 640, height = 360;
+    uint64_t windowId = 1;
+    struct { void Observe(int, int) {} } sizeNotifications;
+#endif
     void* graphicsBackendSession=nullptr;
+    void* nativeWindowLeaseBroker=nullptr;
+    void* nativeWindow=reinterpret_cast<void*>(81);
+    bool redrawAfterPoll=false;
     uint64_t nativeWindowGeneration=1;
     int clientAPI=GLFW_OPENGL_API;
     bool contextLostFatal=false, eglTeardownPending=false, auxiliary=false;
@@ -83,6 +105,8 @@ static bool failBind=false, failInterval=false, consumeErrorInCallback=false;
 static bool deferredSwap=false;
 static bool drawableQueryOk=true;
 static uint64_t actualPresentSequence=0;
+static int rawFrames=0;
+void amclGraphicsPresentedV1(const char*) {++rawFrames;}
 int amclGraphicsReadPresentSequenceV1(uint64_t* out){*out=actualPresentSequence;return mobileGl?1:0;}
 static int recordedPresents=0, observedPresents=0, inputPresents=0;
 static uint64_t presentedInputWindow=0,presentedInputGeneration=0;
@@ -111,17 +135,33 @@ int eglMakeCurrent(EGLDisplay,EGLSurface surface,EGLSurface,EGLContext ctx){
     if(apiSelected()){driverOwner=0;driverContext=nullptr;driverSurface=nullptr;++unbinds;}return 1;
 }
 int eglGetError(){++eglCalls;++errorReads;const int error=pendingDriverError;pendingDriverError=0x3000;return error;}
-int eglSwapBuffers(EGLDisplay,EGLSurface){++eglCalls;if(failSwap){pendingDriverError=failureCode;return 0;}if(!deferredSwap)++actualPresentSequence;return EGL_TRUE;}
+int eglSwapBuffers(EGLDisplay, EGLSurface) {
+    ++eglCalls;
+    if (failSwap) { pendingDriverError = failureCode; return 0; }
+    if (!deferredSwap) {
+#if defined(AMCL_TEST_PHYSICAL_HANDOFF)
+        // 物理对象序号由驱动模型分配，独立于 EGL 句柄、发布代次和生产判断。
+        if (physical != drawn) ++acceptedStale;
+#endif
+        ++actualPresentSequence;
+    }
+    return EGL_TRUE;
+}
 int eglQuerySurface(EGLDisplay,EGLSurface,int field,int* out){++eglCalls;*out=field==EGL_WIDTH?640:360;if(!drawableQueryOk)pendingDriverError=EGL_BAD_SURFACE;return drawableQueryOk?EGL_TRUE:0;}
 int eglSwapInterval(EGLDisplay,int){++eglCalls;if(failInterval){pendingDriverError=failureCode;return 0;}return EGL_TRUE;}
 void ReportError(int error,const char*){lastError=error;if(consumeErrorInCallback)(void)eglGetError();}
-bool consumePublishedSurfaceState(GLFWwindow*,const char*,bool){return presentation;}
+#if !defined(AMCL_TEST_PHYSICAL_HANDOFF)
+bool consumePublishedSurfaceState(GLFWwindow*, const char*, bool, bool* replaced = nullptr) {
+    if (replaced) *replaced = false;
+    return presentation;
+}
 long long currentTimeMs(){return 100;}
 long long scheduleSurfaceRecovery(GLFWwindow* window){++window->surfaceRecoveryFailures;return 1;}
 void markEglSurfaceDetachPending(GLFWwindow* window,const char*){window->eglSurfaceDetachPending=true;}
 bool suspendGraphicsBackendSession(GLFWwindow*){return true;}
 bool destroyGraphicsBackendSession(GLFWwindow*,bool){return true;}
 void recordGraphicsBackendSessionPresent(GLFWwindow*){++recordedPresents;}
+#endif
 // 仅记录生产swap的精确出口；不能让替身选择窗口或提供匿名成功代替真实目标。
 void inputBridge_notifyFramePresentedForTargetV1(uint64_t window,uint64_t generation){
     ++inputPresents;presentedInputWindow=window;presentedInputGeneration=generation;
@@ -300,6 +340,9 @@ int main(){
 #ifdef AMCL_TEST_CREATE_PREFIX
     ResetFailureFixture();g_errorCallback=ReportError;
     CHECK(TestCreatePrefix()==1 && createTailCalls==1);
+    g_initialWindowClosed=true;
+    CHECK(TestCreatePrefix()==0 && createTailCalls==1 && lastError==GLFW_PLATFORM_ERROR && restartRequests==0);
+    g_initialWindowClosed=false;
     restartRequests=1;
     CHECK(TestCreatePrefix()==0 && createTailCalls==1 && lastError==GLFW_PLATFORM_ERROR);
     // typed core 的 context lost 要先交付原始错误，不得被随后通用创建失败丢成 code=0。
@@ -321,7 +364,15 @@ int main(){
     CHECK(geometry.checkpoints==1 && geometry.width==640 && geometry.height==360 && geometry.observedKind==1);
     drawableQueryOk=false;glfwSwapBuffers(&geometryWindow);
     CHECK(geometry.checkpoints==2 && geometry.width==0 && geometry.height==0 && geometry.observedKind==0);
-    drawableQueryOk=true;CHECK(glfwOHOS_MakeContextCurrentChecked(nullptr)==1);
+    drawableQueryOk=true;
+    const auto beforePoll=actualPresentSequence;
+    const int beforeInput=inputPresents;
+    geometryWindow.redrawAfterPoll=true;
+    glfwSwapBuffers(&geometryWindow);
+    CHECK(!geometryWindow.redrawAfterPoll && actualPresentSequence==beforePoll && inputPresents==beforeInput);
+    glfwSwapBuffers(&geometryWindow);
+    CHECK(actualPresentSequence==beforePoll+1 && inputPresents==beforeInput+1);
+    CHECK(glfwOHOS_MakeContextCurrentChecked(nullptr)==1);
     std::puts("GLFW context ownership, NO_API isolation and successful-swap-only presentation counters PASS");
     std::puts("GLFW EGL failure boundaries PASS: bind/release/API/auxiliary and presented swap/interval; first cause and resource ownership retained");
 }

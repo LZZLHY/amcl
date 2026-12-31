@@ -27,6 +27,13 @@ void WindowHostCore::commit(void* retiredPublication, AmclWindowHostCommitFn bef
     ++counters_.publications;
     if (beforeCommit) beforeCommit(&snapshot_, context);
     retire(retiredPublication);
+    // 先使旧快照不可采纳。任一正文被读到时，后一次代次读取必能看到撤销或此后发布。
+    targetGeneration_.store(0, std::memory_order_release);
+    const uint64_t extent = ready() ? (static_cast<uint64_t>(snapshot_.width) << 32) |
+        static_cast<uint32_t>(snapshot_.height) : 0;
+    targetWindow_.store(snapshot_.nativeWindow, std::memory_order_release);
+    targetExtent_.store(extent, std::memory_order_release);
+    targetGeneration_.store(snapshot_.generation, std::memory_order_release);
     // Preserve the established generation/state/generation reader contract.
     peekGeneration_.store(snapshot_.generation, std::memory_order_release);
     peekState_.store(snapshot_.state, std::memory_order_release);
@@ -47,6 +54,29 @@ void WindowHostCore::retryRetiredReferencesLocked() {
     }
 }
 
+uint64_t WindowHostCore::windowTarget(void* window, uint32_t* width, uint32_t* height) const {
+    if (!window || !width || !height) return 0;
+    *width = *height = 0;
+    // 无循环等待。发布交错时只说明当前不可用，不能把两次采样拼在一起或回退到旧宽高。
+    const auto generation = targetGeneration_.load(std::memory_order_acquire);
+    const auto* active = targetWindow_.load(std::memory_order_acquire);
+    const auto extent = targetExtent_.load(std::memory_order_acquire);
+    if (!generation || generation != targetGeneration_.load(std::memory_order_acquire)) return UINT64_MAX;
+    if (active != window) return 0;
+    *width = static_cast<uint32_t>(extent >> 32);
+    *height = static_cast<uint32_t>(extent);
+    return generation;
+}
+
+uint64_t WindowHostCore::beginWindowChange(void* window, uint64_t generation) {
+    // 只在内部重建时走短临界区，不能反向调用 entry、UI 或 EGL。旧资源的回调不影响新实例。
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!ready() || !generation || window != snapshot_.nativeWindow ||
+        generation != snapshot_.generation || !presenter_.token() ||
+        presenter_.generation() != generation || presentationObjectEpoch_ != objectEpoch_) return 0;
+    return review_.begin();
+}
+
 bool WindowHostCore::retryRetiredReferences() {
     std::lock_guard<std::mutex> lock(mutex_);
     retryRetiredReferencesLocked();
@@ -63,6 +93,8 @@ uint64_t WindowHostCore::publish(void* window, int width, int height, AmclWindow
         ++counters_.referenceFailures;
         return 0;
     }
+    // 新引用已获准。撤销必须早于原对象退休和任何可见发布。
+    review_.invalidate();
     retryRetiredReferencesLocked();
     withdrawTextInputDemand(textDemandWithdrawn);
     void* previous = publicationReference_ ? snapshot_.nativeWindow : nullptr;
@@ -89,6 +121,7 @@ uint64_t WindowHostCore::updateSize(void* expected, uint64_t generation, int wid
     if (renewEglToken && (!ready() || objectEpoch_ != presentationObjectEpoch_ ||
         presenter_.api() != 1u || presenter_.token() != renewEglToken || presenter_.generation() != generation ||
         width != snapshot_.width || height != snapshot_.height)) return 0;
+    review_.invalidate();
     const bool continuous = !renewEglToken && ready() && width > 0 && height > 0;
     withdrawTextInputDemand(textDemandWithdrawn);
     snapshot_.width = width;
@@ -106,6 +139,7 @@ uint64_t WindowHostCore::clear(void* expected, uint64_t generation, bool* textDe
     std::unique_lock<std::shared_mutex> inputLock(inputPublicationMutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     if (!expected || !generation || expected != snapshot_.nativeWindow || generation != snapshot_.generation || generation == UINT64_MAX) return 0;
+    review_.invalidate();
     withdrawTextInputDemand(textDemandWithdrawn);
     void* previous = publicationReference_ ? snapshot_.nativeWindow : nullptr;
     snapshot_.nativeWindow = nullptr;
@@ -172,10 +206,12 @@ int WindowHostCore::claimPresentation(void* window, uint64_t generation, uint32_
     std::lock_guard<std::mutex> lock(mutex_);
     uint64_t result = 0;
     if (!token || !ready() || window != snapshot_.nativeWindow || generation != snapshot_.generation ||
-        !presenter_.claim(window, generation, api, result)) {
+        !presenter_.canClaim(window, generation, api)) {
         ++counters_.rejectedPresentations;
         return 0;
     }
+    review_.invalidate();
+    if (!presenter_.claim(window, generation, api, result)) return 0;
     *token = result;
     presentationObjectEpoch_ = objectEpoch_;
     return 1;
@@ -184,17 +220,21 @@ int WindowHostCore::claimPresentation(void* window, uint64_t generation, uint32_
 int WindowHostCore::movePresentation(uint64_t token, void* window, uint64_t generation) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!ready() || window != snapshot_.nativeWindow || generation != snapshot_.generation ||
-        !presenter_.move(token, window, generation)) {
+        !token || token != presenter_.token()) {
         ++counters_.rejectedPresentations;
         return 0;
     }
+    if (generation != presenter_.generation() || presentationObjectEpoch_ != objectEpoch_) review_.invalidate();
+    if (!presenter_.move(token, window, generation)) return 0;
     presentationObjectEpoch_ = objectEpoch_;
     return 1;
 }
 
 int WindowHostCore::releasePresentation(uint64_t token) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!presenter_.release(token)) { ++counters_.rejectedPresentations; return 0; }
+    if (!token || token != presenter_.token()) { ++counters_.rejectedPresentations; return 0; }
+    review_.invalidate();
+    if (!presenter_.release(token)) return 0;
     presentationObjectEpoch_ = 0;
     return 1;
 }
@@ -225,11 +265,12 @@ int WindowHostCore::movePresentationGeometry(uint64_t token, void* window, uint6
     std::lock_guard<std::mutex> lock(mutex_);
     if (!ready() || !resourceEpoch || resourceEpoch != resourceEpoch_ ||
         window != snapshot_.nativeWindow || generation != snapshot_.generation ||
-        presenter_.generation() != previous || !presenter_.move(token, window, generation)) {
+        presenter_.generation() != previous || !token || token != presenter_.token()) {
         ++counters_.rejectedPresentations;
         return 0;
     }
-    return 1;
+    if (previous != generation) review_.invalidate();
+    return presenter_.move(token, window, generation) ? 1 : 0;
 }
 
 int WindowHostCore::setTextInputDemand(void* window, uint64_t generation, uint32_t sdlWindowId,

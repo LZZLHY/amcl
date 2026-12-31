@@ -8,6 +8,7 @@ import ts from './lib/ets-compiler.mjs';
 const root=join(dirname(fileURLToPath(import.meta.url)),'..');
 const source=readFileSync(join(root,'entry/src/main/ets/runtime/GameDialogRuntime.ets'),'utf8');
 const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;
+const retryWarnings=[];
 let next=0,retired=[],responses=[],attempts=[],queue=[],dialog,failReplies=0,failDetach=false;
 const napi={
   gameDialogAttach:()=>String(++next),
@@ -16,7 +17,12 @@ const napi={
   gameDialogReply:(g,id,result,user)=>{attempts.push({g,id,result,user});if(failReplies-->0)throw Error('injected reply');responses.push({g,id,result,user});return true;}
 };
 const ui={showAlertDialog:options=>{dialog=options;},getPromptAction:()=>({showToast:()=>{}})};
-const sandbox={exports:{},require:name=>name==='libentry.so'?{default:napi}:name==='commons'?{AppLogger:{warn(){},info(){}},LOG_DOMAIN_LAUNCH:1}:{}};
+const sandbox={exports:{},require:name=>name==='libentry.so'?{default:napi}:name==='commons'?{AppLogger:{warn(tag,line,detail){
+  if(line.includes('保留首次选择')){
+    retryWarnings.push({tag,detail});
+    throw Error('diagnostic write unavailable');
+  }
+},info(){}},LOG_DOMAIN_LAUNCH:1}:{}};
 vm.runInNewContext(compiled,sandbox,{filename:'GameDialogRuntime.production.js'});
 const runtime=sandbox.exports.GameDialogRuntime;
 runtime.attach(ui,1234);
@@ -30,6 +36,7 @@ assert.equal(responses.length,0);
 runtime.maintain();
 assert.deepEqual(responses,[{g:'1',id:'7',result:2,user:true}]);
 assert(attempts.every(x=>x.result===2&&x.user));
+assert.deepEqual(retryWarnings,[{tag:'GameDialog',detail:undefined}], '同一请求两次回包失败只记录一次');
 const oldButton=dialog.buttons[0].action;
 failDetach=true;assert.throws(()=>runtime.detach());
 failDetach=false;runtime.detach();assert.deepEqual(retired,['1','1']);

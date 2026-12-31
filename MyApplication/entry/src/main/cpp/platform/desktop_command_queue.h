@@ -16,7 +16,8 @@ public:
     void detach() { failed_ += pending_.size() + (inFlight_ ? 1 : 0); pending_.clear(); inFlight_ = 0; active_ = false; }
     uint64_t submit(Command command) {
         if (!active_ || pending_.size() >= 128 || sequence_ >= 9007199254740990ULL ||
-            command.kind < AMCL_DESKTOP_RESIZE || command.kind > AMCL_DESKTOP_CLIPBOARD_PERMISSION ||
+            command.kind < AMCL_DESKTOP_RESIZE || command.kind > AMCL_DESKTOP_WINDOWED_RESTORE ||
+            (command.kind == AMCL_DESKTOP_WINDOWED_RESTORE && (command.c <= 0 || command.d <= 0)) ||
             command.text.size() > 65536) return 0;
         command.sequence = ++sequence_; command.generation = generation_;
         pending_.push_back(std::move(command)); return sequence_;

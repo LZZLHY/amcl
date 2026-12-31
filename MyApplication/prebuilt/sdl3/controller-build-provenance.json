@@ -3,13 +3,13 @@
   "source": {
     "repository": "https://github.com/libsdl-org/SDL.git",
     "commit": "d4593c2c1fe695b23d30c7302b6c55ee7003913f",
-    "abiBase": "f87239e71e42da91ca317a12eefb82cfbf3393eb",
+    "abiBase": "147a8ee32dbf9ac02f3794964490687b6bbda1bc",
     "headersSha256": "67291995df4fb3676b1fe80cd838b6e76276d7571636a1aa6b104cca6e0cbf30"
   },
   "recipe": {
-    "frozenCommit": "6e6683b3b50272d3c1c2bdcf71e25635584096f0",
-    "patchsetSha256": "d66147a4df53a6c209f114e555659becb9f45e50d856edd46a3e9560247a7a17",
-    "revision": "SDL-d4593c2c-amcl-controller-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+    "frozenCommit": "84cb81de34b69dae18796d94ff8c28cd7c901765",
+    "patchsetSha256": "a447ace2c608259ffc32ac6b7b3ff9a1a7a64e6096827dbb827bc0451617bcfb",
+    "revision": "SDL-d4593c2c-amcl-controller-84cb81de34b69dae18796d94ff8c28cd7c901765",
     "orderedInputs": [
       {
         "name": "0001-controller.patch",
@@ -36,7 +36,7 @@
       {
         "file": "entry/src/main/cpp/platform/desktop_host_api.h",
         "destination": "src/video/openharmony/desktop_host_api.h",
-        "sha256": "b098eb39179d9f84815a3c738e59be1aa7933103515afb51250eb43c9b0079d3"
+        "sha256": "f38e4993bf8a41b92535b559917d446a91156b2bb8c5efc226a35590056eff9f"
       },
       {
         "file": "entry/src/main/cpp/platform/gamepad_change_query.h",
@@ -89,7 +89,7 @@
         "sha256": "dad92e1f46af0a53c1ec737ab4c5ffa34ac7c8fec723032bc4da73304a7668f2"
       }
     ],
-    "windowPeerSha256": "afd25814862415830e56a401557a70662e52f2c02beed2696c48648ff4d98a3b"
+    "windowPeerSha256": "cd5c5f69f381618a29d7b258183f3429a58aa4f2b054a55ac6b9399fec727c91"
   },
   "configuration": {
     "target": "aarch64-linux-ohos",
@@ -102,18 +102,18 @@
       "-DSDL_STATIC=OFF",
       "-DSDL_SHARED=ON",
       "-DCMAKE_PLATFORM_NO_VERSIONED_SONAME:BOOL=ON",
-      "-DSDL_REVISION:STRING=SDL-d4593c2c-amcl-controller-6e6683b3b50272d3c1c2bdcf71e25635584096f0",
+      "-DSDL_REVISION:STRING=SDL-d4593c2c-amcl-controller-84cb81de34b69dae18796d94ff8c28cd7c901765",
       "-DSDL_GPU:BOOL=OFF"
     ]
   },
   "artifacts": {
     "raw": {
       "size": 1992856,
-      "sha256": "0697eeab4722fafe0a3ecf8a256eef255abb4c4051adf0f7127755957664fe6d"
+      "sha256": "7579f80ce05871cf88925c77415b29dfabb790e0319b8e605153c83edf34f6f7"
     },
     "sdkStripAll": {
       "size": 1619600,
-      "sha256": "cf6b040dde1e4bcfeb3a08766f554f1eb02224478c138b507f6875f1e0725fff"
+      "sha256": "af27d608275d5bf5d6aecbb9684cf59ee04d65a7f8bc891d02d53b8938032a98"
     }
   },
   "toolSha256": {

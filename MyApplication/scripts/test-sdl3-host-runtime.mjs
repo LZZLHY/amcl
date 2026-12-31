@@ -138,12 +138,19 @@ const harness = fs.readFileSync(path.join(root, 'prebuilt/sdl3/tests/host-runtim
 assert.equal(harness.split('/* AMCL_PRODUCTION_FUNCTIONS */').length, 2);
 const temporary = fs.mkdtempSync(path.join(workspaceTempRoot(), 'amcl-sdl-host-'));
 try {
-  fs.writeFileSync(path.join(temporary, 'SDL_amclhostruntime.h'), header);
+  // 上游按 C 编译，聚合的 {0} 会清零全部成员。C++17 桩用 {} 表达同一初始化，
+  // 只转换这一种描述符的全零初始化，保留字段、分支及 -Werror，其他初始化方式均须重新审查。
+  function hostDescriptorSource(source, count) {
+    const init = /(AMCL_SdlHostDescriptor\s+(?:value|identity)\s*=\s*)\{\s*0\s*\}(\s*;)/g;
+    assert.equal([...source.matchAll(init)].length, count, 'SDL 生产描述符零初始化点发生变化');
+    return source.replace(init, '$1{}$2');
+  }
+  fs.writeFileSync(path.join(temporary, 'SDL_amclhostruntime.h'), hostDescriptorSource(header, 1));
   const sourceCopy = readSdl3SourceCopies(root).find(row => row.destination === 'src/video/openharmony/sdl_aux_runtime_abi.h');
   assert.ok(sourceCopy, '宿主测试须使用主窗口库实际同步的 ABI 头');
   const auxiliaryAbi = fs.readFileSync(path.join(root, sourceCopy.file), 'utf8').replace(/\r\n/g, '\n');
   fs.writeFileSync(path.join(temporary, 'sdl_aux_runtime_abi.h'), auxiliaryAbi);
-  fs.writeFileSync(path.join(temporary, 'host-runtime-test.cpp'), harness.replace('/* AMCL_PRODUCTION_FUNCTIONS */', productionFunctions));
+  fs.writeFileSync(path.join(temporary, 'host-runtime-test.cpp'), harness.replace('/* AMCL_PRODUCTION_FUNCTIONS */', hostDescriptorSource(productionFunctions, 5)));
   const compiler = compilerEnvironment();
   const executable = path.join(temporary, compiler.msvc ? 'host-runtime-test.exe' : 'host-runtime-test');
   const compileArgs = compiler.msvc

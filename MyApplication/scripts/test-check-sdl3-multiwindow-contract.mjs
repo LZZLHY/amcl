@@ -1383,6 +1383,24 @@ const observed = [...current.files].find(([, source]) => source.includes('data->
 check('production provider sequence comparison is present', Boolean(observed));
 if (observed) {
   const [file, source] = observed;
+  // 旧检查只验证“附近有角色判断”，在完整源码中会拒绝正确的回调前快照，稀疏模式却可漏过无条件通知。
+  for (const [label, needle, replacement] of [
+    ['ignoring snapshot', 'if (presented) {', 'if (result) {'],
+    ['ignoring review', 'if (current) {\n            OPENHARMONY_AMCL_NotifyFramePresented();',
+      'if (result) {\n            OPENHARMONY_AMCL_NotifyFramePresented();'],
+    ['substituting latest review', 'review->report(native_window, generation, token, stamp,',
+      'review->report(native_window, generation, token, review->read(),'],
+    ['observing auxiliary', 'const bool presented = data->role == OPENHARMONY_WINDOW_PRESENTED',
+      'const bool presented = data->role == OPENHARMONY_WINDOW_AUXILIARY_PBUFFER'],
+    ['forged snapshot', 'const bool presented = data->role == OPENHARMONY_WINDOW_PRESENTED && data->amcl_last_swap_presented;',
+      'const bool presented = data->role == OPENHARMONY_WINDOW_PRESENTED && result;'],
+    ['duplicate notification', 'OPENHARMONY_AMCL_NotifyFramePresented();',
+      'OPENHARMONY_AMCL_NotifyFramePresented(); OPENHARMONY_AMCL_NotifyFramePresented();']
+  ]) {
+    const changed = source.replace(needle, replacement);
+    check('production swap rejects ' + label, changed !== source &&
+      failedIds(analyzeFiles(new Map(current.files).set(file, changed), current)).includes('role-aware-swap'));
+  }
   const stale = source.replace('verify ? after_present > before_present : result', 'verify ? after_present >= before_present : result');
   check('unadvanced provider sequence cannot count as a new frame',
     failedIds(analyzeFiles(new Map(current.files).set(file, stale), current)).includes('role-aware-swap'));
@@ -1399,6 +1417,13 @@ const sparse = new Map([[sparsePath, ['head', 'alpha', 'beta', 'tail']]]);
 applySparsePatch(sparse, sparseChange(1, ['alpha', 'beta'], ['changed']), '<offset>');
 check('sparse exact unique offset preserves surrounding source',
   sparse.get(sparsePath).join('|') === 'head|changed|tail');
+// 当前增量补丁使用标准统一差异。无 diff --git 行时，同样必须重放每个文件和后续变更。
+const bare = new Map([[sparsePath, ['first']]]);
+const another = sparsePath.replace('fixture', 'second');
+const unified = sparseChange(1, ['first'], ['second']).replace(/^diff --git [^\n]*\n/, '');
+applySparsePatch(bare, unified + unified.replaceAll(sparsePath, another), '<two-unified>');
+applySparsePatch(bare, sparseChange(1, ['second'], ['third']), '<git-after-unified>');
+check('unified and git inputs update all source files', bare.get(sparsePath)?.[0] === 'third' && bare.get(another)?.[0] === 'second');
 const gapped = new Map();
 applySparsePatch(gapped, sparseChange(4, ['title setter'], ['updated setter']), '<gapped>');
 check('unknown upstream span stays separate from hunk',

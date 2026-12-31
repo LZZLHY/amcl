@@ -74,7 +74,12 @@ for (const change of [{ childPid: 21 }, { childPid: 0 }, { automatic: false }, {
   { nextProfile: 'unknown' }, { stage: 'artifacts' }, { stage: 'bootstrap' }, { code: 'random_failure' }]) {
   assert.equal(permits(ticket, { ...failure, ...change }), false, JSON.stringify(change));
 }
-assert.equal(policy.graphicsFailureRetryable('render', 'window-create-failed', 0), true);
+// 辅助窗口也能报告旧错误名。只有受管首次主窗闭锁才可作为零帧候选。
+assert.equal(policy.graphicsFailureRetryable('render', 'window-create-failed', 0), false);
+assert.equal(policy.graphicsFailureRetryable('render', 'auxiliary-window-create-failed', 0), false);
+assert.equal(policy.graphicsFailureRetryable('render', 'hidden-window-promotion-failed', 0), false);
+assert.equal(policy.graphicsFailureRetryable('render', 'initial-window-create-failed', 0), true);
+assert.equal(policy.graphicsFailureRetryable('render', 'initial-window-create-failed', 1), false);
 assert.equal(policy.graphicsFailureRetryable('render', 'eglSwapBuffers', 0), false, 'quick play may exist before first swap');
 assert.equal(policy.graphicsFailureRetryable('render', 'window-create-failed', 1), false);
 const candidates = [{ id: 'mobilegl', source: 'DEFAULT', selected: true, admitted: true, profile: registry.graphicsProfileById('mobilegl') },

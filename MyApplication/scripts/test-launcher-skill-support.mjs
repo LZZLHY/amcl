@@ -199,9 +199,12 @@ console.log('PASS launcher support, durable confirmation, strict alert readback 
 
 // 同安装码的预览版也应遵守真实版本顺序和订阅，开发者构建不显示自动推荐。
 const releaseRules=makePureEtsLoader()('update/src/main/ets/AppUpdatePolicy.ets');
-let installedName='1.0.8';
+let installedName='1.0.8', directPc=false;
 const Changelog=loadActionComponent('entry/src/main/ets/pages/ChangelogPage.ets','ChangelogPage',{
-  methods:['skillAction_','latestRelease_','hasUpdate_','openReleaseListOrUpdate_'],dependencies:{commons:{APP_REPO_URL:'repo'},update:{...releaseRules,UpdateChecker:{currentVersionName:()=>installedName}}}});
+  methods:['skillAction_','latestRelease_','hasUpdate_','openReleaseListOrUpdate_'],dependencies:{commons:{APP_REPO_URL:'repo',DistributionPolicy:{isDesktopInstaller:()=>directPc}},
+    update:{...releaseRules,UpdateChecker:{currentVersionName:()=>installedName,desktopDownloadPage:channel=>'pc/'+channel,
+      selectedChannel:m=>m.updateChannel, isStableReturn:()=>false,automaticAllowed:()=>releaseRules.AppUpdatePolicy.automaticAllowed(installedName),
+      canInstall:(m,channel)=>releaseRules.AppUpdatePolicy.canInstall(2,installedName,m.versionCode,m.versionName,channel)}}}});
 const changelog=new Changelog();
 const destinations=[];
 Object.assign(changelog,{prefManager:{appUpdateChannel:'stable'},releases:[],loading:false,storeTrack:false,currentCode:2,openUrl_:async url=>{destinations.push(url);return true;}});
@@ -211,10 +214,18 @@ changelog.storeTrack=true;
 assert.equal((await changelog.skillAction_('openLatestRelease',{})).state,'unavailable');
 changelog.storeTrack=false;changelog.releases=[{versionCode:2,url:'disabled'}];
 assert.equal((await changelog.skillAction_('openLatestRelease',{})).state,'unavailable');
-changelog.releases=[{versionCode:3,url:'new-file'}];
+changelog.releases=[{versionCode:3,versionName:'1.0.9',tag:'v1.0.9',prerelease:false,url:'new-file'}];
+assert.equal(changelog.hasUpdate_(),false,'出现新日志不代表当前产品已经放行');
+changelog.recommendation={...changelog.releases[0],updateChannel:'stable'};
 assert.equal((await changelog.skillAction_('openLatestRelease',{})).state,'needsUser');
-assert.deepEqual(destinations,['repo/releases','new-file']);
+assert.deepEqual(destinations,['repo/releases','repo/releases/tag/v1.0.9']);
+// 直装用户不会被日志页引向同版本 HAP 或不受控的发布链接。
+directPc=true;
+assert.equal((await changelog.skillAction_('openLatestRelease',{})).state,'needsUser');
+assert.equal(destinations.at(-1),'pc/stable');
+directPc=false;
 changelog.releases=[{versionCode:2,versionName:'1.0.9-pre10',prerelease:true},{versionCode:2,versionName:'1.0.8',prerelease:false}];
+changelog.recommendation={...changelog.releases[0],updateChannel:'preview'};
 installedName='1.0.9-pre2';assert.equal(changelog.hasUpdate_(),false);
 changelog.prefManager.appUpdateChannel='preview';assert.equal(changelog.hasUpdate_(),true);
 installedName='1.0.9-pre10';assert.equal(changelog.hasUpdate_(),false);

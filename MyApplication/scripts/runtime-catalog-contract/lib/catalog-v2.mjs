@@ -183,15 +183,26 @@ function normalizeHostArtifact(value,product=value?.product,allowHistorical=fals
     JSON.stringify(protocols)==='[1]'&&value.runtimePlanProtocol===0&&Array.isArray(devices)&&
     JSON.stringify([...devices].sort())==='["2in1","phone","tablet"]';
   assert(value?.schema===1&&['sideload','desktop'].includes(product)&&value.product===product&&value.source==='github','PUBLIC_HOST_IDENTITY_INVALID');
-  assert(typeof version==='string'&&version.length<=80&&/^\d+\.\d+\.\d+(?:-(?:pre[1-9]\d*|(?:alpha|beta|rc|pre)\.\d+))?$/.test(version)&&
-    version.match(/\d+/g).every(n=>Number.isSafeInteger(Number(n)))&&value.tag==='v'+version,'PUBLIC_HOST_VERSION_INVALID');
-  const kind=version.includes('-')?'preview':'stable';
+  // 四段同号时阶段只由独立声明与精确标签共同确定；旧版本继续按历史后缀校验。
+  const four=typeof version==='string'&&/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.[1-9]\d*$/.test(version);
+  const kind=four ? value.releaseKind : (typeof version==='string'&&version.includes('-')?'preview':'stable');
+  assert(typeof version==='string'&&version.length<=80&&(four||/^\d+\.\d+\.\d+(?:-(?:pre[1-9]\d*|(?:alpha|beta|rc|pre)\.\d+))?$/.test(version))&&
+    version.match(/\d+/g).every(n=>Number.isSafeInteger(Number(n)))&&['preview','stable'].includes(kind)&&
+    value.tag==='v'+version+(four&&kind==='preview'?'-beta':''),'PUBLIC_HOST_VERSION_INVALID');
   assert(value.releaseKind===kind&&
     Number.isSafeInteger(value.versionCode)&&value.versionCode>0&&value.versionCode<=2147483647,'PUBLIC_HOST_RELEASE_INVALID');
   assert(typeof value.sha256==='string'&&typeof value.sourceRevision==='string'&&/^[0-9a-f]{64}$/.test(value.sha256)&&
     (historical||/^[0-9a-f]{40}$/.test(value.sourceRevision))&&Number.isSafeInteger(value.sizeBytes)&&value.sizeBytes>0&&value.sizeBytes<=2147483648,'PUBLIC_HOST_ORIGINAL_INVALID');
-  const name=historical?'amcl-v1.0.5-unsigned.hap':'amcl-'+value.tag+'-'+product+'-unsigned.hap';
-  assert(value.name===name&&value.websiteUrl==='https://amcl.lovedhy.cn/api/packages/files/'+value.sha256+'/'+encodeURIComponent(name),'PUBLIC_HOST_URL_INVALID');
+  // 电脑直装和旧自签使用不同签名及安装格式。只接受官网验签后记录的独立 APP 身份。
+  const direct=value.distributionType==='developer_id';
+  assert(value.distributionType===undefined || (direct && product==='desktop' && !historical &&
+    typeof value.signerSha256==='string' && /^[a-f0-9]{64}$/.test(value.signerSha256) &&
+    typeof value.hapSha256==='string' && /^[a-f0-9]{64}$/.test(value.hapSha256) &&
+    Array.isArray(devices) && devices.length===1 && devices[0]==='2in1' && value.minApi>=22 &&
+    (four||/^\d+\.\d+\.\d+(-pre[1-9]\d*)?$/.test(version))), 'PUBLIC_HOST_INSTALLER_INVALID');
+  const name=direct?'amcl-'+value.tag+'-desktop.app':historical?'amcl-v1.0.5-unsigned.hap':'amcl-'+value.tag+'-'+product+'-unsigned.hap';
+  const base='https://amcl.lovedhy.cn/api/packages/'+(direct?'installer/':'')+'files/';
+  assert(value.name===name&&value.websiteUrl===base+value.sha256+'/'+encodeURIComponent(name),'PUBLIC_HOST_URL_INVALID');
   assert(Array.isArray(protocols)&&protocols.length>0&&protocols.length<=8&&new Set(protocols).size===protocols.length&&
     protocols.every(p=>Number.isSafeInteger(p)&&p>=1&&p<=999)&&[0,1,2].includes(value.runtimePlanProtocol),'PUBLIC_HOST_PROTOCOL_INVALID');
   assert(Number.isSafeInteger(value.minApi)&&value.minApi>=1&&value.minApi<=999&&value.abi==='arm64-v8a'&&
@@ -203,6 +214,7 @@ function normalizeHostArtifact(value,product=value?.product,allowHistorical=fals
   const declaredRequirements=value.runtimeRequiredCapabilities!==undefined||value.runtimeRequiredMajors!==undefined?requirements:{};
   return{schema:1,product,source:'github',releaseKind:kind,tag:value.tag,versionName:version,versionCode:value.versionCode,
     name,sha256:value.sha256,sizeBytes:value.sizeBytes,sourceRevision:value.sourceRevision,
+    ...(direct?{distributionType:'developer_id',signerSha256:value.signerSha256,hapSha256:value.hapSha256}:{}),
     websiteUrl:value.websiteUrl,minApi:value.minApi,abi:value.abi,deviceTypes:[...devices].sort(),
     runtimeHostProtocols:[...protocols].sort((a,b)=>a-b),runtimePlanProtocol:value.runtimePlanProtocol,...declaredCatalog,...declaredRequirements};
 }
@@ -232,12 +244,12 @@ export function normalizePublishedHostFacts(value){
   assert(new Set(value.products.map(p=>p?.product)).size===2&&value.products.every(p=>['sideload','desktop'].includes(p?.product)),'PUBLIC_HOST_HISTORY_PRODUCTS_INVALID');
   const products=value.products.map(p=>{
     assert(p.schema===1&&p.coverage==='complete','PUBLIC_HOST_HISTORY_INCOMPLETE:'+p.product);
-    assert(Array.isArray(p.heads)&&p.heads.length<=2&&Array.isArray(p.publications)&&Array.isArray(p.exposures)&&p.publications.length+p.exposures.length<=256,'PUBLIC_HOST_HISTORY_LIMIT:'+p.product);
+    assert(Array.isArray(p.heads)&&p.heads.length<=(p.product==='desktop'?4:2)&&Array.isArray(p.publications)&&Array.isArray(p.exposures)&&p.publications.length+p.exposures.length<=256,'PUBLIC_HOST_HISTORY_LIMIT:'+p.product);
     const heads=p.heads.map(h=>normalizePublishedHost(h,p.product,h.channel));
     const publications=p.publications.map(h=>normalizePublishedHost(h,p.product,h.channel,true));
     const exposures=p.exposures.map(h=>normalizeOfficialDownloadExposure(h,p.product));
     assert(Number.isSafeInteger(p.historyRevision)&&p.historyRevision>=0&&p.publicationCount===publications.length&&p.exposureCount===exposures.length,'PUBLIC_HOST_HISTORY_COUNT_MISMATCH');
-    assert(new Set(heads.map(h=>h.channel)).size===heads.length,'PUBLIC_HOST_AMBIGUOUS');
+    assert(new Set(heads.map(h=>(h.distributionType??'hap')+'/'+h.channel)).size===heads.length,'PUBLIC_HOST_AMBIGUOUS');
     assert(new Set(publications.map(hostKey)).size===publications.length,'PUBLIC_HOST_PUBLICATION_AMBIGUOUS');
     assert(new Set(exposures.map(hostKey)).size===exposures.length,'PUBLIC_HOST_EXPOSURE_AMBIGUOUS');
     for(const head of heads)assert(publications.some(h=>JSON.stringify(h)===JSON.stringify(head)),'PUBLIC_HOST_HEAD_HISTORY_MISMATCH');
@@ -400,31 +412,38 @@ export function derivePublishedReleaseClosure(inputCatalogs,inputHosts,targetPro
   const history=[...new Map([...historyCatalogs,...catalogs].flatMap(c=>c.builds).map(b=>[b.runtimeId+'/'+b.id+'/'+b.requiredHostProtocol,b])).values()];
   const use=h=>{used.set(hostKey(h),h);return hostKey(h);};
   for(const product of products){
-    const stable=facts.find(h=>h.product===product&&h.channel==='stable');
-    assert(stable,'PUBLIC_STABLE_BASELINE_REQUIRED:'+product);
-    for(const catalog of catalogs){
-      for(const runtime of catalog.runtimes)for(const id of runtime.recommendedBuildIds){
-        const build=catalog.builds.find(b=>b.id===id),required=build.requiredHostProtocol;
-        const eligible=facts.filter(h=>h.product===product&&(catalog.channel==='preview'||h.channel==='stable')&&h.runtimeHostProtocols.includes(required));
-        const current=eligible.find(h=>h.channel==='stable')??eligible.find(h=>h.channel==='preview');
-        // 未来宿主尚未公开时，真实协议让旧端拒绝下载；这是等待宿主，不伪造已公开App。
-        // 已有公开群体的返回义务仍在下方完整派生，不能借waiting-host绕过reader或安全替代。
-        assert(current||required>1,'PUBLIC_HOST_NOT_READY:'+product+'/'+catalog.channel+'/'+id+':'+required);
-        forward.push({product,channel:catalog.channel,runtimeId:runtime.id,javaMajor:runtime.javaMajor,buildId:id,
-          sha256:build.archive.sha256,sizeBytes:build.archive.sizeBytes,requiredHostProtocol:required,
-          state:current?'ready':'waiting-host',host:current?use(current):null});
+    // 正向供给对该产品实际存在的每条安装链单独计算。不能借另一种签名取得资格。
+    const formats=[...new Set(facts.filter(h=>h.product===product).map(h=>h.distributionType??'hap'))].sort();
+    assert(formats.length>0,'PUBLIC_STABLE_BASELINE_REQUIRED:'+product);
+    for(const format of formats){
+      const matching=facts.filter(h=>h.product===product&&(h.distributionType??'hap')===format);
+      const stable=matching.find(h=>h.channel==='stable');
+      assert(stable,'PUBLIC_STABLE_BASELINE_REQUIRED:'+product);
+      for(const catalog of catalogs){
+        for(const runtime of catalog.runtimes)for(const id of runtime.recommendedBuildIds){
+          const build=catalog.builds.find(b=>b.id===id),required=build.requiredHostProtocol;
+          const eligible=matching.filter(h=>(catalog.channel==='preview'||h.channel==='stable')&&h.runtimeHostProtocols.includes(required));
+          const current=eligible.find(h=>h.channel==='stable')??eligible.find(h=>h.channel==='preview');
+          // 未来宿主尚未公开时，真实协议让旧端拒绝下载；这是等待宿主，不伪造已公开App。
+          // 已有公开群体的返回义务仍在下方完整派生，不能借waiting-host绕过reader或安全替代。
+          assert(current||required>1,'PUBLIC_HOST_NOT_READY:'+product+'/'+catalog.channel+'/'+id+':'+required);
+          forward.push({product,...(format==='developer_id'?{distributionType:format}:{}),channel:catalog.channel,runtimeId:runtime.id,javaMajor:runtime.javaMajor,buildId:id,
+            sha256:build.archive.sha256,sizeBytes:build.archive.sizeBytes,requiredHostProtocol:required,
+            state:current?'ready':'waiting-host',host:current?use(current):null});
+        }
       }
     }
   }
   // 显式products只界定本次正向准入，不授权忽略已存在的其它产品消费者。共享签名目录
   // 没有product查询参数；公开desktop预览若能用历史2，也必须单独具备其正式版返回图。
   // 同一HAP先曝光后切头只代表一个已装cohort，优先保留真实publication定位，不伪造曝光的通道。
-  const cohorts=[...new Map([...exposures,...publications].map(h=>[h.product+'/'+h.sha256,h])).values()];
+  const cohorts=[...new Map([...exposures,...publications].map(h=>[h.product+'/'+(h.distributionType??'hap')+'/'+h.sha256,h])).values()];
   // 已公开新App的稳定供给不能在后续JDK发布中被抽走，即使ABI编号没有变化。
   const stableCatalog=catalogs.find(c=>c.channel==='stable');
   for(const host of [...facts,...cohorts])assertAppRuntimeCoverage([stableCatalog,projectLegacyCatalogFromV2(stableCatalog)],host);
   for(const current of cohorts){
-    const product=current.product,stable=facts.find(h=>h.product===product&&h.channel==='stable');
+    const product=current.product,stable=facts.find(h=>h.product===product&&h.channel==='stable'&&
+      h.distributionType===current.distributionType);
     const cohort=history.filter(b=>current.runtimeHostProtocols.includes(b.requiredHostProtocol));
     if(!cohort.length)continue;
     assert(stable,'PUBLIC_STABLE_BASELINE_REQUIRED:'+product);

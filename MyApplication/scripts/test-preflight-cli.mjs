@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { workspacePath } from './lib/workspace-paths.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,6 +31,9 @@ test('真实完整计划列出原检查及依赖，不调用任何门函数', ()
   assert.ok(result.receipt.coverage.registeredIds.includes('runtime-foundation'));
   assert.ok(result.receipt.coverage.registeredIds.includes('download-system'));
   assert.ok(result.receipt.coverage.registeredIds.includes('workspace-layout'));
+  // 注释中的失效标识符仍受检查，注释长度只供手动审阅。
+  assert.ok(result.receipt.coverage.registeredIds.includes('comment-ids'));
+  assert.ok(!result.receipt.coverage.registeredIds.includes('comment-layering'));
   assert.equal(result.receipt.executionOrder.length, result.receipt.coverage.registeredIds.length);
   assert.deepEqual(result.receipt.checks.find(row => row.id === 'java-tests').dependencies, ['java-build']);
   assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')), result.receipt);
@@ -85,4 +88,46 @@ test('真实 bash-syntax 缺工具分支报告 SKIPPED 并非 PASS，且退出�
   assert.deepEqual(result.receipt.coverage.passedIds, []);
   assert.deepEqual(result.receipt.coverage.executedIds, []);
   assert.equal(result.receipt.checks.find(row => row.id === 'bash-syntax').reason, 'MISSING_TOOL');
+});
+
+test('GLFW 和行号汇总拒绝执行异常、伪零值和残缺输出，完整报告可通过', () => {
+  // 只在隔离子进程替换检查器的系统执行边界，计划解析、汇总、退出码全部经过真实 CLI。
+  const hook=path.join(output,'child-result.mjs');
+  fs.writeFileSync(hook,`
+    import child from 'node:child_process';
+    import {syncBuiltinESMExports} from 'node:module';
+    const spawn=child.spawnSync;
+    child.spawnSync=(command,args,...rest)=>{
+      if(args[0]!==process.env.AMCL_FAKE_CHECK)return spawn(command,args,...rest);
+      return JSON.parse(process.env.AMCL_FAKE_RESULT);
+    };
+    syncBuiltinESMExports();
+  `,{flag:'wx'});
+  const glfw=JSON.stringify({requiredSymbolCount:20,optionalSymbolCount:2,nativeMissingRequired:[],nativeMissingOptional:[],
+    nativeMissingRequiredCount:0,nativeMissingOptionalCount:0,nativeApiVersion:'3.4.0',nativeVersionNum:'3.4.0'});
+  const refs='Scanned files: 3\nTotal refs: 2\n  OK: 2\n  SOFTSTALE: 0\n  STALE: 0\n  OOR: 0\n';
+  for(const [gate,valid] of [['glfw-surface',glfw],['line-refs',refs]]){
+    const cases=[{status:null,error:{message:'ENOENT'}},{status:2,stdout:valid},{status:0,stdout:''},
+      {status:0,stdout:'{}'},{status:0,stdout:gate==='line-refs'?refs.replace('  OOR: 0',''):glfw.replace('RequiredCount','Absent')},
+      {status:0,stdout:gate==='line-refs'?refs.replace('OOR: 0','OOR: 1'):glfw.replace('Required":[]','Required":["fn"]')}];
+    for (const row of [...cases,{status:0,stdout:valid}]) {
+      const res=spawnSync(process.execPath,['--import',pathToFileURL(hook).href,entry,'--only='+gate,'--json'],{cwd:root,encoding:'utf8',
+        env:{...process.env,AMCL_FAKE_CHECK:'scripts/check-'+gate+'.mjs',AMCL_FAKE_RESULT:JSON.stringify(row)}});
+      const passed=row.status===0 && row.stdout===valid;
+      assert.equal(res.status,passed?0:1,res.stderr+res.stdout);
+      assert.ok(res.stdout,res.stderr);
+      assert.equal(JSON.parse(res.stdout).ok,passed);
+    }
+  }
+});
+
+test('严格模式独立传入时扫描同一份默认目录，显式缺失文件必须失败',()=>{
+  const refs=args=>spawnSync(process.execPath,['scripts/check-line-refs.mjs',...args],{cwd:root,encoding:'utf8'});
+  const ordinary=refs([]),strict=refs(['--strict']);
+  assert.equal(ordinary.status,0,ordinary.stderr);
+  const counts=text=>text.match(/Scanned files: (\d+)\s+Total refs: (\d+)/)?.slice(1).map(Number);
+  assert.ok(counts(ordinary.stdout)?.every(n=>n>0));
+  assert.deepEqual(counts(strict.stdout),counts(ordinary.stdout));
+  assert.equal(strict.status,/^\s+STALE:\s+[1-9]/m.test(strict.stdout)?1:0);
+  assert.equal(refs(['--strict',path.join(output,'not-found.ets')]).status,1);
 });

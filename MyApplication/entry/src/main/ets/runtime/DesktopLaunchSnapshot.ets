@@ -10,7 +10,7 @@ import { PreferenceManager } from 'feature_system'
 import { INPUT_PLAN_SCHEMA } from 'launch'
 import { GameRunAdmission } from './GameRunAdmission'
 import { ProcessPreferences, LaunchPreferenceSnapshot, LaunchPreferenceValue,
-  THEME_SELECTION_KEY, encodeThemeSelection } from 'commons'
+  AtomicFileWriter, stringToUtf8, THEME_SELECTION_KEY, encodeThemeSelection } from 'commons'
 
 interface DesktopPreferenceTicket {
   schema: number
@@ -50,9 +50,13 @@ export class DesktopLaunchSnapshot {
     const manager = getAccountManager()
     await manager.init(context)
     const account = manager.getSelectedForLaunch()
+    // 微软专用导出只允许已保存的选中玩家，校验及生成快照期间均可能发生移除或切换。
+    const launchPlayerId = account.uuid
+    if (manager.findById(account.id) !== account) throw new Error('启动账户已被移除，请重新启动')
     // 进程间仅传这一个选定账号的密文。子进程在真正派发前仍独立核验许可。
     const verified = await account.verifyForLaunch()
-    if (manager.getSelectedForLaunch() !== account) throw new Error('启动账户已变化，请重新启动')
+    if (manager.getSelectedForLaunch() !== account || account.uuid !== launchPlayerId ||
+      manager.findById(account.id) !== account) throw new Error('启动账户已变化，请重新启动')
     await manager.persistOne(account)
     const settings = new PreferenceManager(context)
     settings.resolveLaunch(version)
@@ -76,27 +80,39 @@ export class DesktopLaunchSnapshot {
     // captureOwner会flush整份Preferences缓存，可能读到尚未获专用owner确认的主题put。
     // 只覆盖这个显示键为同目录getter的确认快照，不改变其他设置、布局摘要或输入契约。
     snapshots[0].values[THEME_SELECTION_KEY] = encodeThemeSelection(new PreferenceManager(context).themeSelection)
-    if (manager.getSelectedForLaunch() !== account) throw new Error('启动账户已变化，请重新启动')
+    if (manager.getSelectedForLaunch() !== account || account.uuid !== launchPlayerId ||
+      manager.findById(account.id) !== account) throw new Error('启动账户已变化，请重新启动')
     // 主进程证明仅用于本次快照，不允许跨游戏请求使用。
     account.consumeLaunch(verified)
     const id: string = util.generateRandomUUID().toLowerCase()
-    const layoutDigest: string = GameLayoutTransportV2.prepare(context, id, activityId, parentPid, snapshots[1], layoutSource)
-    const ticket: DesktopPreferenceTicket = { schema: 3, id: id, parentPid: parentPid, activityId: activityId,
-      createdAt: Date.now(), stores: [snapshots[0]], layoutSession: id, layoutDigest: layoutDigest,
-      version: version, inputPlanSchema: INPUT_PLAN_SCHEMA, runAdmission: runAdmission }
-    GameRunAdmission.assertToken(context, runAdmission)
     const directory: string = context.filesDir + '/desktop-launch'
-    try { fs.mkdirSync(directory, true) } catch (_) {}
+    try { fs.mkdirSync(directory, true) } catch (e) {
+      if (!fs.lstatSync(directory).isDirectory()) throw e as Error
+    }
     const destination: string = directory + '/' + id + '.json'
     const temporary: string = destination + '.tmp'
-    const file: fs.File = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
-    try { fs.writeSync(file.fd, JSON.stringify(ticket)); fs.fsyncSync(file.fd) } finally { fs.closeSync(file) }
-    if (fs.statSync(temporary).size > 4 * 1024 * 1024) {
-      fs.unlinkSync(temporary)
-      throw new Error('Desktop settings/layout snapshot is too large')
+    const layoutDigest: string = GameLayoutTransportV2.prepare(context, id, activityId, parentPid, snapshots[1], layoutSource)
+    let temporaryOwned: boolean = false
+    try {
+      const ticket: DesktopPreferenceTicket = { schema: 3, id: id, parentPid: parentPid, activityId: activityId,
+        createdAt: Date.now(), stores: [snapshots[0]], layoutSession: id, layoutDigest: layoutDigest,
+        version: version, inputPlanSchema: INPUT_PLAN_SCHEMA, runAdmission: runAdmission }
+      GameRunAdmission.assertToken(context, runAdmission)
+      // 票据上限按实际 UTF-8 字节判断。写完、同步并核验长度之后才允许子进程接手。
+      const bytes = stringToUtf8(JSON.stringify(ticket))
+      if (bytes.byteLength > 4 * 1024 * 1024) throw new Error('Desktop settings/layout snapshot is too large')
+      const file = fs.openSync(temporary, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC | fs.OpenMode.NOFOLLOW)
+      temporaryOwned = true
+      try { AtomicFileWriter.writeFully(file.fd, bytes); fs.fsyncSync(file.fd) } finally { fs.closeSync(file) }
+      if (Number(fs.statSync(temporary).size) !== bytes.byteLength) throw new Error('Desktop settings snapshot is incomplete')
+      fs.renameSync(temporary, destination)
+      return { id: id, account: accountJson }
+    } catch (e) {
+      // 仅回收本次未交付的文件。布局层另核摘要、租约和进程，不能误删已开始编辑的会话。
+      if (temporaryOwned) { try { fs.unlinkSync(temporary) } catch (_) { /* 保留原始写入错误。 */ } }
+      GameLayoutTransportV2.retire(context, id, layoutDigest)
+      throw e as Error
     }
-    fs.renameSync(temporary, destination)
-    return { id: id, account: accountJson }
   }
 
   static consume(context: common.UIAbilityContext, id: string, account: string, parentPid: number,

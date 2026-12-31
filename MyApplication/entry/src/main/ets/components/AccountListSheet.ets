@@ -16,8 +16,8 @@ import { launcherSheetBody } from './LauncherSheetSurface';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ThemeColors } from 'commons';
 import { getTaskActivityOwner } from 'feature_core';
-import { Account, AccountType } from 'account';
-import { getAccountManager } from 'account';
+import { Account, AccountType, MicrosoftAccount } from 'account';
+import { getAccountManager, MissingMicrosoftLogin, MicrosoftLoginTarget } from 'account';
 import { ProductQaAccounts } from 'entry/ProductQaAccounts';
 import { util } from '@kit.ArkTS';
 import { LauncherSkillBus, SkillFields } from '../launcherskill/LauncherSkillBus';
@@ -65,6 +65,13 @@ export struct AccountListSheet {
   /** 其他账户列表快照（不包含 currentAcc）—— ForEach 用。 */
   @State otherAccs: Account[] = [];
   @State showAddSheet: boolean = false;
+  /** 首页提醒和启动拦截来自一次明确点按。只消费一次，不因重绘、恢复或手势收起而重新获取码。 */
+  @Prop openLoginFirst: boolean = false;
+  onLoginConsumed: () => void = () => {};
+  private loginTarget_?: MicrosoftLoginTarget;
+  private directLogin_: boolean = false;
+  private closeOnLogin_: boolean = false;
+  @State private retainedLegacy_: boolean = false;
   /** 更多入口只在当前半模态内切换正文，不创建额外模态或改动父层宽高。 */
   @State showAccountSettings: boolean = false;
   /** 只描述本地可恢复凭据；不能把 isUsable 的 true 误写成远端令牌仍有效。 */
@@ -77,6 +84,13 @@ export struct AccountListSheet {
   onAppearanceConsumed: () => void = () => {};
   @State showSkinDetail: boolean = false;
   @State skinDetailAccount: Account | null = null;
+  /** 旧登录清理只在本面板显式确认，编号与普通玩家删除、QA 和技能引用互不通用。 */
+  @State unavailableCount_: number = 0;
+  @State missingLogins_: MissingMicrosoftLogin[] = [];
+  @State missingConfirmation_: number = 0;
+  @State missingBusy_: boolean = false;
+  private missingChoice_: number = 0;
+  private missingEpoch_: number = 0;
   @State pendingDeleteId: string = '';
 
   // ========= 当前账户的皮肤 / 披风快照（@State 形式）=========
@@ -212,29 +226,59 @@ export struct AccountListSheet {
     LauncherSkillBus.bind('accounts',this,(method: string, args: SkillFields): Promise<SkillFields> => this.playerAccountAction_(method,args), (): boolean => this.alive);
     LauncherSkillBus.bindOpener('playerForm',this, (_method: string, args: SkillFields): boolean => {
       if (!this.alive || this.busy_() || this.showAddSheet || this.showSkinDetail || this.pendingDeleteId || args['loginRef'] !== this.loginRef_) return false;
-      this.showAddSheet = true; return true;
+      return this.openLogin_();
     });
     this.alive = true;
     this.accountMutationEpoch++;
     this.accountMutationId = ''; this.accountMutationAction = '';
     this.refreshingId = ''; this.refreshErrorMsg = '';
-    this.refresh();
+    this.refresh(false);
     if (this.openAppearanceFirst) {
       this.onAppearanceConsumed();
       this.openAppearance_();
     }
-    this.recoverAccounts_(this.accountMutationEpoch);
+    this.prepareView_(this.accountMutationEpoch, this.openLoginFirst);
     ProductQaAccounts.bind(this, (): AccountSheetActions => ({
       ready: (): boolean => this.alive && !this.busy_() && !this.showAddSheet && !this.showSkinDetail
         && AppStorage.get<boolean>('appInForeground') === true,
       hasConfirmation: (): boolean => this.pendingDeleteId.length > 0,
-      openAdd: (): void => { this.showAddSheet = true; },
+      openAdd: (): void => { this.openLogin_(); },
       close: (): void => { this.onClose(); },
       select: (target: Account): Promise<boolean> => this.commitAccountMutation_(target.id, false, target),
       prepareRemove: (id: string): AccountRemovalChoice | undefined => this.prepareRemoval_(id),
       confirmRemove: (choice: AccountRemovalChoice): Promise<boolean> => this.confirmRemoval_(choice),
       cancelRemove: (choice: AccountRemovalChoice): boolean => this.cancelRemoval_(choice)
     }));
+  }
+
+  /** 等本次本机记录恢复完成后再绑定账号，避免初始化重试使刚签发的复登目标过期。 */
+  private async prepareView_(epoch: number, login: boolean): Promise<void> {
+    const before = login ? (getAccountManager().getAvailableSelection()?.id ?? '') : '';
+    if (login) this.onLoginConsumed();
+    await this.recoverAccounts_(epoch);
+    if (!this.alive || this.accountMutationEpoch !== epoch || !login || this.showSkinDetail || this.showAddSheet) return;
+    const manager = getAccountManager();
+    if (!manager.isReady() || manager.loginMigrationKind() === 'choose') return;
+    const selected = manager.getAvailableSelection();
+    // 目标在恢复期间改变时停在账号列表，由本人重新选择，不能把上一次点按用到另一名玩家。
+    if ((selected?.id ?? '') !== before || AppStorage.get<boolean>('appInForeground') !== true) return;
+    this.openLogin_(before, true, true);
+  }
+
+  /** “重新登录”绑定原玩家。“新增”只有在微软返回完全相同的 UUID 时才复用记录。 */
+  private openLogin_(id: string = '', direct: boolean = false, closeOnLogin: boolean = false): boolean {
+    if (!this.alive || this.busy_() || this.showAddSheet || this.showSkinDetail || this.pendingDeleteId) return false;
+    try {
+      this.loginTarget_ = id ? getAccountManager().loginTarget(id) : undefined;
+      this.directLogin_ = direct;
+      this.closeOnLogin_ = closeOnLogin;
+      this.refreshErrorMsg = '';
+      this.showAddSheet = true;
+      return true;
+    } catch (_) {
+      this.refreshErrorMsg = '账号已变化，请重新选择。';
+      return false;
+    }
   }
 
   /** 初始化失败时还没有待解密列表。用此面板的宿主重新打开原偏好；已就绪时只重试缺失记录。 */
@@ -252,7 +296,6 @@ export struct AccountListSheet {
       this.onAccountsChanged();
       if (!this.alive || this.accountMutationEpoch !== epoch) return;
       this.refresh();
-      if (manager.hasUnavailableAccounts) this.refreshErrorMsg = '部分账号暂不可读，可稍后重开账号管理重试';
     } catch (_) {
       if (this.alive && this.accountMutationEpoch === epoch) this.refreshErrorMsg = '账号数据暂不可读，请稍后重开账号管理重试';
     }
@@ -260,6 +303,7 @@ export struct AccountListSheet {
 
   /** 只退役本页状态回调，已经提交的账号操作仍需通知外层首页重读确认结果。 */
   aboutToDisappear(): void {
+    this.retireMissing_();
     this.closeAck_?.();
     LauncherSkillBus.unbind('accounts', this); LauncherSkillBus.unbindOpener('playerForm', this);
     ProductQaAccounts.unbind(this); this.alive = false; this.accountMutationEpoch++; this.loginStateEpoch++; this.deleteConfirmationEpoch++; this.pendingDeleteId = '';
@@ -282,7 +326,7 @@ export struct AccountListSheet {
         backLabel: '返回账户管理', onBack: (): void => { this.showAccountSettings = false; },
         closeLabel: '关闭账户管理', onClose: (): void => { this.onClose(); },
         menuActions: this.showAccountSettings ? [] : [{ id: 'add-account', label: '新增账户', icon: AppIconName.Plus, enabled: this.accountMutationId.length === 0 && this.refreshingId.length === 0 }],
-        onMenuAction: (id: string): void => { if (id === 'add-account' && !this.busy_()) this.showAddSheet = true; },
+        onMenuAction: (id: string): void => { if (id === 'add-account') this.openLogin_('', true); },
         content: (): void => { this.ImmersiveTitleContent1_(); }
       })
 
@@ -290,8 +334,7 @@ export struct AccountListSheet {
       // 不可见锚点：承载 AddAccountSheet。把 bindSheet 绑在零尺寸 Column 上避免和后面
       // SkinDetailSheet 锚点冲突 —— 同一节点连续多次 bindSheet 在 ArkUI 里不可靠。
       //
-      // 登录内容含 Microsoft OAuth WebView：手机使用用户高度，非手机保留原 92% 策略，
-      // WebView 继续填充面板剩余空间；用户降低手机比例时内容仍由原登录页滚动处理。
+      // 设备码用独立滚动区域。手机遵循用户比例，宽屏在 Sheet 内按实际可用宽度分栏。
       Column().width(0).height(0)
         .bindSheet($$this.showAddSheet,
           launcherSheetBody({ motion: this.addSheetMotion_, surface: this.theme.bgPrimary,
@@ -333,6 +376,8 @@ export struct AccountListSheet {
   @Builder
   AddAccountSheetBuilder() {
     AddAccountSheet({
+      loginTarget: this.loginTarget_,
+      startOnOpen: this.directLogin_,
       onActionsReady: (actions: AddAccountActions): void => { ProductQaAccounts.addShown(this, actions); },
       onPlayerLoginOutcome: (ref: string, state: string, id: string): void => { this.loginOutcome_(ref, state, id); },
       onPlayerLoginPhase: (ref: string, phase: string): void => { if (this.loginState_==='needsUser' && ref===this.loginRef_) this.loginPhase_=phase; },
@@ -343,6 +388,7 @@ export struct AccountListSheet {
         this.showAccountSettings = false;
         this.refresh();
         this.onAccountsChanged();
+        if (this.closeOnLogin_ && this.alive) this.onClose();
       },
       onClose: () => { this.showAddSheet = false; },
     })
@@ -380,14 +426,14 @@ export struct AccountListSheet {
         AppIcon({ name: AppIconName.Person, iconSize: 32, color: this.theme.actionText })
       }.width(72).height(72).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
         .backgroundColor(this.theme.primaryLight).borderRadius(24)
-      Text('添加你的第一个账号').fontSize(22).fontWeight(FontWeight.Medium)
+      Text(this.retainedLegacy_ ? '登录微软账号' : '添加你的第一个账号').fontSize(22).fontWeight(FontWeight.Medium)
         .fontColor(this.theme.textPrimary).textAlign(TextAlign.Center)
-      Text('请登录拥有 Minecraft Java 版的微软账户。旧存档和账号资料会保留，改用其他玩家身份前请先备份世界。')
+      Text(this.retainedLegacy_ ? '旧账号和存档已保留。更换玩家前请备份世界，背包和位置可能不同。' : '使用拥有 Minecraft Java 版的微软账号。')
         .fontSize(16).fontColor(this.theme.textSecondary).textAlign(TextAlign.Center)
-      Button('添加账号').type(ButtonType.Capsule).height(48).width('100%')
+      Button('登录微软账号').type(ButtonType.Capsule).height(48).width('100%')
         .fontSize(16).fontWeight(FontWeight.Medium)
         .backgroundColor(this.theme.actionPrimary).fontColor(this.theme.textOnPrimary)
-        .onClick((): void => { this.showAddSheet = true; })
+        .onClick((): void => { this.openLogin_('', true); })
     }.width('100%').layoutWeight(1).padding(32)
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
@@ -400,6 +446,9 @@ export struct AccountListSheet {
   MainScroll() {
     Scroll() {
       Column({ space: 24 }) {
+        if (this.unavailableCount_ > 0) {
+          this.MissingLogins_();
+        }
         if (this.currentAcc !== null) {
           Column({ space: 8 }) {
             Text('当前使用').fontSize(14).fontColor(this.theme.textSecondary)
@@ -426,6 +475,48 @@ export struct AccountListSheet {
     }.layoutWeight(1).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
   }
 
+  /** 只有真实缺钥的微软记录才有二次确认入口，其他异常只提示重试。 */
+  @Builder
+  private MissingLogins_() {
+    Column({ space: 10 }) {
+      Text(this.unavailableCount_.toString() + ' 个账号暂不可用').fontSize(16).fontWeight(FontWeight.Medium)
+        .fontColor(this.theme.textPrimary).width('100%').id('account-unavailable-notice')
+      Text('重新打开账号管理会再次尝试读取。你也可以重新登录。')
+        .fontSize(14).fontColor(this.theme.textSecondary).width('100%')
+      ForEach(this.missingLogins_, (row: MissingMicrosoftLogin, index: number) => {
+        if (this.missingConfirmation_ === row.reference) {
+          Text('仅移除此设备上的旧登录记录？').fontSize(16).fontWeight(FontWeight.Medium)
+            .fontColor(this.theme.textPrimary).width('100%').id('account-unavailable-question')
+          Text(row.signedInAgain ? '保留已重新登录的同一玩家、游戏实例和存档。此操作无法撤销。' :
+            '再次使用该玩家需要重新登录。游戏实例和存档会保留，此操作无法撤销。')
+            .fontSize(14).fontColor(this.theme.textSecondary).width('100%')
+          Row({ space: 12 }) {
+            Button('取消').layoutWeight(1).height(44).enabled(!this.missingBusy_)
+              .backgroundColor(this.theme.primaryLight).fontColor(this.theme.actionText)
+              .id('account-unavailable-cancel').onClick((): void => { this.cancelMissing_(row.reference); })
+            Button('移除旧记录').layoutWeight(1).height(44).enabled(!this.missingBusy_)
+              .backgroundColor(this.theme.bgPrimary).fontColor(this.theme.errorText)
+              .id('account-unavailable-confirm').onClick((): void => { this.confirmMissing_(row.reference); })
+          }.width('100%')
+        } else if (this.missingConfirmation_ === 0) {
+          Text('微软账号 · ' + row.username).fontSize(15).fontColor(this.theme.textPrimary).width('100%')
+          Text(row.signedInAgain ? '已重新登录同一玩家' : '此玩家的旧登录记录无法读取')
+            .fontSize(14).fontColor(this.theme.textSecondary).width('100%')
+          if (row.selectFirst) {
+            Text('请先切换到可用账号，或重新登录后再移除这条记录。')
+              .fontSize(14).fontColor(this.theme.textHint).width('100%')
+          } else {
+            Button('移除旧登录记录').width('100%').height(44).enabled(!this.busy_())
+              .fontColor(this.theme.errorText).backgroundColor(this.theme.bgPrimary)
+              .id(index === 0 ? 'account-unavailable-review' : 'account-unavailable-review-' + index.toString())
+              .onClick((): void => { this.prepareMissing_(row.reference); })
+          }
+        }
+      }, (row: MissingMicrosoftLogin): string => row.reference.toString())
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+      .backgroundColor(this.theme.bgCard).borderRadius(20)
+  }
+
   /** 组内只有一条分隔线，不为每个账号再嵌套独立卡片。 */
   @Builder
   private GroupDivider_() {
@@ -438,7 +529,14 @@ export struct AccountListSheet {
     Column() {
       this.CurrentIdentity_();
       this.GroupDivider_();
-      this.AppearanceEntry_();
+      if (this.currentLoginState === 'unavailable') {
+        Button('重新登录').width('100%').height(48).fontSize(16).fontWeight(FontWeight.Medium)
+          .backgroundColor(this.theme.primaryLight).fontColor(this.theme.actionText).borderRadius(0)
+          .id('account-sign-in-again').enabled(!this.busy_())
+          .onClick((): void => { this.openLogin_(this.currentId, true); })
+      } else {
+        this.AppearanceEntry_();
+      }
     }.width('100%').backgroundColor(this.theme.bgCard).borderRadius(20).clip(true)
   }
 
@@ -547,15 +645,15 @@ export struct AccountListSheet {
         if (this.hasMicrosoftAccount && this.currentLoginState === 'unavailable') {
           Column({ space: 12 }) {
             Text('需要重新登录').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.warningText)
-            Text('授权已过期或来自旧版，请重新添加微软账户。原有存档不会被删除。')
+            Text('使用原微软账号即可，存档和设置会保留。')
               .fontSize(14).fontColor(this.theme.warningText)
-            Button('添加登录账号').width('100%').height(44).fontSize(16)
+            Button('重新登录').width('100%').height(44).fontSize(16)
               .backgroundColor(this.theme.bgCard).fontColor(this.theme.actionText)
-              .onClick((): void => { this.showAddSheet = true; })
+              .onClick((): void => { this.openLogin_(this.currentId, true); })
           }.width('100%').padding(16).backgroundColor(this.theme.warningBg).borderRadius(16)
         }
         Column() {
-          if (this.hasMicrosoftAccount) {
+          if (this.hasMicrosoftAccount && this.currentLoginState !== 'unavailable') {
             this.RefreshManagementRow_();
             this.GroupDivider_();
           }
@@ -644,13 +742,92 @@ export struct AccountListSheet {
   //  动作
   // ============================================================
 
+  /** 关闭、切号、重新登录时撤回先前所有匿名引用。新面板不会收到上次检查的结果。 */
+  private retireMissing_(): void {
+    this.missingEpoch_++;
+    for (const row of this.missingLogins_) getAccountManager().dismissMissingMicrosoftLogin(row.reference);
+    this.missingLogins_ = [];
+    this.missingConfirmation_ = 0;
+    this.missingChoice_ = 0;
+    this.missingBusy_ = false;
+  }
+
+  private async reviewMissing_(epoch: number): Promise<void> {
+    const manager = getAccountManager();
+    try {
+      const rows = await manager.reviewMissingMicrosoftLogins();
+      if (this.alive && this.missingEpoch_ === epoch) this.missingLogins_ = rows;
+      else {
+        for (const row of rows) manager.dismissMissingMicrosoftLogin(row.reference);
+      }
+    } catch (_) { /* 只保留状态提示，查询失败时不显示任何移除操作。 */ }
+  }
+
+  private canReviewMissing_(epoch: number): boolean {
+    return this.alive && epoch === this.missingEpoch_ && !this.showAddSheet && !this.showSkinDetail &&
+      !this.showAccountSettings && !this.pendingDeleteId && AppStorage.get<boolean>('appInForeground') === true;
+  }
+
+  private async prepareMissing_(reference: number): Promise<void> {
+    const epoch = this.missingEpoch_;
+    if (!this.canReviewMissing_(epoch) || this.busy_()) return;
+    this.missingBusy_ = true;
+    try {
+      const choice = await getAccountManager().prepareMissingMicrosoftRemoval(reference,
+        (): boolean => this.canReviewMissing_(epoch));
+      if (!this.canReviewMissing_(epoch)) return;
+      this.missingChoice_ = choice;
+      this.missingConfirmation_ = reference;
+    } catch (_) {
+      if (this.alive && epoch === this.missingEpoch_) {
+        this.retireMissing_();
+        this.refreshErrorMsg = '请重新打开账号管理，核实最新状态';
+      }
+    } finally {
+      if (epoch === this.missingEpoch_) this.missingBusy_ = false;
+    }
+  }
+
+  private cancelMissing_(reference: number): void {
+    if (!this.alive || this.missingBusy_ || this.missingConfirmation_ !== reference) return;
+    this.retireMissing_();
+    this.reviewMissing_(this.missingEpoch_);
+  }
+
+  /** 按下确认并不授予后台写权限，队列中及持久提交前仍检查当前面板、选择和确认。 */
+  private async confirmMissing_(reference: number): Promise<void> {
+    const epoch = this.missingEpoch_;
+    if (!this.canReviewMissing_(epoch) || this.missingBusy_ || this.missingConfirmation_ !== reference || !this.missingChoice_) return;
+    const notify = this.onAccountsChanged;
+    const choice = this.missingChoice_;
+    this.missingBusy_ = true;
+    try {
+      await getAccountManager().removeMissingMicrosoftLogin(reference, choice, (): boolean =>
+        this.canReviewMissing_(epoch) && this.missingChoice_ === choice && this.missingConfirmation_ === reference);
+    } catch (_) {
+      if (this.alive && epoch === this.missingEpoch_) {
+        this.retireMissing_();
+        this.refreshErrorMsg = '无法确认移除，请重新打开账号管理核实';
+      }
+      return;
+    } finally {
+      if (epoch === this.missingEpoch_) this.missingBusy_ = false;
+    }
+    if (this.alive && epoch === this.missingEpoch_) this.refresh();
+    try { notify(); } catch (_) { /* 原件已持久提交，父页面刷新失败不重复移除。 */ }
+  }
+
   /**
    * 从 AccountManager 同步全部状态。同时计算 currentAcc / otherAccs 快照
    * 喂给 @Builder（避免 @Builder 内反复跑 O(n) 线性查找）。
    */
-  private refresh(): void {
-    let am = getAccountManager();
+  private refresh(review: boolean = true): void {
+    const am = getAccountManager();
+    this.retireMissing_();
+    this.unavailableCount_ = am.unavailableAccountCount ?? 0;
+    if (review && this.alive && am.hasUnavailableAccounts) this.reviewMissing_(this.missingEpoch_);
     this.accounts = am.list();
+    this.retainedLegacy_ = this.accounts.length === 0 && am.isReady() && am.loginMigrationKind() === 'retired';
     // 不可读的隐式首账号没有当前卡，其余可用身份都保留在切换列表。
     const sel = am.getAvailableSelection()?.id ?? '';
     this.selectedId = sel;
@@ -825,14 +1002,17 @@ export struct AccountListSheet {
       if (this.currentOperation_(epoch, id)) this.refresh();
       hilog.info(0x0000, TAG, 'refresh committed for id=%{public}s', id);
     } catch (error) {
-      const message = '刷新失败：' + (error as Error).message;
+      // 明确撤销时让玩家直接复登；网络失败不移除凭据，也不展示外部服务的响应原文。
+      const needsLogin = !(await acc.isUsable());
+      const message = needsLogin ? '请重新登录微软账号' : '刷新失败，请稍后重试';
       if (this.currentOperation_(epoch, id)) {
+        if (needsLogin) { this.currentLoginState = 'unavailable'; this.onAccountsChanged(); }
         this.refreshErrorMsg = message;
         setTimeout((): void => {
           if (this.currentOperation_(epoch, id) && this.refreshErrorMsg === message) this.refreshErrorMsg = '';
         }, 3000);
       }
-      hilog.error(0x0000, TAG, 'refresh failed for id=%{public}s: %{public}s', id, (error as Error).message);
+      hilog.warn(0x0000, TAG, 'refresh failed, login required=%{public}s', String(needsLogin));
     } finally {
       // refresh() 可能读到另一个已确认选中账号，此时仍须释放本操作自己的忙态。
       // 世代与目标标记都相同才清除，不能影响新页面或新一轮刷新。
@@ -865,7 +1045,8 @@ export struct AccountListSheet {
 
   /** 同一入口内的任何持久化、登录刷新或角色切换都禁止重复提交。 */
   private busy_(): boolean {
-    return this.accountMutationId.length > 0 || this.refreshingId.length > 0;
+    return this.missingBusy_ || this.missingConfirmation_ > 0 || this.accountMutationId.length > 0 ||
+      this.refreshingId.length > 0;
   }
 
   /** 当前来源读取 @State，其他行读取其不可变账号快照；均不包含秘密凭据。 */
@@ -874,7 +1055,7 @@ export struct AccountListSheet {
   }
 
   private accountSource_(acc: Account): string {
-    return acc.type === AccountType.MICROSOFT ? '微软账户' : '不可用';
+    return acc.type === AccountType.MICROSOFT ? (acc instanceof MicrosoftAccount && acc.requiresSignIn() ? '需重新登录' : '微软账户') : '不可用';
   }
 
   /** 无网络检查的本地凭据状态，明确区分“可恢复”和“已验证有效”。 */
@@ -894,6 +1075,7 @@ export struct AccountListSheet {
   /** 详情只接收当前确认账号；关闭后的迟到事件不会重新打开子层。 */
   private openAppearance_(): void {
     if (!this.alive || this.busy_() || this.currentAcc === null) return;
+    if (this.currentLoginState === 'unavailable') { this.refreshErrorMsg = '请先重新登录'; return; }
     this.skinDetailAccount = this.currentAcc;
     this.showSkinDetail = true;
   }
@@ -942,7 +1124,7 @@ export struct AccountListSheet {
       // ===== 主体 =====
       if (this.showAccountSettings && this.currentAcc !== null) {
         this.AccountSettings_();
-      } else if (this.accounts.length === 0) {
+      } else if (this.accounts.length === 0 && this.unavailableCount_ === 0) {
         this.EmptyView();
       } else {
         this.MainScroll();

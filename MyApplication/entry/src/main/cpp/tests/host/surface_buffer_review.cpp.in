@@ -1,0 +1,248 @@
+// 在模拟平台上执行实际窗口回调、配置、呈现与释放。仅允许每次测试独占一份宿主。
+
+#define AMCL_WINDOW_HOST_TESTING 1
+#define AMCL_WINDOW_HOST_STATIC 1
+#include <cstdio>
+#include <iostream>
+#include <atomic>
+#include <chrono>
+#include <stdexcept>
+#include <cstring>
+#include <climits>
+#include "platform/render_scale.cpp"
+#include "platform/window_host_core.cpp"
+#include "platform/window_host.cpp"
+#include "platform/resolution_delivery.h"
+#include "platform/window_adoption.h"
+#include <sstream>
+#include "platform/render_resolution_state.h"
+#include "platform/surface_republish_policy.h"
+#define OH_LOG_WARN(...) ((void)0)
+#define OH_LOG_INFO(...) ((void)0)
+#define OH_LOG_ERROR(...) ((void)0)
+#define AMCL_LOG_I(...) ((void)0)
+#define AMCL_LOG_W(...) ((void)0)
+#define AMCL_LOG_E(...) ((void)0)
+#define CHECK(x) do{if(!(x)){std::cerr<<"failed at "<<__LINE__<<" "<<#x<<std::endl; return 40;}}while(0)
+// 只替换 OHOS 生命周期的外层互斥、输入通知与图形驱动，尺寸申请、观测与资源归属走生产函数。
+struct OHNativeWindow{};
+struct OH_NativeXComponent{};
+static int inGate=0;
+struct SurfaceInputGateTransaction{
+    SurfaceInputGateTransaction(){++inGate;}
+    ~SurfaceInputGateTransaction(){--inGate;}
+};
+static uint64_t gate=0;
+static int w=800,h=480,setCalls=0,getCalls=0,scalingCalls=0,refs=0;
+static bool paused=true, referenceFails=false;
+constexpr int AMCL_INPUT_CANCEL_SURFACE_LOST=1,AMCL_INPUT_CANCEL_GEOMETRY_CHANGED=2,OH_SCALING_MODE_SCALE_TO_WINDOW_V2=0,SET_BUFFER_GEOMETRY=0,GET_BUFFER_GEOMETRY=1;
+static void amcl_cursor_lock_set_surface(bool){}
+static void ohos_cancel_all_input(int){}
+static void ohos_surface_input_gate_set_geometry_pending(bool b){paused=b;}
+// 只有异步游戏和输入出口是替身。实际采样资格、重新呈现和 UI 快照均走产品代码。
+static bool blocked=false;
+static void ohos_set_menu_geometry_blocked(bool b){blocked=b;}
+static uint32_t amcl_game_gui_capture_session(){return 9;}
+using ClientRequest=amcl::window::ClientSizeRequest;
+using Sample=amcl::window::ClientSizeSample;
+static ClientRequest received{};
+static Sample result{};
+static int repairs=0;
+namespace amcl::gui {
+static bool PollClientSize(const ClientRequest& request,Sample& sample){
+    if(!request.live() || request.scope!=9 || !inGate)throw std::runtime_error("stale observation");
+    if(received.id!=request.id && request.repair)++repairs;
+    received=request;sample=result;return true;
+}
+static void CancelClientSize(uint64_t){}
+}
+static void DisableCurrentInputSurfaceAfterLifecycleFailure(OH_NativeXComponent*,const char*){throw std::runtime_error("invalid publication");}
+// 模拟系统先写后错、读取期间换请求、回显旋转图像和重入。严格检查 GET 为高、宽，SET 为宽、高。
+static int platformWidth=0,platformHeight=0;
+static bool writeThenFail=false,queryFails=false;
+static void (*insideRead)()=nullptr;
+static void (*insideWrite)()=nullptr;
+static int OH_NativeWindow_NativeWindowSetScalingModeV2(OHNativeWindow*,int){++scalingCalls;return 0;}
+static int OH_NativeWindow_NativeWindowHandleOpt(OHNativeWindow*,int op,int a,int b){
+    if(op!=SET_BUFFER_GEOMETRY||inGate)throw std::runtime_error("unsafe set");
+    ++setCalls;platformWidth=a;platformHeight=b;
+    if(insideWrite){auto callback=insideWrite;insideWrite=nullptr;callback();}
+    return !writeThenFail&&a>0&&b>0?0:-1;
+}
+static int OH_NativeWindow_NativeWindowHandleOpt(OHNativeWindow*,int op,int* height,int* width){
+    if(op!=GET_BUFFER_GEOMETRY||inGate||refs<2)throw std::runtime_error("unsafe get");
+    ++getCalls;*height=platformHeight;*width=platformWidth;
+    if(insideRead){auto callback=insideRead;insideRead=nullptr;callback();}
+    return queryFails?-1:0;
+}
+static void OH_NativeXComponent_GetXComponentSize(OH_NativeXComponent*,void*,uint64_t*a,uint64_t*b){*a=w;*b=h;}
+namespace amcl::ohos{static void ApplyExpectedFrameRateHint(OH_NativeXComponent*,const char*){}}
+namespace amcl::input{static void PlatformInputSurfaceChanged(uint32_t,uint32_t,uint64_t){}}
+static uint64_t ohos_surface_input_gate_accept(OH_NativeXComponent*,void*){return gate;}
+static uint64_t ohos_surface_input_gate_update_transaction(OH_NativeXComponent*,void*,uint64_t(*mut)(void*,uint64_t),void*ctx){
+ const auto g=mut(ctx,gate);if(g)gate=g;return g;
+}
+static uint64_t glfwOHOS_UpdateNativeWindowSize(void*p,uint64_t g,int a,int b){return amclWindowHostUpdateSize(p,g,a,b);}
+
+static const char* OH_GetDeviceType(){return "tablet";}
+
+@PRODUCTION@
+int main(int argc,char**argv){
+ CHECK(argc==2);std::string mode=argv[1];
+ OH_NativeXComponent component;OHNativeWindow native;w=800;h=480;
+ g_component=&component;g_window=&native;g_realWidth=g_surfaceWidth=w;g_realHeight=g_surfaceHeight=h;
+ CHECK(amclWindowHostSetReferenceDriver([](void*,void*){if(referenceFails)return -1;++refs;return 0;},[](void*,void*){--refs;return 0;},nullptr));
+ CHECK(amclWindowHostPublishOwner() && amclWindowHostRegisterGeometryClient(&g_geometryClient.base));
+ auto* broker=amclWindowHostGetBroker();const auto* review=amclWindowReviewFor(broker);CHECK(review);
+ g_geometryClientRegistered=true;g_surfaceVisible=true;g_reviewForeground=true;g_drawableReview=review;
+ g_resolution.beginLaunch(.75);g_resolution.displayChanged(w,h);
+ const auto target=g_resolution.target();g_width=target.width;g_height=target.height;
+ CHECK(g_width==600&&g_height==360);
+ CHECK(ApplyRenderScaleGeometry(&native,target,g_resolution.revision()));
+ gate=amclWindowHostPublish(&native,g_width,g_height,nullptr,nullptr);uint64_t token=0;
+ CHECK(gate==1 && g_resolution.configured(gate,g_resolution.revision()));PublishResolutionWork();
+ CHECK(broker->claimPresentation(&native,gate,1,&token)&&token);
+ CHECK(review->report(&native,gate,token,review->read(),600,360,1));
+ CHECK(amclReviewOpen(review->read())&&g_resolution.hasConfirmedDrawable()&&!paused);
+ const auto prev=review->read();setCalls=scalingCalls=0;
+
+ const auto revision=g_resolution.revision();
+ auto report=[&](int width,int height){
+    return review->report(&native,gate,token,review->read(),width,height,1);
+ };
+ const auto setup=[&](){return broker->geometryCheckpoint(&native,gate,token);};
+ if(mode.rfind("client-",0)==0){
+    auto status=[](){return std::string(amclResolutionStatusJson());};
+    auto has=[&](const char* fragment){return status().find(fragment)!=std::string::npos;};
+    auto observe=[](){amclMaintainClientWindow(9);};
+    amclMaintainClientWindow(7);CHECK(!received.id);
+    result={Sample::Observed,17,480,300,1200,720,300,180};
+    if(mode=="client-unsupported")result={Sample::Unsupported};
+    observe();CHECK(received.id && !received.repair && !paused);
+    if(mode=="client-unsupported"){
+        CHECK(!blocked&&has("\"coordinateState\":\"compatible\"")&&has("\"interactive\":true"));
+    }else{
+        CHECK(blocked&&has("\"drawableConfirmed\":true")&&has("\"interactive\":false"));
+        CHECK(has("\"gameWindowWidth\":480")&&has("\"gameWindowHeight\":300"));
+        const auto first=received;
+        amclMaintainClientWindow(8);CHECK(blocked && received.id==first.id);
+        result.status=mode=="client-rejected"?Sample::Rejected:Sample::Queued;
+        observe();CHECK(blocked&&received.repair&&repairs==1&&received.expectedWindow==17);
+        result.status=Sample::Observed;
+        for(int i=0;i<6;++i)observe();
+        CHECK(blocked&&!received.repair&&repairs==1&&!paused);
+        if(mode=="client-identity"){
+            result.windowId=22;observe();CHECK(blocked&&has("\"coordinateState\":\"failed\""));
+        }else if(mode=="client-superseded"){
+            const auto old=received;
+            CHECK(review->invalidate(old.stamp));amclResolutionMaintain();
+            CHECK(!old.live()&&paused&&!has("\"gameWindowWidth\":480"));
+            CHECK(!report(600,360));CHECK(report(600,360));
+            CHECK(blocked&&!g_clientWindow.accept(old,result));
+        }else{
+            if(mode=="client-retry"){
+                using Phase=amcl::window::WindowAdoption::Phase;
+                g_clientWindow.maintain(true,ResolutionNowNs()+amcl::window::WindowAdoption::kDeadline+1);
+                CHECK(blocked&&g_clientWindow.phase()==Phase::Failed);
+                CHECK(amclResolutionRecheck()&&!report(600,360)&&report(600,360));
+                CHECK(blocked);
+            }
+            // framebuffer 和 GUI 有自己的单位，逻辑宽高采用后仍需过渡帧和下一次真实交付。
+            result.width=600;result.height=360;observe();
+            CHECK(blocked&&paused&&has("\"coordinateState\":\"redraw\""));
+            CHECK(!report(600,360)&&blocked);CHECK(report(600,360)&&!blocked&&!paused);
+            CHECK(has("\"coordinateState\":\"verified\"")&&has("\"interactive\":true"));
+            const auto final=received.id;for(int i=0;i<100;++i)observe();
+            CHECK(received.id==final&&repairs==1&&setCalls==0);
+            CHECK(review->invalidate(0));CHECK(!has("\"coordinateState\":\"verified\""));
+            amclResolutionMaintain();CHECK(!report(600,360)&&report(600,360)&&blocked);
+            result={Sample::Unsupported};observe();CHECK(blocked&&has("\"coordinateState\":\"failed\""));
+        }
+    }
+ }
+ else if(mode=="repeat"){
+    for(int i=0;i<500;++i)amclResolutionMaintain();
+    CHECK(getCalls==0);
+    for(int i=0;i<200;++i)OnSurfaceChanged(&component,&native);
+    CHECK(setCalls==0&&scalingCalls==0&&review->read()==prev&&!paused&&g_resolution.hasConfirmedDrawable());
+ }else if(mode=="overwrite"||mode=="manual"||mode=="resume"){
+    platformWidth=800;platformHeight=480;
+    if(mode=="overwrite")OnSurfaceChanged(&component,&native);
+    if(mode=="manual")CHECK(amclResolutionRecheck());
+    if(mode=="resume"){review->invalidate(0);g_bufferReviewPending=true;amclResolutionMaintain();}
+    CHECK(paused&&g_resolution.flags()==1&&getCalls==1&&!setCalls);
+    CHECK(!review->report(&native,gate,token,prev,600,360,1));
+    CHECK(setup()==1&&setCalls==1&&platformWidth==600&&platformHeight==360);
+    CHECK(gate==1&&g_resolution.revision()==revision&&paused&&g_resolution.flags()==2);
+    CHECK(!report(600,360)&&paused);CHECK(report(600,360)&&!paused);
+    for(int i=0;i<70;++i)amclResolutionMaintain();
+    CHECK(getCalls==1&&setCalls==1);
+ }else if(mode=="echo"||mode=="unknown"||mode=="mismatch"){
+    platformWidth=360;platformHeight=600;
+    if(mode=="unknown")queryFails=true;
+    if(mode=="mismatch"){platformWidth=512;platformHeight=312;}
+    OnSurfaceChanged(&component,&native);
+    CHECK(getCalls==1&&!setCalls&&paused&&g_resolution.flags()==2);
+    CHECK(!report(600,360)&&paused);CHECK(report(600,360)&&!paused);
+    CHECK(!setCalls&&g_resolution.revision()==revision);
+ }else if(mode=="failed-ref"){
+    // 系统拒绝临时强引用时不得裸读句柄，原图也不能继续给这次未知配置担保。
+    referenceFails=true;OnSurfaceChanged(&component,&native);referenceFails=false;
+    CHECK(getCalls==0&&setCalls==0&&refs==1&&paused&&!amclReviewOpen(review->read()));
+    CHECK(!review->report(&native,gate,token,prev,600,360,1));
+    CHECK(!report(600,360)&&paused);CHECK(report(600,360)&&!paused);
+ }else if(mode=="held-change"||mode=="interleaved-review"){
+    platformWidth=800;platformHeight=480;
+    if(mode=="held-change"){
+        auto held=review->beginChange();CHECK(held);
+        OnSurfaceChanged(&component,&native);
+        for(int i=0;i<5;++i)amclResolutionMaintain();
+        CHECK(getCalls==0&&setCalls==0&&paused);
+        review->endChange(held);
+    }else{
+        insideRead=[](){g_drawableReview.load()->invalidate(0);};
+        OnSurfaceChanged(&component,&native);
+        CHECK(getCalls==1&&setCalls==0&&!amclReviewOpen(review->read()));
+    }
+    amclResolutionMaintain();
+    CHECK(getCalls==(mode=="held-change"?1:2)&&setCalls==0&&paused&&g_resolution.flags()==1);
+    CHECK(setup()==1&&setCalls==1&&platformWidth==600&&platformHeight==360);
+    CHECK(!report(600,360)&&paused);CHECK(report(600,360)&&!paused);
+    for(int i=0;i<50;++i)amclResolutionMaintain();
+    CHECK(getCalls==(mode=="held-change"?1:2)&&setCalls==1);
+ }else if(mode=="resize"||mode=="zero"){
+    w=mode=="zero"?0:960;h=mode=="zero"?0:540;OnSurfaceChanged(&component,&native);
+    CHECK(paused&&getCalls==0&&setCalls==0&&!amclReviewOpen(review->read()));
+    if(mode=="zero")CHECK(g_resolution.phase()==amcl::renderscale::ResolutionPhase::kSuspended);
+    else CHECK(g_resolution.flags()==1);
+ }else if(mode=="superseded-read"||mode=="superseded-write"){
+    auto next=[](){if(!amclResolutionRequestPercent(50))throw std::runtime_error("replacement refused");};
+    if(mode=="superseded-read"){
+        insideRead=next;platformWidth=800;platformHeight=480;OnSurfaceChanged(&component,&native);
+    }else{
+        CHECK(amclResolutionRequestPercent(80));insideWrite=next;CHECK(setup()==0);
+    }
+    CHECK(paused&&g_resolution.target().width==400&&g_resolution.flags()==1);
+    CHECK(!review->report(&native,gate,token,prev,600,360,1));
+    CHECK(setup()==1&&platformWidth==400&&platformHeight==240);
+    CHECK(broker->movePresentationGeometry(token,&native,1,gate,1));
+    CHECK(!report(400,240));CHECK(report(400,240)&&!paused);
+ }else{
+    CHECK(mode=="partial"||mode=="failed-remedy");
+    writeThenFail=true;CHECK(amclResolutionRequestPercent(50));
+    CHECK(setup()==-1&&platformWidth==400&&platformHeight==240&&paused&&g_resolution.flags()==1);
+    CHECK(!review->report(&native,gate,token,prev,600,360,1));
+    CHECK(!g_resolution.hasConfirmedDrawable());
+    if(mode=="partial"){
+        writeThenFail=false;CHECK(setup()==1&&paused&&platformWidth==600&&platformHeight==360);
+        CHECK(!report(600,360)&&paused);CHECK(report(600,360)&&!paused);
+        CHECK(g_resolution.phase()==amcl::renderscale::ResolutionPhase::kRejected);
+    }else{
+        CHECK(setup()==-1&&paused&&g_resolution.phase()==amcl::renderscale::ResolutionPhase::kRestartRequired);
+        CHECK(setup()==0&&setCalls==2&&!report(600,360));
+    }
+ }
+ CHECK(broker->releasePresentation(token));CHECK(amclWindowHostClear(&native,gate)!=0 && !refs);
+ std::cout<<"PASS "<<mode<<" queries="<<getCalls<<" sets="<<setCalls<<std::endl;
+ return 0;
+}

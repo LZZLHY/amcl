@@ -175,7 +175,7 @@ export function launcherMethodSpec(method: string): LauncherMethodSpec | undefin
     case "getLauncherUpdate": return { domain: "softwareUpdate", fields: [] };
     case "checkLauncherUpdate": return { domain: "softwareUpdate", fields: [] };
     case "selectLauncherUpdateChannel": return { domain: "softwareUpdate", fields: [{ name: "channel", kind: "string", required: true, choices: ["stable","preview"] }] };
-    case "openUpdateSource": return { domain: "softwareUpdate", fields: [{ name: "source", kind: "string", required: true, choices: ["officialReleasePage","localPackage","previousAttempt"] }] };
+    case "openUpdateSource": return { domain: "softwareUpdate", fields: [{ name: "source", kind: "string", required: true, choices: ["officialReleasePage","localPackage","previousAttempt","privateTrial"] }] };
     case "installRecommendedUpdate": return { domain: "softwareUpdate", fields: [{ name: "target", kind: "string", required: true }] };
     case "updateAccountAccess": return { domain: "softwareUpdate", fields: [{ name: "operation", kind: "string", required: true, choices: ["inspect","check","login","retry","close"] }] };
     case "getActiveLauncherUpdate": return { domain: "activeUpdate", fields: [] };

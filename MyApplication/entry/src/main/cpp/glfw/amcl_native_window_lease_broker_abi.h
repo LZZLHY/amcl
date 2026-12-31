@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../platform/drawable_review_abi.h"
 
 #define AMCL_NATIVE_WINDOW_LEASE_BROKER_ENV "AMCL_NATIVE_WINDOW_LEASE_BROKER"
 #define AMCL_NATIVE_WINDOW_LEASE_BROKER_ABI_VERSION 2u
@@ -109,7 +110,18 @@ typedef struct AmclNativeWindowLeaseBrokerV2 {
     uint32_t (*peekTextInputDemand)(void);
     // SDL队列在真正交付前按全宽身份回读。此入口必须无阻塞、无重入。
     uint64_t (*textInputDemandIdentity)(void);
+    // 保持旧 SDL/GLFW 字段偏移。可选复查表只借用已发布的本进程窗口宿主。
+    const AmclDrawableReviewV1* drawableReview;
 } AmclNativeWindowLeaseBrokerV2;
+
+#define AMCL_NATIVE_WINDOW_LEASE_BROKER_V2_REVIEW_SIZE \
+    ((uint32_t)(offsetof(AmclNativeWindowLeaseBrokerV2, drawableReview) + sizeof(const AmclDrawableReviewV1*)))
+
+static inline const AmclDrawableReviewV1* amclWindowReviewFor(const AmclNativeWindowLeaseBrokerV2* broker) {
+    return broker && broker->abiVersion == AMCL_NATIVE_WINDOW_LEASE_BROKER_ABI_VERSION &&
+        broker->structSize >= AMCL_NATIVE_WINDOW_LEASE_BROKER_V2_REVIEW_SIZE && amclReviewValid(broker->drawableReview)
+        ? broker->drawableReview : NULL;
+}
 
 // The core prefix is retained for append-only ABI accounting. SDL's hybrid
 // validation additionally requires V2_PEEK_SIZE, because accepting a producer

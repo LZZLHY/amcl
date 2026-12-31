@@ -100,7 +100,7 @@ check('某文件变少 → 记为偿还且不失败',
   (() => { const d = compareToBaseline({ 'a.ets': 1, 'b.ets': 1 }, baseline);
     return d.shrank.length === 1 && d.grew.length === 0 && d.added.length === 0; })());
 
-// 与注释块棘轮不同：空 catch 包 NAPI 没有"新文件本来就需要"的情形，一处都不许有。
+// 新文件同样不得吞掉 NAPI 异常。
 check('基线里没有的新文件出现 1 处即失败',
   (() => { const d = compareToBaseline({ 'a.ets': 3, 'b.ets': 1, 'new.ets': 1 }, baseline);
     return d.added.length === 1 && d.added[0].file === 'new.ets'; })());

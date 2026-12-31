@@ -72,7 +72,18 @@ export class GraphicsRecoveryStore {
     GraphicsRecoveryStore.write(filesDir, failure.id, 'failure', data);
   }
   static failure(filesDir: string, id: string): GraphicsRecoveryFailure | undefined {
-    const v = GraphicsRecoveryStore.read(filesDir, id, 'failure');
+    return GraphicsRecoveryStore.readFailure(filesDir, id, 'failure');
+  }
+  /** 只供诊断，领取不会证明已经派发、实际运行或成功。普通消费路径只读 failure。 */
+  static claimed(filesDir: string, ticket: GraphicsRecoveryTicket): GraphicsRecoveryFailure | undefined {
+    const record = GraphicsRecoveryStore.readFailure(filesDir, ticket.id, 'claimed');
+    if (record === undefined || record.parentPid !== ticket.parentPid || record.activityId !== ticket.activityId ||
+        record.childPid <= 0 || record.childPid === ticket.parentPid || record.createdAt < ticket.createdAt ||
+        ticket.attempt !== 0) return undefined;
+    return record;
+  }
+  private static readFailure(filesDir: string, id: string, suffix: string): GraphicsRecoveryFailure | undefined {
+    const v = GraphicsRecoveryStore.read(filesDir, id, suffix);
     if (v === undefined) return undefined;
     const textKeys: string[] = ['profile', 'nextProfile', 'stage', 'code'];
     const numberKeys: string[] = ['parentPid', 'activityId', 'childPid', 'createdAt', 'presentCount'];

@@ -17,9 +17,10 @@ const asset={tag,name,url:'https://github.com/LZZLHY/amcl/releases/download/'+ta
   websiteUrl:'https://amcl.lovedhy.cn/api/packages/files/'+sha+'/'+name,mirrors:[{provider:'miawa',projectId:'amcl',ready:true,filePath:'amcl/'+tag+'/'+name}]};
 const manifest={versionCode:2,versionName:'2.0.0',tag,notes:'2.0.0\n- 修复：有效摘要',schema:1,notesEntries:[null,{type:'future',text:'正常条目'}],delivery:{schema:1,ready:true,assets:[asset]}};
 const calls=[];
-const checker=load('update/src/main/ets/UpdateChecker.ets',{commons:{UPDATE_MANIFEST_URLS:[],AppLogger:logger,formatError:String,DistributionPolicy:{allowSideloadUpdates:()=>true},DiagnosticPolicy:{hasTestHooks:()=>false}},
+let directPc = false, installerReply = '';
+const checker=load('update/src/main/ets/UpdateChecker.ets',{commons:{UPDATE_MANIFEST_URLS:[],AppLogger:logger,formatError:String,DistributionPolicy:{allowSideloadUpdates:()=>!directPc,isDesktopInstaller:()=>directPc},DiagnosticPolicy:{hasTestHooks:()=>false}},
   './AppUpdatePolicy':load('update/src/main/ets/AppUpdatePolicy.ets',{}),'./GitHubUpdateAssetResolver':resolver,'./ChangelogTypes':types,'@kit.AbilityKit':{bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({versionCode:1})}},
-  feature_core:{DownloadManager:{instance:()=>({fetchText:async(url,mirrors,timeout,limit)=>{calls.push({url,mirrors,limit});return url.includes('bad')?'<html>not a manifest</html>':JSON.stringify(manifest);}})}}}).UpdateChecker;
+  feature_core:{DownloadManager:{instance:()=>({fetchText:async(url,mirrors,timeout,limit)=>{calls.push({url,mirrors,limit});if(directPc)return installerReply;return url.includes('bad')?'<html>not a manifest</html>':JSON.stringify(manifest);}})}}}).UpdateChecker;
 assert.equal(checker.parseManifest(JSON.stringify(manifest)).notesEntries[0].type,'notice');
 assert.equal(checker.parseManifest(JSON.stringify({...manifest,versionCode:2.5})),null);
 // 协议2的双原站交付可没有镜像，但旧协议、未知协议或错误官网字节地址均不能借此放宽。
@@ -59,8 +60,15 @@ sources.miawa=async()=>{miawaCalls++;if(miawaCalls===1)await secondReady;return{
   assetKey:sources.identity(asset),leaseGeneration:miawaCalls,
   authorizedPolicy:{singleUse:true,maxHttpAttempts:1,validForNewRequestMs:295000,maxBytes:100}};};
 sources.fyhub=async()=>({label:'枫源镜像',url:'https://fyhub.cn/file'});
-const order=[];await sources.download(asset,()=>true,async source=>{order.push(source.label);if(source.label==='枫源镜像'){releaseMiawa();await Promise.resolve();mono=301000;throw new Error('first source failed');}});
-assert.equal(miawaCalls,2);assert.equal(order.join(','),'枫源镜像,宁泽镜像');
+// 两个原件均使用同一收据。官网成功或用户取消都不得预领外部下载授权。
+const direct=[];await sources.download(asset,()=>true,async source=>{direct.push(source.url);});
+assert.deepEqual(direct,[asset.websiteUrl]);assert.equal(miawaCalls,0);
+const fallback=[];await sources.download(asset,()=>true,async source=>{fallback.push(source.url);if(fallback.length===1)throw Error('offline');});
+assert.deepEqual(fallback,[asset.websiteUrl,asset.url]);assert.equal(miawaCalls,0);
+let live=true;await assert.rejects(sources.download(asset,()=>live,async()=>{live=false;throw Error('cancel');}),/取消/);
+assert.equal(miawaCalls,0);
+const order=[];await sources.download(asset,()=>true,async source=>{order.push(source.label);if([asset.websiteUrl,asset.url].includes(source.url))throw Error('offline');if(source.label==='枫源镜像'){releaseMiawa();await Promise.resolve();mono=301000;throw new Error('first source failed');}});
+assert.equal(miawaCalls,2);assert.equal(order.join(','),'AMCL 官网,GitHub,枫源镜像,宁泽镜像');
 let transfers=0;await sources.transfer(asset,await sources.miawa(asset),()=>true,async()=>{transfers++;if(transfers===1){const error=new Error('consumed');error.detail={needsNewLease:true};throw error;}});
 assert.equal(transfers,2);assert.equal(miawaCalls,4);
 let busyTransfers=0;const beforeBusy=miawaCalls;
@@ -94,3 +102,48 @@ await import('./test-sideload-prompt-source.mjs');
 // 当前推荐头与静态快照之间的优先级属于同一交付门禁；覆盖真实 fetchText 的
 // HTTP 状态透传，防止合法旧快照漏更或明确空推荐被历史静态头重新激活。
 await import('./test-app-update-source-freshness.mjs');
+
+// 电脑只读直装包通道。旧 GitHub HAP、恶意跳转、撤回或损坏包都不可交给开发者重签流程。
+const {DistributionPolicy: dist,DistributionChannel: channels}=load('commons/src/main/ets/common/DistributionPolicy.ets',{});
+dist.configure(channels.Sideload,'developer_id');
+assert.equal(dist.isDesktopInstaller(),true);
+assert.equal(dist.allowPublisherServices(),true);
+assert.equal(dist.allowSideloadUpdates(),false);
+for (const [channel,distribution,legacy,market] of [['Sideload','none',true,false],['Sideload','',true,false],['Store','developer_id',false,true]]) {
+  const isolated=load('commons/src/main/ets/common/DistributionPolicy.ets',{});
+  isolated.DistributionPolicy.configure(channels[channel],distribution);
+  assert.equal(isolated.DistributionPolicy.isDesktopInstaller(),false);
+  assert.equal(isolated.DistributionPolicy.isStore(),market);
+  assert.equal(isolated.DistributionPolicy.allowSideloadUpdates(),legacy);
+}
+assert.throws(()=>dist.configure(channels.Sideload,'none'),/cannot change/);
+directPc=true;
+const desktopReceipt={...manifest,delivery:undefined,prerelease:false,updateChannel:'stable',sizeBytes:5500,
+  publicationId:'9'.repeat(64),mandatory:true,url:'https://wrong.example/evil.hap',
+  installer:{distributionType:'developer_id',product:'desktop',bundleName:'com.amcl.launcher',
+    name:'amcl-v2.0.0-desktop.app',sizeBytes:5500,sha256:sha,runtimeHostProtocols:[1,2]}};
+installerReply=JSON.stringify(desktopReceipt);
+const head=await checker.checkForUpdate(undefined,'desktop','stable');
+assert.equal(head.ok,true);assert.equal(head.hasUpdate,true);assert.equal(head.manifest.mandatory,false);
+assert.equal(head.manifest.url,'https://amcl.lovedhy.cn/download/v2.0.0?product=desktop&format=app&channel=stable&sha256='+sha);
+assert.equal(checker.targetKey(head.manifest,'desktop'),'v2.0.0:2:'+sha);
+assert.equal(checker.supportsHosts(head.manifest,'desktop',[2]),true);
+assert.equal(checker.supportsHosts(head.manifest,'desktop',[3]),false);
+assert.equal(checker.desktopDownloadPage('preview',head.manifest),'');
+assert.equal(calls.at(-1).url,'https://amcl.lovedhy.cn/api/packages/installer?channel=stable&versionFormat=4');
+for(const invalid of [{delivery:manifest.delivery},{updateChannel:'preview'},{prerelease:true},{publicationId:''},
+    {sizeBytes:2},{tag:'v1.0.0'},{versionName:'2.0.0-dev1',tag:'v2.0.0-dev1'},...[
+      {distributionType:'app_gallery'},{sha256:'abc'},{name:asset.name},{runtimeHostProtocols:[1,1]},
+      {product:'sideload'},{bundleName:'other.app'}].map(change=>({installer:{...desktopReceipt.installer,...change}}))]){
+  installerReply=JSON.stringify({...desktopReceipt,...invalid});
+  const before=calls.length;
+  const refused=await checker.checkForUpdate(undefined,'desktop','stable');
+  assert.equal(refused.ok,false,JSON.stringify(invalid));assert.equal(refused.manifest,null);
+  assert.equal(calls.length,before+1,'校验失败不能自动降级到原 HAP');
+}
+assert.equal((await checker.checkForUpdate(undefined,'sideload','stable')).ok,false);
+const preview={...desktopReceipt,updateChannel:'preview',versionName:'2.0.1-pre1',prerelease:true,tag:'v2.0.1-pre1',
+  installer:{...desktopReceipt.installer,name:'amcl-v2.0.1-pre1-desktop.app'}};
+assert.ok(checker.parseDesktopInstaller(JSON.stringify(preview),'preview'));
+assert.equal(checker.parseDesktopInstaller(JSON.stringify({...preview,updateChannel:'stable'}),'stable'),null);
+console.log('PASS Developer ID installation and fail-closed official desktop channel');

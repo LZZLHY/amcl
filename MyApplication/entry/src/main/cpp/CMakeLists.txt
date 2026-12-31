@@ -24,6 +24,7 @@ option(MC_OHOS_BUILD_TESTS "Build feasibility test modules (default product only
 
 # 按渠道显式启用完整HDC；store仍导出拒绝入口，核心代码和私有接入不进入store链接。
 option(AMCL_ENABLE_SIDELOAD_UPDATE "Enable complete HDC for sideload update" OFF)
+option(AMCL_UPDATE_TRIAL "Allow private update trials in the default product" OFF)
 
 # Typed-input shadow pipeline. Runtime AMCL_INPUT_SHADOW overrides this default.
 option(AMCL_INPUT_SHADOW "Enable typed-input shadow ingress by default" ON)
@@ -1121,6 +1122,7 @@ if(AMCL_ENABLE_SIDELOAD_UPDATE)
     set_target_properties(amcl_hdc_core PROPERTIES IMPORTED_LOCATION "${AMCL_HDC_CORE_ARCHIVE}")
     target_link_libraries(entry PRIVATE amcl_hdc_core)
     target_compile_definitions(entry PRIVATE AMCL_ENABLE_SIDELOAD_UPDATE=1)
+    target_compile_definitions(entry PRIVATE AMCL_UPDATE_TRIAL=$<BOOL:${AMCL_UPDATE_TRIAL}>)
 else()
     target_compile_definitions(entry PRIVATE AMCL_ENABLE_SIDELOAD_UPDATE=0)
 endif()

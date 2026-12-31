@@ -29,10 +29,14 @@ export class AppArtifactReceiptResolver {
       typeof receipt.artifactId !== 'string' || !new RegExp('^[A-Za-z0-9_:-]{1,160}$').test(receipt.artifactId) ||
       !Number.isSafeInteger(receipt.sizeBytes) || receipt.sizeBytes < 1 || receipt.sizeBytes > 2 * 1024 * 1024 * 1024 ||
       !Number.isSafeInteger(receipt.versionCode) || receipt.versionCode < 1 ||
-      receipt.releaseKind !== AppUpdatePolicy.releaseKind(receipt.versionName)) throw new Error('官方原件摘要或收据身份无效');
-    const file = 'amcl-v' + receipt.versionName + '-' + wanted + '-unsigned.hap';
+      receipt.releaseKind !== AppUpdatePolicy.releaseKind(receipt.versionName,receipt.releaseKind)) throw new Error('官方原件摘要或收据身份无效');
+    const four=AppUpdatePolicy.revision(receipt.versionName)>0;
+    const expectedTag=four ? AppUpdatePolicy.tagFor(receipt.versionName,receipt.releaseKind) : 'v'+receipt.versionName;
+    if (four && (!expectedTag || receipt.audit?.releaseKind!==receipt.releaseKind ||
+        (receipt.releaseKind==='preview' && !receipt.baseStable))) throw new Error('四段原件类型或基线缺失');
+    const file = 'amcl-' + expectedTag + '-' + wanted + '-unsigned.hap';
     const legacy = 'amcl-v' + receipt.versionName + '-unsigned.hap';
-    if ((receipt.name !== file && !(wanted === 'sideload' && receipt.releaseKind !== 'developer' && receipt.name === legacy)) ||
+    if ((receipt.name !== file && !(wanted === 'sideload' && !four && receipt.releaseKind !== 'developer' && receipt.name === legacy)) ||
       receipt.websiteUrl !== 'https://amcl.lovedhy.cn/api/packages/files/' + sha256 + '/' + encodeURIComponent(receipt.name)) {
       throw new Error('官方原件地址不匹配');
     }
@@ -61,10 +65,10 @@ export class AppArtifactReceiptResolver {
       url = receipt.websiteUrl;
     } else {
       if ((receipt.releaseKind !== 'stable' && receipt.releaseKind !== 'preview') || receipt.source !== 'github' ||
-        tag !== 'v' + receipt.versionName || url !== 'https://github.com/LZZLHY/amcl/releases/download/' +
+        tag !== expectedTag || url !== 'https://github.com/LZZLHY/amcl/releases/download/' +
           encodeURIComponent(tag) + '/' + encodeURIComponent(receipt.name)) throw new Error('GitHub 原件来源无效');
       if (receipt.releaseKind === 'preview' && receipt.baseStable !== undefined &&
-        !AppUpdatePolicy.validBaseline(receipt.versionName, receipt.versionCode, receipt.baseStable.versionName, receipt.baseStable.versionCode)) {
+        !AppUpdatePolicy.validBaseline(receipt.versionName, receipt.versionCode, receipt.baseStable.versionName, receipt.baseStable.versionCode,receipt.releaseKind)) {
         throw new Error('预览原件正式基线无效');
       }
     }
@@ -78,7 +82,7 @@ export class AppArtifactReceiptResolver {
 
   /** 仅用作手动面板展示；没有 delivery，普通推荐解析不能消费该值启动开发者安装。 */
   static manifest(asset: SideloadUpdateAsset, channel: string): UpdateManifest {
-    return { tag: asset.tag, versionCode: asset.versionCode, versionName: asset.versionName,
+    return { tag: asset.tag, releaseKind:asset.releaseKind, versionCode: asset.versionCode, versionName: asset.versionName,
       url: asset.websiteUrl ?? '', notes: asset.releaseKind === 'developer' ? '开发者构建，仅通过手动安装；安装后暂停应用自动更新检查。' : '',
       mandatory: false, schema: 1, date: '', sizeBytes: asset.sizeBytes, changelogUrl: '', notesEntries: [],
       updateChannel: AppUpdatePolicy.channel(channel), prerelease: asset.releaseKind !== 'stable' };

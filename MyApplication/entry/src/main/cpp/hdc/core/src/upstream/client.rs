@@ -256,7 +256,7 @@ impl Client {
                 Ok(recv) => {
                     // 私有host明确返回失败时必须传回非零状态，不能随后因正常EOF被改写为成功。
                     if recv.starts_with(b"[Fail]") {
-                        return Err(Error::new(ErrorKind::Other, "HDC command rejected"));
+                        return Err(crate::output::rejection(&recv));
                     }
                     if let Some(output) = self.captured_output.as_mut() {
                         output.append(&recv)?;

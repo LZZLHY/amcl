@@ -49,9 +49,21 @@ export class SideloadDownloadSources {
     }
   }
 
-  /** 两个 Promise 同时开始，以第一个成功授权的节点开始下载；所有失败均有处理，不产生游离拒绝。 */
+  /** 先走收据绑定的官网与 GitHub，两个原件都失败后才并行领取镜像授权。 */
   static async download(asset: SideloadUpdateAsset, active: () => boolean,
     run: (source: SideloadDownloadSource) => Promise<void>): Promise<void> {
+    // 复用调用方的每源下载、清理和 SHA 校验。旧收据缺官网地址时保留原有镜像顺序。
+    if (!active()) throw new Error('更新已取消');
+    if (asset.websiteUrl) {
+      try { await run({ label: 'AMCL 官网', url: asset.websiteUrl }); return; }
+      catch (error) {
+        if (!active()) throw new Error('更新已取消');
+        // 仅官网人工发行的包没有另一个来源，不能将它当作 GitHub 资产。
+        if (asset.url === asset.websiteUrl) throw error as Error;
+      }
+      try { await run({ label: 'GitHub', url: asset.url }); return; }
+      catch (_) { if (!active()) throw new Error('更新已取消'); }
+    }
     let ended = false;
     const current = (): boolean => !ended && active();
     const pending: Promise<SideloadDownloadSource | undefined>[] = [
@@ -75,11 +87,8 @@ export class SideloadDownloadSources {
       } else if (completed.every((done: boolean): boolean => done)) break;
       else await new Promise<void>((resolve): void => { wake = resolve; });
     }
-    // GitHub 是第一兜底；官网独立副本只在所有前序来源失败后使用。
     if (!active()) throw new Error('更新已取消');
-    try { await run({ label: 'GitHub', url: asset.url }); return; }
-    catch (_) { if (!active()) throw new Error('更新已取消'); }
-    if (asset.websiteUrl) { await run({ label: 'AMCL 官网', url: asset.websiteUrl }); return; }
+    if (!asset.websiteUrl) { await run({ label: 'GitHub', url: asset.url }); return; }
     throw new Error('所有更新下载源暂不可用，请稍后重试');
     } finally { ended = true; }
   }

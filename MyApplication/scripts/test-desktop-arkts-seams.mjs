@@ -38,7 +38,7 @@ class UIAbility {
   }
 }
 const commons = { AppLogger: logger, LogTags: { ENTRY_ABILITY: 'EntryAbility' }, LOG_DOMAIN_LAUNCH: 1,
-  DiagnosticPolicy: { configure: noop, hasTestHooks: () => true }, DistributionPolicy: { configure: noop }, DistributionChannel: {},
+  DiagnosticPolicy: { configure: noop, hasTestHooks: () => true }, DistributionPolicy: { configure: noop, allowSideloadUpdates: () => true }, DistributionChannel: {},
   setLedgerScopeSink: noop, ledgerResolveStale: () => 0, formatProductIdentity: () => '' };
 // 文件保护由独立安装租约/Coordinator回归验证；此处为Ability注入成功的平台根配置边界。
 const native = { getDiagnosticCapabilities: () => 0, desktopGameProcessState: () => 0, amclLogInit: noop,

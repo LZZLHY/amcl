@@ -152,7 +152,9 @@ export class TaskPanelSkill {
         const state=await this.ui.packQueue.dismiss(v,(message:string):Promise<boolean>=>{
           LauncherSkillBus.awaitingUser(method);return this.ui.confirm(message);
         });
-        return state==='ready' || state==='cleanupPending' ? result('ready') : result(state,'removeRefused');
+        // 与具名放弃入口一致，记录已移除时仍向调用者说明暂存清理结果。
+        if (state==='ready' || state==='cleanupPending') return { 'state':'ready','cleanupPending':state==='cleanupPending' };
+        return result(state,'removeRefused');
       }
       LauncherSkillBus.awaitingUser(method);
       if (!await this.ui.confirm('移除「'+v.title+'」的任务记录？')) return result('cancelled');

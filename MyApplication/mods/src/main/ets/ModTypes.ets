@@ -489,41 +489,40 @@ export function pickPrimaryFile(files: RemoteFile[]): RemoteFile | null {
 // ============================================================
 
 /**
- * 把 Modrinth + CurseForge 的搜索结果合并成单一列表：
- *   - 按 normalizeSlug 去重（同 slug 只保留先出现的那个）
- *   - Modrinth 永远排在 CurseForge 之前传入，从而 Modrinth 优先（覆盖率好 + sha1 全）
- *   - 不做排序：调用方按 downloads/follows/updated 自定排序
- *
- * 复杂度 O(m + c)；用 Set<string> 而非 Map 节省内存（仅判断"是否已见"）。
+ * 同源过滤空标识、重复 ID 与仅大小写不同的同路径项目。只有跨源匹配才剥离加载器后缀。
+ * 同名系列的不同加载器可能拥有独立项目，归一化后存在多个候选时保留独立行。
  */
 export function mergeProjects(
   modrinth: RemoteProject[],
   curseforge: RemoteProject[],
 ): RemoteProject[] {
-  let byKey: Map<string, RemoteProject> = new Map<string, RemoteProject>();
-  let result: RemoteProject[] = [];
-  for (let p of modrinth) {
-    let key = normalizeSlug(p.slug);
-    if (key.length === 0) continue;
-    if (byKey.has(key)) continue;
-    byKey.set(key, p);
-    result.push(p);
-  }
-  for (let p of curseforge) {
-    let key = normalizeSlug(p.slug);
-    if (key.length === 0) continue;
-    let kept = byKey.get(key);
-    if (kept !== undefined) {
-      // 跨源同名：把被去重的另一源信息挂到保留项（供详情页双源标签 / 按源下载用）
-      if (kept.source !== p.source && kept.altSource === undefined) {
-        kept.altSource = p.source;
-        kept.altId = p.id;
-        kept.altSlug = p.slug;
-      }
-      continue;
+  const seen = new Set<string>();
+  const slugs = new Set<string>();
+  const groups = new Map<string, RemoteProject[]>();
+  const result: RemoteProject[] = [];
+  for (const p of modrinth.concat(curseforge)) {
+    const slug = p.slug.trim().toLowerCase();
+    const key = normalizeSlug(slug);
+    const locator = p.source + ':' + slug;
+    if (key.length === 0 || slugs.has(locator)) continue;
+    const id = p.source + ':' + p.id;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    slugs.add(locator);
+    if (p.altSource !== undefined && p.altId) seen.add(p.altSource + ':' + p.altId);
+    const group: RemoteProject[] = groups.get(key) ?? [];
+    const candidates = group.filter((other: RemoteProject): boolean => other.source !== p.source && !other.altId);
+    const exact = candidates.find((other: RemoteProject): boolean => other.slug.trim().toLowerCase() === slug);
+    const kept = exact ?? (candidates.length === 1 ? candidates[0] : undefined);
+    if (kept === undefined) {
+      group.push(p);
+      groups.set(key, group);
+      result.push(p);
+    } else {
+      kept.altSource = p.source;
+      kept.altId = p.id;
+      kept.altSlug = p.slug;
     }
-    byKey.set(key, p);
-    result.push(p);
   }
   return result;
 }

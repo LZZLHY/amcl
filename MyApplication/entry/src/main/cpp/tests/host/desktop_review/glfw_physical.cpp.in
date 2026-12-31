@@ -1,0 +1,216 @@
+#define AMCL_TEST_PHYSICAL_HANDOFF 1
+#include "graphics_backend_session.cpp"
+#include <iostream>
+using namespace amcl::graphics;
+@STOCK_FIXTURE@
+// 只替换系统发布边界、EGL 和输入消费者。会话的 attach/refresh/suspend/resume/计数使用完整生产实现。
+static uint64_t gen = 1, resource = 1;
+static bool parking = true, retireFails = false, sameAddress = false, online = true;
+static void* published = reinterpret_cast<void*>(0x1234);
+static int resumed = 0, acquires = 0, releases = 0, owner = 0, newWidth = 640, newHeight = 360;
+struct LeaseBroker : NativeWindowBroker {
+    bool acquire(const NativeWindowLease*, NativeWindowLease& out, std::string&) override {
+        if (!online)
+            return false;
+        out = {published, gen, newWidth, newHeight, true, resource, gen};
+        ++acquires;
+        return true;
+    }
+    void release(NativeWindowLease& l) override {
+        if (l.ownsReference)
+            ++releases;
+        l = {};
+    }
+    bool claimPresentOwner(uint64_t id, const NativeWindowLease& lease, std::string&) override {
+        if (owner || gen != lease.generation)
+            return false;
+        owner = id;
+        return true;
+    }
+    bool movePresentOwner(uint64_t id, const NativeWindowLease& lease, std::string&) override {
+        return owner == id && lease.generation == gen;
+    }
+    bool moveGeometryOwner(uint64_t id, const NativeWindowLease& a, const NativeWindowLease& b,
+                           std::string&) override {
+        return owner == id && b.generation == gen && a.resourceEpoch == b.resourceEpoch;
+    }
+    bool releasePresentOwner(uint64_t id, std::string&) override {
+        if (owner != id)
+            return false;
+        owner = 0;
+        return true;
+    }
+    uint64_t currentGeneration() const override { return online ? gen : 0; }
+};
+struct Adapter : BackendAdapter {
+    GLFWwindow* w;
+    explicit Adapter(GLFWwindow* v) : w(v) {}
+    bool onSuspend(std::string&) override {
+        if (retireFails)
+            return false;
+        w->surface = nullptr;
+        if (parking) {
+            driverSurface = w->parkingSurface;
+        } else {
+            driverContext = nullptr;
+            driverSurface = nullptr;
+            driverOwner = 0;
+        }
+        return true;
+    }
+    bool onResume(const NativeWindowLease&, std::string&) override {
+        ++resumed;
+        ++physical;
+        w->surface = reinterpret_cast<void*>(sameAddress ? 2 : physical + 20);
+        driverOwner = tid;
+        driverContext = w->context;
+        driverSurface = w->surface;
+        return true;
+    }
+    bool onDestroy(bool, std::string&) override { return true; }
+};
+struct ScopedNativeWindowLease {
+    ScopedNativeWindowLease(void*, void*) {}
+};
+void glfwOHOS_AcquireNativeWindowSnapshot(void*, uint64_t, void*, void** ptr, int* wd, int* ht, uint64_t* g,
+                                          void** broker) {
+    *ptr = online ? published : nullptr;
+    *wd = online ? newWidth : 0;
+    *ht = online ? newHeight : 0;
+    *g = gen;
+    *broker = nullptr;
+}
+void adoptWindowNativeWindowLease(GLFWwindow*, void*, ScopedNativeWindowLease&) {
+}
+void releaseWindowNativeWindowLease(GLFWwindow*) {
+}
+void publishTypedWindowInputBinding(GLFWwindow*, bool) {
+}
+void inputBridge_setWindowSize(int, int) {
+}
+@PRODUCTION@
+int main(int argc, char** argv) {
+    std::string error;
+    for (int caseId = 0; caseId < 10; caseId++) {
+        if (argc == 2 && std::atoi(argv[1]) != caseId)
+            continue;
+        ResetFailureFixture();
+        lastError = 0;
+        fatalReports = restartRequests = 0;
+        g_errorCallback = ReportError;
+        newWidth = 640;
+        newHeight = 360;
+        gen = resource = physical = drawn = 1;
+        acceptedStale = 0;
+        parking = true;
+        retireFails = sameAddress = false;
+        online = true;
+        recordedPresents = inputPresents = observedPresents = resumed = acquires = releases = owner = 0;
+        simulatedTime = 10;
+        published = reinterpret_cast<void*>(0x1234);
+        GLFWwindow w;
+        w.nativeWindow = published;
+        w.width = newWidth;
+        w.height = newHeight;
+        auto br = std::make_shared<LeaseBroker>();
+        auto ad = std::make_shared<Adapter>(&w);
+        BackendSession session(771, "nativegl", br, ad);
+        CHECK(session.prepare(error) && session.attach(error));
+        BackendSessionHandle handle{&session};
+        w.graphicsBackendSession = &handle;
+        w.contextOwnerTid = tid;
+        g_threadCurrentContext = &w;
+        driverOwner = tid;
+        driverContext = w.context;
+        driverSurface = w.surface;
+        eglBindAPI(EGL_OPENGL_API);
+        if (caseId == 0) {
+            glfwSwapBuffers(&w);
+            CHECK(session.presentCount() == 1 && inputPresents == 1 && acceptedStale == 0 && resumed == 0);
+        }
+        if (caseId == 1) {
+            ++gen;
+            newWidth = 800;
+            glfwSwapBuffers(&w);
+            CHECK(w.width == 800 && session.presentCount() == 1 && !resumed && !acceptedStale);
+        }
+        // 最后的窗口复制在进入 swap 之前完成。新表面即使复用了两个原始地址也不能使用旧绘制。
+        if (caseId == 2 || caseId == 3) {
+            ++gen;
+            ++resource;
+            sameAddress = caseId == 3;
+            if (!sameAddress)
+                published = reinterpret_cast<void*>(0x9876);
+            glfwSwapBuffers(&w);
+            CHECK(resumed == 1 && physical == 2 && w.nativeWindowGeneration == 2);
+            std::cout << "replace-in-swap recycled=" << sameAddress << " presented=" << session.presentCount()
+                      << " input=" << inputPresents << " stale=" << acceptedStale << "\n";
+            CHECK(acceptedStale == 0 && !session.presentCount() && !inputPresents);
+            drawn = physical;
+            glfwSwapBuffers(&w);
+            CHECK(!acceptedStale && session.presentCount() == 1 && inputPresents == 1);
+        }
+        // 复制与交换之间的事件泵已经完成换面。第二次真正绘制后必须恢复，不能永久丢帧。
+        if (caseId == 4 || caseId == 9) {
+            ++gen;
+            ++resource;
+            sameAddress = caseId == 9;
+            if (!sameAddress)
+                published = reinterpret_cast<void*>(0x9876);
+            CHECK(consumePublishedSurfaceState(&w, "poll", false));
+            glfwSwapBuffers(&w);
+            CHECK(resumed == 1 && !acceptedStale && !session.presentCount() && !inputPresents);
+            drawn = physical;
+            glfwSwapBuffers(&w);
+            CHECK(resumed == 1 && !acceptedStale && session.presentCount() == 1);
+        }
+        if (caseId == 5) {
+            failureCode = EGL_BAD_SURFACE;
+            failSwap = true;
+            glfwSwapBuffers(&w);
+            failSwap = false;
+            CHECK(session.presentCount() == 0 && driverSurface == w.parkingSurface);
+            simulatedTime = 4000;
+            glfwSwapBuffers(&w);
+            std::cout << "recover-after-error presented=" << session.presentCount()
+                      << " input=" << inputPresents << " stale=" << acceptedStale << "\n";
+            CHECK(acceptedStale == 0 && resumed == 1 && inputPresents == 0);
+            drawn = physical;
+            glfwSwapBuffers(&w);
+            CHECK(!acceptedStale && session.presentCount() == 1 && inputPresents == 1);
+        }
+        // 这是请求值缓存。驱动实际拒绝后仍须报告错误。
+        if (caseId == 6) {
+            failInterval = false;
+            glfwSwapInterval(1);
+            failInterval = true;
+            glfwSwapInterval(0);
+            std::cout << "interval-success=1 rejected=0 cached=" << w.swapInterval
+                      << " set=" << w.swapIntervalSet << " error=" << lastError << "\n";
+            CHECK(lastError == GLFW_PLATFORM_ERROR && w.swapIntervalSet && w.swapInterval == 0);
+        }
+        if (caseId == 7) {
+            failureCode = EGL_CONTEXT_LOST;
+            failSwap = true;
+            glfwSwapBuffers(&w);
+            CHECK(w.contextLostFatal && w.shouldClose && fatalReports == 1 && restartRequests == 1 &&
+                  !inputPresents);
+        }
+        if (caseId == 8) {
+            ++gen;
+            ++resource;
+            published = reinterpret_cast<void*>(0x9876);
+            retireFails = true;
+            glfwSwapBuffers(&w);
+            CHECK(!inputPresents && !session.presentCount() && w.eglSurfaceDetachPending);
+            retireFails = false;
+            simulatedTime = 4000;
+            glfwSwapBuffers(&w);
+            CHECK(!acceptedStale && !session.presentCount() && !inputPresents);
+            std::cout << "delayed-retire presented=" << session.presentCount() << " input=" << inputPresents
+                      << " stale=" << acceptedStale << "\n";
+        }
+        CHECK(!acceptedStale && session.destroy(true, error) && !owner && acquires == releases);
+    }
+    std::cout << "GLFW physical handoff, swap, poll, geometry, loss and release conservation PASS\n";
+}

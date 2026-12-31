@@ -60,6 +60,10 @@
         "removalState": "idle",
         "removalRef": ""
       }
+    },
+    "verification": {
+      "owner": "entry/src/main/ets/components/AccountListSheet.ets",
+      "test": "scripts/test-player-skill-accounts-layout.mjs"
     }
   },
   {
@@ -258,7 +262,11 @@
       {
         "loginRef": "728bc987-e374-4de4-858f-6b77739538fb"
       }
-    ]
+    ],
+    "verification": {
+      "owner": "entry/src/main/ets/components/AccountListSheet.ets",
+      "test": "scripts/test-player-skill-accounts-layout.mjs"
+    }
   },
   {
     "domain": "accounts",
@@ -356,6 +364,10 @@
         "hasCape",
         "model"
       ]
+    },
+    "verification": {
+      "owner": "entry/src/main/ets/components/AccountListSheet.ets",
+      "test": "scripts/test-player-skill-accounts-layout.mjs"
     }
   },
   {

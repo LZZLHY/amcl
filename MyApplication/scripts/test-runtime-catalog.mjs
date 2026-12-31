@@ -135,11 +135,16 @@ check('web off before request construction',()=>{
   assert(api.runtimeCatalogUrls('preview','web',true)[0].includes('/preview.json'));
   assert.equal(api.runtimeCatalogUrls('stable','web',false).length,0,'独立来源未允许时不能暗中当auto请求代理');
 });
-check('gateway catalog only uses fixed first-party cache and GitHub, independent of saved source and web opt-in',()=>{
-  for(const preference of ['auto','github','gitee','mirror','web']){
-    const urls=api.runtimeCatalogUrls('stable',preference,false,1,true);
-    assert.equal(urls.length,2);assert.equal(urls[0],'https://amcl.lovedhy.cn/runtimes/catalog/v1/stable.json');
-    assert.equal(urls[1],'https://raw.githubusercontent.com/LZZLHY/mc-ohos-resources/main/catalog/v1/stable.json');
+// 两代目录和两条通道都遵守同一来源顺序，不允许加速开关覆盖玩家的明确关闭。
+check('website precedes raw, manual settings survive gateway',()=>{
+  for(const channel of ['stable','preview'])for(const version of [1,2])for(const relay of [false,true]){
+    const file='v'+version+'/'+channel+'.json',web='https://amcl.lovedhy.cn/runtimes/catalog/'+file;
+    const github='https://raw.githubusercontent.com/LZZLHY/mc-ohos-resources/main/catalog/'+file;
+    const urls=(source,enabled)=>Array.from(api.runtimeCatalogUrls(channel,source,enabled,version,relay));
+    assert.deepEqual(urls('auto',true).slice(0,2),[web,github]);
+    assert.deepEqual(urls('web',true),[web]);assert.deepEqual(urls('github',true),[github]);
+    for(const pref of ['web','github','auto','gitee','mirror'])assert(!urls(pref,false).includes(web));
+    if(relay)assert.deepEqual(urls('auto',false),[github]);
   }
 });
 const context={filesDir:'/app',resourceManager:{getRawFileContentSync:n=>bytes(Buffer.from(n.endsWith('builtin.json')?builtin:JSON.stringify(trusted)))}};

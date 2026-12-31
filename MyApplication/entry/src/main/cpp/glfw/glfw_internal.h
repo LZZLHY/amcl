@@ -89,6 +89,8 @@ struct GLFWwindow : amcl::graphics::EglContextState {
     GLFWpreeditcandidatefun preeditCandidateCb;
     GlfwPreeditState* preeditState;
     amcl::glfw::SizeNotificationState sizeNotifications;
+    // 仅由持有 EGL context 的线程写入。事件泵可能在最后一次复制和交换之间换面。
+    bool redrawAfterPoll;
 };
 // 隐藏窗口显示时由GLFW核心取得唯一呈现权；成功后才允许前端发送系统show命令。
 bool glfwOHOS_PromoteWindow(GLFWwindow* window);

@@ -178,10 +178,18 @@ for(const channel of [store,sideload]){
   Object.assign(login,{busy:false,live_:true,epoch_:0,runLogin_:epoch=>calls.push(epoch)});
   assert.equal(login.startMicrosoftLogin(),true);assert.deepEqual(calls,[1]);assert.equal(login.startMicrosoftLogin(),false);
   const open=method(components+'AddAccountSheet.ets','openMicrosoft_',channel,{context:{startAbility:async want=>sent.push(want)}});
-  open.address='https://www.microsoft.com/link';open.userCode='TEST-CODE';open.epoch_=1;
-  await open.openMicrosoft_();
+  open.address='https://www.microsoft.com/link';open.userCode='TEST-CODE';open.epoch_=1;open.expires_=Date.now()+90000;
+  open.live_=false;open.busy=true;await open.openMicrosoft_();
+  open.live_=true;open.busy=false;await open.openMicrosoft_();
+  assert.equal(sent.length,0,'离页或结束的会话不再打开浏览器');checks++;
+  open.busy=true;await open.openMicrosoft_();
+  if(channel!==store)assert.deepEqual([...sent[0].entities],['entity.system.browsable']);
   assert.deepEqual(sent.map(v=>v.uri),channel===store?[]:[open.address]);
   assert.ok(!JSON.stringify(sent).includes('TEST-CODE'));checks+=5;
+  const prior=sent.length;
+  open.address='https://microsoft.com.evil.invalid/link';await open.openMicrosoft_();
+  open.address='https://www.microsoft.com/link';open.expires_=Date.now()-1;await open.openMicrosoft_();
+  assert.equal(sent.length,prior,'错误网址和过期设备码不得启动浏览器');checks++;
 }
 // 产品覆盖清单是 JSON5；合法配置注释不能令守卫已通过的渠道回归在路由核验时误失败。
 // 沿用生产配置解析器，继续逐目标检查本地政策页，不削弱页面存在性断言。

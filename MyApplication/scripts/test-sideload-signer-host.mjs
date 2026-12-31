@@ -41,7 +41,7 @@ execFileSync(tool('javac'),compileArgs,{stdio:'inherit'});
 const classpath=classes+path.delimiter+dependency;
 execFileSync(tool('java'),['-cp',classpath,'SigningIdentityTest'],{stdio:'inherit'});
 execFileSync(tool('java'),['-cp',classpath,'ManualPackageInspectionTest',path.join(scope.directory,'hap-fixtures')],{stdio:'inherit'});
-const tracked=path.join(project,'entry/src/main/resources/rawfile/sideload/amcl-signing-runner.jar');
+const tracked=path.join(project,'entry/src/main/sideload/amcl-signing-runner.jar');
 execFileSync(tool('jar'),['--extract','--file',tracked,'AmclSigningRunner.class'],{cwd:extracted,stdio:'inherit'});
 const compiledSha=hash(path.join(classes,'AmclSigningRunner.class')),trackedSha=hash(path.join(extracted,'AmclSigningRunner.class'));
 if(compiledSha!==trackedSha)throw Error('Tracked runner class is stale; rebuild it from the current Java source');

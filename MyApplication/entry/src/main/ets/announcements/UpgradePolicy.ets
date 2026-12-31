@@ -18,7 +18,7 @@ export class UpgradeDecision {
 }
 /** 紧急策略不能跳过产品、签名和交付约束，亦不能把发布后的新头挪给旧策略。 */
 export function matchesTarget(r: UpgradeRule,m: UpdateManifest,product: string): boolean {
-  return r.publication === m.publicationId && r.targetName === m.versionName && r.targetCode === m.versionCode &&
+  return r.publication === m.publicationId && r.targetName === m.versionName && r.targetCode === m.versionCode && r.targetKind===m.releaseKind &&
     r.channel === m.updateChannel && m.delivery?.ready === true &&
     UpdateChecker.targetKey(m,product) === m.tag+':'+m.versionCode+':'+r.sha;
 }
@@ -84,7 +84,8 @@ export class UpgradePolicy {
     AtomicFileWriter.write(ctx.filesDir+'/amcl-message-policy.json',JSON.stringify(saved));
     this.saved=saved;
     this.next=Date.now()+300000;
-    const rule=feed.items.find((r: UpgradeRule):boolean=>needsUpgrade(r,a,seed,Date.now()));
+    // 提醒存储故障时没有可信的分流种子。不能按空串分组，也不能据此签发局部限制。
+    const rule=feed.items.find((r: UpgradeRule):boolean=>(seed.length>0 || r.rollout===100) && needsUpgrade(r,a,seed,Date.now()));
     if(!rule) {
       this.decision=null;this.alert='';this.alertLevel=false;this.lastRule='';
       MessageLifecycle.publish(ctx,null,a.channel);

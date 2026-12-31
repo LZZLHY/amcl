@@ -18,7 +18,7 @@ import {
   ProfileFieldSink,
 } from './Account';
 import { HttpClient, RealHttpClient } from './microsoft/HttpClient';
-import { MicrosoftOAuth, MsaTokenSet } from './microsoft/MicrosoftOAuth';
+import { MicrosoftOAuth, MsaTokenSet, OAuthError } from './microsoft/MicrosoftOAuth';
 import { XboxLiveAuth, XblTokenResult } from './microsoft/XboxLiveAuth';
 import {
   MinecraftProfileApi,
@@ -88,6 +88,8 @@ export class MicrosoftAccount implements Account {
   private refreshToken: string;
   private mcAccessToken: string;
   private mcExpiresAt: number;
+  // 旧客户端必须本人复登。刷新被微软明确撤销时也提供相同入口，网络波动不作失效处理。
+  private authorizationRevoked: boolean = false;
   private launchEpoch: number = 0;
   private verifiedEpoch: number = 0;
   private verifiedUntil: number = 0;
@@ -176,8 +178,9 @@ export class MicrosoftAccount implements Account {
     let payload: MsaSensitivePayload | null = null;
     try {
       payload = JSON.parse(record.encrypted.ciphertext) as MsaSensitivePayload;
-    } catch (e) {
-      AppLogger.warn(TAG, `fromRecord: id=${record.id} payload parse failed`, e as Object, LOG_DOMAIN_ACCOUNT);
+    } catch (_) {
+      // JSON 解析异常可能包含部分明文，不能连同异常对象写入日志。
+      AppLogger.warn(TAG, '微软凭据格式无效，已保留原记录', null, LOG_DOMAIN_ACCOUNT);
       return null;
     }
     if (!payload || typeof payload.refreshToken !== 'string' || payload.refreshToken.length === 0) {
@@ -204,6 +207,16 @@ export class MicrosoftAccount implements Account {
     );
   }
 
+  /** 只继承原列表位置和创建时间，身份、令牌、外观始终取自这次已验证的微软档案。 */
+  forExistingPlayer(original: MicrosoftAccount): MicrosoftAccount {
+    if (this.requiresSignIn() || original.uuid.replace(/-/g, '').toLowerCase() !== this.uuid.replace(/-/g, '').toLowerCase()) {
+      throw new AccountError('PLAYER_MISMATCH', '登录的玩家与原账号不同，请使用原微软账号');
+    }
+    return new MicrosoftAccount(original.id, this.username, this.uuid, original.createdAt, this.refreshToken,
+      this.mcAccessToken, this.mcExpiresAt, this.deps, this.skinUrl, this.skinVariant, this.capeUrl,
+      this.capeAlias, this.ownedCapes.slice());
+  }
+
   // ===== Account 接口实现 =====
 
   async getAccessToken(): Promise<string> {
@@ -225,13 +238,22 @@ export class MicrosoftAccount implements Account {
       return;
     }
     this.verifiedEpoch = 0;
-    if (!this.refreshToken.trim()) {
-      throw new AccountError(ACCOUNT_ERR_TOKEN_EXPIRED, '微软登录应用已更新，请重新添加微软账户');
+    if (this.requiresSignIn()) {
+      throw new AccountError(ACCOUNT_ERR_TOKEN_EXPIRED, '请重新登录微软账户');
     }
     AppLogger.info(TAG, `refresh start: id=${this.id}`, LOG_DOMAIN_ACCOUNT);
 
     // 1. refresh MS access_token
-    let msa: MsaTokenSet = await this.deps.oauth.refreshAccessToken(this.refreshToken);
+    let msa: MsaTokenSet;
+    try {
+      msa = await this.deps.oauth.refreshAccessToken(this.refreshToken);
+    } catch (error) {
+      if (error instanceof OAuthError && error.code === 'invalid_grant') {
+        this.authorizationRevoked = true;
+        throw new AccountError(ACCOUNT_ERR_TOKEN_EXPIRED, '授权已失效，请重新登录微软账户');
+      }
+      throw error as Error;
+    }
     // MSA 通常下发新 refresh_token，无条件写回（旧的可能立即失效）
     if (msa.refreshToken && msa.refreshToken.length > 0) {
       this.refreshToken = msa.refreshToken;
@@ -256,8 +278,10 @@ export class MicrosoftAccount implements Account {
 
   /** 禁止令牌、玩家和本地档案交叉使用。改名后须重新授权以更新本地身份。 */
   private requireSamePlayer(profile: McProfile): void {
-    if (profile.uuid.toLowerCase() !== this.uuid.toLowerCase() || profile.username !== this.username) {
-      throw new AccountError('ACCOUNT_CHANGED', '玩家身份已变化，请重新添加微软账户');
+    if (profile.uuid.replace(/-/g, '').toLowerCase() !== this.uuid.replace(/-/g, '').toLowerCase() ||
+      profile.username !== this.username) {
+      this.authorizationRevoked = true;
+      throw new AccountError('ACCOUNT_CHANGED', '玩家信息已变化，请重新登录微软账户');
     }
   }
 
@@ -349,11 +373,14 @@ export class MicrosoftAccount implements Account {
   }
 
   /** 用于本地显示旧版需要重新登录的状态，仍不能代替实际许可验证。 */
-  requiresSignIn(): boolean { return this.refreshToken.trim().length === 0; }
+  requiresSignIn(): boolean { return this.authorizationRevoked || this.refreshToken.trim().length === 0; }
+
+  /** 升级提醒只针对旧注册。凭据在当前客户端撤销时通过账号管理就地修复。 */
+  needsClientMigration(): boolean { return this.refreshToken.length === 0; }
 
   async isUsable(): Promise<boolean> {
     // refresh_token 非空就视为可用：即使 mcAccessToken 过期，refresh() 能恢复
-    return this.refreshToken.trim().length > 0;
+    return !this.requiresSignIn();
   }
 
   getDisplayName(): string {
@@ -481,7 +508,7 @@ export class MicrosoftAccount implements Account {
 
   /** mcAccessToken 是否仍在有效期（含 60s 安全边际）。 */
   private isMcTokenFresh(): boolean {
-    if (!this.mcAccessToken || !this.refreshToken || !Number.isFinite(this.mcExpiresAt)) return false;
+    if (this.requiresSignIn() || !this.mcAccessToken || !Number.isFinite(this.mcExpiresAt)) return false;
     return Date.now() < this.mcExpiresAt - REFRESH_MARGIN_MS;
   }
 }

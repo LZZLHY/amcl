@@ -9,7 +9,11 @@ import crypto from 'node:crypto';
 import { loader, productionPathPolicy } from './mod-install-test-runtime.mjs';
 import { createHostTestScope } from './lib/host-test-lifecycle.mjs';
 
-const output = process.env.AMCL_TEST_OUTPUT_DIR || 'E:/AMCL/.workspace/run/mp-fix-1028/instance';
+import { assertExternalOutputPath, workspacePath } from './lib/workspace-paths.mjs';
+
+// 优先显式外置任务目录，独立克隆也走项目统一的仓外回退。
+const output = process.env.AMCL_TEST_OUTPUT_DIR ? assertExternalOutputPath(process.env.AMCL_TEST_OUTPUT_DIR)
+  : workspacePath('run','modpack-instance');
 fs.mkdirSync(output, { recursive: true });
 const scope = createHostTestScope('fixtures-', { parent: path.resolve(output), automatic: false });
 const fixture = scope.directory.replaceAll('\\', '/');

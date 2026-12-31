@@ -58,7 +58,11 @@ export const VULKAN_264_REQUIREMENT_ID: string = 'minecraft-26.4-snapshot1-sdl-v
 // ===== 应用信息 =====
 export const APP_NAME = 'AMCL'
 // 关于页与设置页共用的展示版本；发布准备时与 AppScope.versionName 同步。
-export const APP_VERSION = '1.0.9'
+export const APP_VERSION = '1.0.10'
+// 与正式封版脚本共同维护。四段同号包不能从 versionName 猜测当前运行的是哪一种发行。
+export const APP_RELEASE_KIND = 'stable'
+// 上次正式版冻结源码的开发流水，供构建检查验证相对流水差。
+export const APP_BASE_SERIAL = 1001272
 export const APP_FULL_NAME = 'Axe Minecraft Launcher'
 
 // 品牌免责声明（知识产权合规）：同时满足
@@ -200,6 +204,7 @@ export const FONT_SIZE_MICRO = 10
 // AMCL Launcher：个人目录下独立公共客户端，注册不等于获批。
 // 详见 docs/guides/genuine-login-and-account-system-plan.md §8
 export const MSA_CLIENT_ID = '51d114e8-f13f-4442-a4d0-f6b8a15dbd3b'
+export const MSA_DISPLAY_NAME = 'AMCL Launcher'
 export const MSA_REDIRECT_URI = 'https://login.live.com/oauth20_desktop.srf'
 export const MSA_SCOPE = 'XboxLive.signin offline_access'
 export const MSA_AUTHORITY = 'https://login.microsoftonline.com/consumers'

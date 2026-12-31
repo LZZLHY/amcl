@@ -13,7 +13,7 @@ function component(file,name,methods,other={}) {
   const deps={'../launcherskill/SettingsSkillValues':values,'../../launcherskill/SettingsSkillValues':values,
     '../launcherskill/LauncherSkillBus':bus,'../../launcherskill/LauncherSkillBus':bus,...other};
   return new (loadActionComponent('entry/src/main/ets/'+file+'.ets',name,{methods,dependencies:deps,
-    globals:{AppStorage:{get:()=>true}}}))();
+    globals:{AppStorage:{get:()=>true},Edge:{Bottom:1}}}))();
 }
 const tab=component('pages/tabs/DownloadTab','DownloadTab',['runtimeSkill_','manageRuntimeSlot_','runtimeSkillActive_','slotView_','catalogSkillResult_','notifyDockCover_']);
 Object.assign(tab,{hostVisible:true,dlSubTab:5,skillInteractive:()=>true,slotDialogBusy_:false,jdkCatalogStatus:'',
@@ -105,11 +105,13 @@ const bms=loadActionComponent('update/src/main/ets/UpdateChecker.ets','UpdateChe
   dependencies:{'@kit.AbilityKit':{bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync(){
     if(rejectBms)throw Error('BMS rejected self query');return bmsFact;
   }}}}});
+let trialAvailable=false,desktopInstalled=false;
 const updates=component('pages/SoftwareUpdatePage','SoftwareUpdatePage',['updateSkill_','skillActive_','skillUpdateState_','startUpdate','openGithub'],{
+  '../sideload/PrivateUpdateTrial':{PrivateUpdateTrial:{available:()=>trialAvailable}},
   '../launcherskill/UpdatePackageSelection':{UpdatePackageSelection:{begin(){throw Error('此用例不打开系统选择器');}}},
-  'commons':{DistributionPolicy:{isStore:()=>channelStore},APP_VERSION:'1.0.7'},
+  'commons':{DistributionPolicy:{isStore:()=>channelStore,isDesktopInstaller:()=>desktopInstalled,allowSideloadUpdates:()=>!channelStore&&!desktopInstalled},APP_VERSION:'1.0.7'},
   'entry/ProductBuildProfile':{ProductBuildProfile:{product:'sideload'}},
-  'update':{UpdateChecker:{targetKey:m=>m.releaseKey,installedIdentity:()=>bms.installedIdentity(),canInstall:()=>true}}
+  'update':{UpdateChecker:{targetKey:m=>m.releaseKey,installedKind:()=>'stable',targetLabel:m=>m.versionName+' · 正式版',installedIdentity:()=>bms.installedIdentity(),canInstall:()=>true,desktopDownloadPage:()=> 'https://amcl.lovedhy.cn/download?product=desktop&format=app&channel=stable'}}
 });
 let channelStore=false;
 Object.assign(updates,{visible:true,requirementValid:true,skillDialog_:false,checking:false,importing:false,developerInstalled:false,
@@ -121,6 +123,17 @@ updates.getUIContext=()=>({getPromptAction:()=>({showDialog:()=>decide()}),getRo
 }})});
 updates.context={startAbility:async()=>{if(routeFailure)throw Error('browser denied');}};
 const control=(n,a={})=>updates.updateSkill_(n,a);
+// 定向验证只把页面定位给本人。正式产品不可见，即使 default 也不能从机器入口传递邀请码。
+const trialDenied=await control('openUpdateSource',{source:'privateTrial'});
+assert.equal(trialDenied.reason,'sourceUnavailable');
+let located=0;
+updates.updateScroll_={scrollEdge(value){assert.equal(value,1);located++;}};
+trialAvailable=true;
+const handoff=await control('openUpdateSource',{source:'privateTrial'});
+assert.equal(handoff.reason,'trialCodeInput');assert.equal(located,1);
+assert.equal((await control('openUpdateSource',{source:'privateTrial',code:'not-accepted'})).state,'failed');
+assert.equal(located,1);trialAvailable=false;
+verifySkillCases('openUpdateSource',handoff,trialDenied,'L079');
 const facts=await control('getLauncherUpdate');assert.equal(facts.target,current.releaseKey);
 assert.equal(facts.currentCode,31);
 rejectBms=true;assert.equal((await control('getLauncherUpdate')).state,'unknown');
@@ -204,3 +217,17 @@ console.log('PASS original update phase/owner, wireless handoff, stale acknowled
   assert.equal(stored.graphicsProfileExplicit,true);assert.equal(stored.devRendererOverride,'');assert.equal(closed,0);
   registry.detach(owner);
 }
+
+// 直装渠道不能从具名指令打开签名界面或 HAP 选择器。打开官网仅代表浏览器接手。
+desktopInstalled=true;
+channelStore=false;
+const openedDesktop=[];
+Object.assign(updates,{visible:true,channel:'stable',requirementValid:true,checking:false,importing:false,
+  candidate:current,context:{startAbility:async want=>{openedDesktop.push(want.uri);}}});
+assert.equal(await updates.startUpdate(),true);
+assert.deepEqual(openedDesktop,['https://amcl.lovedhy.cn/download?product=desktop&format=app&channel=stable']);
+for (const op of ['localPackage','previousAttempt','privateTrial']) {
+  const out=await updates.updateSkill_('openUpdateSource',{source:op});
+  assert.ok(out.state!=='needsUser' && out.state!=='accepted');
+}
+console.log('PASS 电脑直装版仅交接系统浏览器，拒绝旧自签入口');

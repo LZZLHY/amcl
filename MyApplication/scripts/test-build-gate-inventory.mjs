@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -114,10 +115,33 @@ function inventoryIssues({ currentCatalog = catalog, currentSources = sources } 
     if (!current) { issues.push(`preflight组缺失：${group.id}`); continue; }
     const actual = normalizeJs(current);
     let cursor = 0;
-    // 按原 callback 各行比对有序子序列，允许其他已存在任务插入新门禁。
+    // 两个子检查以真实失败、空报告、字段缺失及正常结果验收。这里仅固定不可换掉的输入与检查范围。
+    if (group.id === 'line-refs' || group.id === 'glfw-surface') {
+      const required = group.id === 'line-refs'
+        ? ['scripts/check-line-refs.mjs','mOOR','mSoft','mStale','r.status','oor === 0']
+        : ['scripts/check-glfw-surface.mjs',"'--json'",'r.status','data.nativeApiVersion','data.nativeVersionNum',
+          'data.nativeMissingRequiredCount','data.nativeMissingOptionalCount','nativeMissing === 0 && optMissing === 0'];
+      for (const part of required) if (!actual.includes(part)) issues.push('preflight 关键检查缺失：'+group.id+' '+part);
+      continue;
+    }
+    // 其余历史入口的命令与参数仍按原有顺序逐项核对。
     for (const line of stripComments(group.body).split('\n')) {
       let expected = normalizeText(line);
       if (!expected) continue;
+      // 旧的测试编译器仅能看到启动器类。只允许这一处扩充为带校验的探针类路径，
+      // 正式编译、版本参数、测试输入和失败处理仍按原有顺序逐项核对。
+      if (group.id === 'java-build' && expected.startsWith('const r2 = spawnSync(javac,')) {
+        for (const part of [
+          "['lwjgl.jar', 'lwjgl-glfw.jar', 'lwjgl-opengl.jar']",
+          "createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== record.sha256",
+          "return { ok: false, summary: 'Java probe classpath mismatch: '"
+        ]) {
+          const next = actual.indexOf(part, cursor);
+          if (next < 0) issues.push('Java探针来源检查缺失：' + part);
+          else cursor = next + part.length;
+        }
+        expected = expected.replace("'-cp', cls, ...tests", "'-cp', [cls, ...probes].join(path.delimiter), ...tests");
+      }
       if (group.id === 'bash-syntax' && expected.includes("summary: 'bash not available, skipped'")) {
         expected = "return { ok: false, status: 'SKIPPED', reason: 'MISSING_TOOL', missingTools: ['bash'], summary: 'bash not available; syntax checks were not executed' };";
       }
@@ -167,9 +191,23 @@ function inventoryIssues({ currentCatalog = catalog, currentSources = sources } 
 test('实际入口与catalog保留完整基线；只导出清单而不执行gate', () => {
   assert.equal(baseline.schema, 1);
   assert.equal(baseline.sourceCommit, '8ee89d352c13bfb40db9e92773578af3f454b67b');
-  // 原始基线的 42 组中有一组随旧设备 QA 整体退役，其余入口和调用见证继续逐条比对。
-  assert.deepEqual(baseline.retiredPreflightGroups.map(group => group.id), ['device-automation']);
-  assert.equal(baseline.preflightGroups.length, 41);
+  // 历史 42 组逐项保留去向，退役项不能再出现在现役计划里。
+  const retired = baseline.retiredPreflightGroups.map(group => group.id);
+  assert.deepEqual(retired, ['device-automation', 'comment-layering']);
+  const active = baseline.preflightGroups.map(group => group.id);
+  assert.equal(new Set([...active, ...retired]).size, 42);
+  assert.equal(active.length + retired.length, 42);
+  const registered = registeredGroups(sources['scripts/preflight.mjs']);
+  // 读取真实 CLI 计划，防止回调文本仍在但注册器实际漏掉、重复或过滤某个门。
+  const plan = spawnSync(process.execPath,['scripts/preflight.mjs','--plan','--json'],{cwd:ROOT,encoding:'utf8'});
+  assert.equal(plan.status,0,plan.stderr);
+  const receipt=JSON.parse(plan.stdout);
+  assert.equal(receipt.status,'PLANNED');
+  assert.deepEqual(receipt.coverage.executedIds,[]);
+  assert.deepEqual(receipt.coverage.registeredIds,[...registered.keys()]);
+  assert.deepEqual([...receipt.executionOrder].sort(),[...registered.keys()].sort());
+  for (const id of active) assert(receipt.executionOrder.includes(id),id);
+  for (const id of retired) assert(!registered.has(id), `已退役的检查重新注册：${id}`);
   assert.equal(baseline.hvigorTasks.length, 5);
   const issues = inventoryIssues();
   assert.deepEqual(issues, [], issues.join('\n'));
@@ -180,6 +218,32 @@ test('实际入口与catalog保留完整基线；只导出清单而不执行gate
   assert.equal(inventory.length, catalog.gates.length);
   inventory[0].id = 'local-mutation';
   assert.notEqual(exportGateInventory({ catalog })[0].id, 'local-mutation');
+});
+
+test('GLFW 版本门禁不能删掉数字接口检查，也不能用 Java 发行版本冒充', () => {
+  const file = 'scripts/preflight.mjs';
+  const original = sources[file];
+  for (const name of ['data.deployedVersion','undefined']) {
+    const modified = original.replaceAll('data.nativeApiVersion',name);
+    assert.notEqual(modified,original);
+    assert(inventoryIssues({currentSources:{...sources,[file]:modified}}).some(issue=>issue.includes('glfw-surface')));
+  }
+});
+
+test('图形探针不可缩回到旧类路径、拿掉来源核验或进入正式编译', () => {
+  const name = 'scripts/preflight.mjs';
+  const input = sources[name];
+  for (const [from, to] of [
+    ["[cls, ...probes].join(path.delimiter), ...tests", "cls, ...tests"],
+    ["!== record.sha256", "=== record.sha256"],
+    ["'17', ...srcs", "'17', '-cp', 'unexpected', ...srcs"],
+    ["'lwjgl-glfw.jar', 'lwjgl-opengl.jar'", "'lwjgl-opengl.jar'"]
+  ]) {
+    const modified = input.replace(from,to);
+    assert.notEqual(modified,input);
+    const issues = inventoryIssues({currentSources:{...sources,[name]:modified}});
+    assert(issues.some(issue=>issue.includes('java-build') || issue.includes('Java探针来源')),from);
+  }
 });
 
 test('完整构建必须保留单路径和多路径兼容的 Hvigor 选择', () => {

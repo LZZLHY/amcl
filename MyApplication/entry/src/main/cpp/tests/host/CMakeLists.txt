@@ -143,7 +143,9 @@ add_executable(amcl_window_geometry_callback_test window_geometry_callback_test.
 target_compile_features(amcl_window_geometry_callback_test PRIVATE cxx_std_17)
 target_compile_definitions(amcl_window_geometry_callback_test PRIVATE AMCL_WINDOW_HOST_TESTING)
 add_test(NAME amcl_window_geometry_callback_test COMMAND amcl_window_geometry_callback_test)
-set_tests_properties(amcl_window_geometry_callback_test PROPERTIES LABELS "graphics;window;resolution" TIMEOUT 5)
+# 同一生产入口分别装配冻结 V1 与新版复查表。分进程注册，不为测试重置 owner。
+add_test(NAME amcl_window_geometry_review_test COMMAND amcl_window_geometry_callback_test --review)
+set_tests_properties(amcl_window_geometry_callback_test amcl_window_geometry_review_test PROPERTIES LABELS "graphics;window;resolution" TIMEOUT 5)
 if(WIN32)
     foreach(_fixture IN ITEMS a b)
         add_library(amcl_window_host_fixture_${_fixture} SHARED

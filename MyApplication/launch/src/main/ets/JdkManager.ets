@@ -204,14 +204,13 @@ export const MIRROR_TEMPLATES: string[] = [
 //
 // 由 entry 层（Index.loadPreferences / SettingsTab 回调）在启动时 & 用户切换时注入。
 // JdkInstaller.downloadJdkArchive 读取此值决定源排序：
-//   'auto'   网关关闭时对官方/镜像实际限量竞速；web仅在独立启用后作为独立组参与
+//   'auto'   官网优先并回退 GitHub；关闭官网或没有官网包时保留原有竞速
 //   'github' 仅 GitHub 官方来源，可经过自有网关；不混入 Gitee/第三方镜像/web
 //   'gitee'  Gitee 优先（失败仍按安装器既有来源回退）
 //   'mirror' 只走 GitHub 代理镜像（跳过 Gitee），交给引擎按 RTT 选最快
 //   'web'    仅独立启用的 AMCL 服务器来源
 let g_jdkDownloadSource: string = 'auto'
-// 独立web来源保持opt-in；网关模式另可使用同一官方签名归档的第一方静态缓存，
-// 该缓存是传输路径，不修改本偏好。具体资格由JdkDownloadRouting精确绑定，不能混入第三方。
+// 渠道和持久偏好由启动入口解析，尚未注入时保持关闭。网关也遵守用户的官网开关。
 let g_jdkWebEnabled: boolean = false;
 export function setJdkWebEnabled(enabled: boolean): void { g_jdkWebEnabled = enabled; }
 export function isJdkWebEnabled(): boolean { return g_jdkWebEnabled; }

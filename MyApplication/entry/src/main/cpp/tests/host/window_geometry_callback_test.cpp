@@ -26,7 +26,53 @@ void observe(void*, uint64_t generation, uint64_t, int width, int height, uint32
     work = 0;
 }
 }
-int main() {
+// 另起进程注册新表，避免旧版覆盖测试互相污染。先拒绝重复、迟到和未带证明的通知。
+static int reviewCallback(void* window, uint64_t generation, uint64_t, uint64_t stamp,
+                          int width, int height, uint32_t source) {
+    ++observed;
+    AmclWindowHostSnapshot snapshot{};
+    check(amclWindowHostReadSnapshot(&snapshot) == 1 && snapshot.nativeWindow == window &&
+          snapshot.generation == generation, "report never holds core mutex");
+    const auto* review = amclWindowReviewFor(amclWindowHostGetBroker());
+    return width == 2016 && height == 912 && source == 1 && review->resolve(stamp, AMCL_REVIEW_OPEN);
+}
+static int reviewMode() {
+    check(amclWindowHostSetReferenceDriver(retain, release, nullptr) == 1, "reference boundary configured");
+    check(amclWindowHostPublishOwner() == 1, "review owner");
+    const AmclWindowGeometryReviewClientV1 registration{
+        {sizeof(registration), 1, flags, configure, observe}, reviewCallback};
+    check(amclWindowHostRegisterGeometryClient(&registration.base) == 1, "extended geometry registration");
+    int fakeWindow = 0;
+    const auto generation = amclWindowHostPublish(&fakeWindow, 2016, 912, nullptr, nullptr);
+    const auto* broker = amclWindowHostGetBroker();
+    const auto* api = amclWindowReviewFor(broker);
+    uint64_t token = 0;
+    check(api && broker->claimPresentation(&fakeWindow, generation, 1, &token), "live review target");
+    if (!api) return 1;
+    const auto old = api->read();
+    work = 2;
+    broker->observeDrawable(&fakeWindow, generation, token, 2016, 912, 1);
+    check(!observed && api->read() == old, "V1 cannot confirm extension");
+    const auto a = api->beginChange(), b = api->beginChange();
+    api->endChange(b);
+    api->endChange(b);
+    check(!api->report(&fakeWindow, generation, token, api->read(), 2016, 912, 1), "pending source");
+    api->endChange(a);
+    const auto current = api->read();
+    check(!api->report(&fakeWindow, generation, token, old, 2016, 912, 1) &&
+          !api->report(&fakeWindow, generation, token + 1, current, 2016, 912, 1) &&
+          !api->report(&fakeWindow, generation, token, current, -1, 912, 1) && !observed, "bad receipt");
+    check(api->report(&fakeWindow, generation, token, current, 2016, 912, 1) && observed == 1, "report once");
+    check(!api->report(&fakeWindow, generation, token, current, 2016, 912, 1) && observed == 1, "at most once");
+    check(amclReviewOpen(api->read()) && broker->releasePresentation(token) && !amclReviewOpen(api->read()),
+          "retirement revokes admission");
+    amclWindowHostClear(&fakeWindow, generation);
+    check(references == 0, "review references balanced");
+    if (!failures) std::cout << "window_geometry_review_test: OK\n";
+    return failures ? 1 : 0;
+}
+int main(int argc, char**) {
+    if (argc > 1) return reviewMode();
     const AmclWindowGeometryClientV1 client{sizeof(client), 1, flags, configure, observe};
     check(amclWindowHostRegisterGeometryClient(&client) == 0, "unpublished image cannot retain a geometry client");
     check(amclWindowHostSetReferenceDriver(retain, release, nullptr) == 1, "reference boundary configured");
@@ -64,7 +110,9 @@ int main() {
           !amclWindowHostRenewEglSurface(window, 4, token, 500, 1000) &&
           !amclWindowHostRenewEglSurface(window, 3, token, 1000, 500), "reject foreign or stale rebuilds");
     check(amclWindowHostRenewEglSurface(window, 4, token, 1000, 500) == 5, "force a fresh drawable generation");
-    AmclNativeWindowIdentityV1 renewed{sizeof(renewed), 1};
+    AmclNativeWindowIdentityV1 renewed{};
+    renewed.structSize = sizeof(renewed);
+    renewed.abiVersion = 1;
     check(broker->acquireIdentity(nullptr, 0, &renewed) == 1 && renewed.generation == 5 &&
           renewed.resourceEpoch == 5 && renewed.geometryEpoch == 5 && renewed.width == 1000 &&
           renewed.height == 500 && renewed.nativeWindow == window, "identity carries new resource, same target");

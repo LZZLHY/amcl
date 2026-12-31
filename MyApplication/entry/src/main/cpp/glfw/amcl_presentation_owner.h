@@ -7,10 +7,13 @@
 // DSO's static counter. Reference leases are a separate, non-exclusive concern.
 class AmclPresentationOwner {
 public:
+    // 调用者在同一把归属锁下先校验，才能在真正移交之前撤销旧绘制资格。
+    bool canClaim(void* window, uint64_t generation, uint32_t api) const {
+        return owner_ == 0 && window && generation && (api == 1 || api == 2) && next_ != UINT64_MAX;
+    }
     bool claim(void* window, uint64_t generation, uint32_t api, uint64_t& token) {
         token = 0;
-        if (owner_ != 0 || !window || generation == 0 ||
-            (api != 1 && api != 2) || next_ == UINT64_MAX) return false;
+        if (!canClaim(window, generation, api)) return false;
         owner_ = ++next_;
         window_ = window;
         generation_ = generation;

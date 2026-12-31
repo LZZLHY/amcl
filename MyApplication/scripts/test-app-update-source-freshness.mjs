@@ -64,11 +64,11 @@ function ready(versionName, versionCode, channel = 'stable', product = 'sideload
 }
 
 /** 单个用例独立包装器和请求记录；Native 替身返回真实协议字段而非直接 throw HTTP 错误。 */
-function fixture({ installed = '1.0.5', currentCode = 100, channel = 'stable', product = 'sideload',
+function fixture({ installedKind, installed = '1.0.5', currentCode = 100, channel = 'stable', product = 'sideload',
   official = ready('1.0.6', 101, channel, product), staticHead = ready('1.0.5', 100, channel, product),
   hooks = false, allowed = true, responses = {}, expectedMirrors = [] } = {}) {
   const calls = [], leases = { acquired: 0, released: 0 };
-  const officialUrl = 'https://amcl.lovedhy.cn/api/packages/manifest?product=' + product + '&channel=' + channel + '&deliveryProtocol=2';
+  const officialUrl = 'https://amcl.lovedhy.cn/api/packages/manifest?product=' + product + '&channel=' + channel + '&deliveryProtocol=2&versionFormat=4';
   const exports = {};
   const native = { fetchText: async (url, mirrors, timeout, headers, limit) => {
     calls.push({ url, mirrors, timeout, limit });
@@ -91,8 +91,8 @@ function fixture({ installed = '1.0.5', currentCode = 100, channel = 'stable', p
     './AppUpdatePolicy': policy, './GitHubUpdateAssetResolver': resolver, './ChangelogTypes': noteTypes,
     '@kit.AbilityKit': { bundleManager: { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
       getBundleInfoForSelfSync: () => ({ versionCode: currentCode, versionName: installed }) } },
-    commons: { UPDATE_MANIFEST_URLS: officialList, formatError: String, AppLogger: { info() {}, warn() {} },
-      DistributionPolicy: { allowSideloadUpdates: () => allowed }, DiagnosticPolicy: { hasTestHooks: () => hooks } },
+    commons: { APP_VERSION:installed, APP_RELEASE_KIND:installedKind, UPDATE_MANIFEST_URLS: officialList, formatError: String, AppLogger: { info() {}, warn() {} },
+      DistributionPolicy: { allowSideloadUpdates: () => allowed, isDesktopInstaller: () => false }, DiagnosticPolicy: { hasTestHooks: () => hooks } },
     feature_core: { DownloadManager: { instance: () => wrapper }, DownloadFailure: exports.DownloadFailure },
   });
   return { checker, calls, leases, officialUrl, channel, product, wrapper };
@@ -196,8 +196,8 @@ await test('预览回退不追加旧稳定update.json', async () => {
   const f = fixture({ channel: 'preview', official: { failure: true }, staticHead: '<html>invalid</html>' });
   const actual = await f.checker.checkForUpdate(undefined, f.product, f.channel);
   assert.equal(actual.hasUpdate, false); assert.equal(actual.manifest, null);
-  assert.equal(f.calls.length, 5); assert(f.calls.slice(1).every(call => call.url.endsWith('/sideload/preview.json')));
-  assert(f.calls[1].url.includes('/updates/v2/'),'先回退协议2备份，再兼容旧产品入口');
+  assert.equal(f.calls.length, 7); assert(f.calls.slice(1).every(call => call.url.endsWith('/sideload/preview.json')));
+  assert(f.calls[1].url.includes('/updates/v4/') && f.calls[3].url.includes('/updates/v2/'),'四段备份优先，随后兼容三段和旧镜像入口');
 });
 
 await test('显式注入源顺序及错误JSON回退保持隔离', async () => {
@@ -250,6 +250,50 @@ await test('普通多源元数据失败不虚构最终URL及逐源尝试收据',
   assert.equal(f.leases.acquired, f.leases.released);
 });
 
+/** 用完整收据驱动真实检查器。数字版本、实际 HAP 类型、发布标签和跨轮名单独立构造。 */
+function numeric(versionName,baseSerial,serial,kind,channel,upgradeFrom=[]) {
+  const beta=kind==='preview', code=beta?baseSerial:serial;
+  const tag='v'+versionName+(beta?'-beta':'');
+  const m=ready(versionName,code,channel),a=m.delivery.assets[0],file='amcl-'+tag+'-sideload-unsigned.hap';
+  Object.assign(m,{releaseKind:kind,tag,baseSerial,serial,prerelease:beta,upgradeFrom,publicationId:'b'.repeat(64)});
+  Object.assign(a,{name:file,tag,releaseKind:kind,mirrors:[],audit:{product:'sideload',releaseKind:kind,versionCode:code,versionName},
+    url:'https://github.com/LZZLHY/amcl/releases/download/'+tag+'/'+file,
+    websiteUrl:'https://amcl.lovedhy.cn/api/packages/files/'+a.sha256+'/'+file});
+  m.delivery.protocol=2;
+  return m;
+}
+await test('同号测试转正式、等待不标红，真实标签区分阶段',async()=>{
+  const same=numeric('1.0.11.60',1001400,1001460,'stable','preview');
+  const f=fixture({installed:'1.0.11.60',installedKind:'preview',currentCode:1001400,channel:'preview',official:same});
+  const r=await f.checker.checkForUpdate(undefined,f.product,f.channel);
+  assert.equal(r.hasUpdate,true);assert.equal(r.manifest.tag,'v1.0.11.60');
+  assert.equal(f.checker.targetLabel(r.manifest),'1.0.11.60 · 正式版');
+  assert.equal(f.checker.currentLabel(),'1.0.11.60 · 测试版');
+  assert.equal(f.checker.hasCachedUpdate(1001400,1001400,'1.0.11.60','1.0.10','stable'),false);
+  assert.equal(f.checker.hasCachedUpdate(1001400,1001400,'1.0.11.60','1.0.11.80-beta','preview'),true);
+  const unchanged=fixture({installed:'1.0.11.60',installedKind:'stable',currentCode:1001460,channel:'preview',official:same});
+  assert.equal((await unchanged.checker.checkForUpdate(undefined,f.product,f.channel)).hasUpdate,false);
+});
+for(const direct of [true,false])await test('跨轮直升按已核实的产品、标签和安装码选择 '+direct,async()=>{
+  const target=numeric('1.0.12.35',1001460,1001495,'preview','preview',
+    [(direct?'sideload':'desktop')+':v1.0.11.60-beta:1001400']);
+  const stable=numeric('1.0.11.60',1001400,1001460,'stable','stable');
+  const f=fixture({installed:'1.0.11.60',installedKind:'preview',currentCode:1001400,channel:'preview',official:target,
+    responses:{'https://amcl.lovedhy.cn/api/packages/manifest?product=sideload&channel=stable&deliveryProtocol=2&versionFormat=4':stable}});
+  const r=await f.checker.checkForUpdate(undefined,f.product,f.channel);
+  assert.equal(r.hasUpdate,true);assert.equal(r.manifest.tag,direct?target.tag:stable.tag);
+  assert.equal(f.checker.selectedChannel(r.manifest),'preview');
+  assert.equal(r.manifest.updateChannel,direct?'preview':'stable');assert.equal(f.calls.length,direct?1:2);
+});
+await test('真实 HAP 类型冲突不产生候选，错误标签、流水及前导零不能冒充发行',async()=>{
+  const target=numeric('1.0.11.60',1001400,1001460,'preview','preview');
+  target.delivery.assets[0].audit.releaseKind='stable';
+  const f=fixture({installed:'1.0.10',currentCode:1001400,channel:'preview',official:target});
+  const r=await f.checker.checkForUpdate(undefined,f.product,f.channel);
+  assert.equal(r.manifest,null);assert.equal(r.hasUpdate,false);
+  for(const wrong of [{tag:'v1.0.11.60'},{serial:1001459},{versionName:'1.0.11.060'},{releaseKind:undefined},
+    {releaseKind:'stable'},{prerelease:false},{versionCode:1001460}])assert.equal(f.checker.validRelease({...target,...wrong}),false);
+});
 const report = { executedAt: new Date().toISOString(), sourceHashes,
   scope: '真实ArkTS推荐选择、收据校验与fetchText包装；HTTP/包信息/活动租约为宿主边界，无真机安装',
   passed: results.filter(value => value.passed).length, failed: results.filter(value => !value.passed).length, results };

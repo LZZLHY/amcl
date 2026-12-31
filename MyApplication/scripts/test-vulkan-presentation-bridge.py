@@ -44,6 +44,8 @@ def state_type(name):
     return match[0]
 bridge_functions = [extract.block(bridge, bridge.index(signature)) for signature in [
     'static void refreshGlfwPresentationState(void) {',
+    'static int acceptGlfwPresentation(uint64_t window, uint64_t generation,',
+    'static int acceptSdlPresentation(uint64_t window, uint64_t generation,',
     'static void advanceGlfwPresentation(uint64_t window, uint64_t generation) {',
     'static void advanceSdlPresentation(uint64_t window, uint64_t generation) {',
     'static void registerGraphicsPresentationSinks(void) {',
@@ -52,7 +54,11 @@ bridge_functions = [extract.block(bridge, bridge.index(signature)) for signature
     'void inputBridge_sdlNotifyFramePresented(void) {']]
 wsi_functions = [extract.block(wsi, wsi.index(signature)) for signature in [
     'bool refreshResolutionSurface(VkSurfaceKHR surface, bool checkpoint) {',
-    'void notifyFramePresented(const char* provider, uint64_t window, uint64_t generation) {',
+    'void notifyFramePresented(const char* provider, uint64_t window, uint64_t generation, bool current, bool lost = false) {',
+    'ImageReceipt captureImage(VkDevice device, VkSwapchainKHR chain) {',
+    'void receivedImage(VkDevice device, VkSwapchainKHR chain, const ImageReceipt& entry,',
+    'VKAPI_ATTR VkResult VKAPI_CALL acquireNext(VkDevice device, VkSwapchainKHR chain, uint64_t timeout,',
+    'VKAPI_ATTR VkResult VKAPI_CALL acquireNext2(VkDevice device, const VkAcquireNextImageInfoKHR* info, uint32_t* index) {',
     'VKAPI_ATTR VkResult VKAPI_CALL createSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* requested,',
     'VKAPI_ATTR void VKAPI_CALL destroySwapchain(VkDevice device, VkSwapchainKHR swapchain,',
     'VKAPI_ATTR VkResult VKAPI_CALL queuePresent(VkQueue queue, const VkPresentInfoKHR* info) {']]
@@ -63,6 +69,8 @@ prefix = r'''
 #include "@ROOT@/entry/src/main/cpp/platform/vulkan_wsi_diagnostics.h"
 #include "@ROOT@/entry/src/main/cpp/utils/product_diagnostics.h"
 #include <map>
+#include <vector>
+#include "@ROOT@/entry/src/main/cpp/platform/drawable_review.h"
 #include <cassert>
 #include <iostream>
 #include <pthread.h>
@@ -103,7 +111,13 @@ using VkInstance=uintptr_t; using VkSurfaceKHR=uintptr_t;
 struct VkAllocationCallbacks {};
 struct VkExtent2D { uint32_t width, height; };
 struct VkSwapchainCreateInfoKHR { VkSurfaceKHR surface; VkExtent2D imageExtent{320,200}; };
-struct VkPresentInfoKHR { uint32_t swapchainCount; const VkSwapchainKHR* pSwapchains; VkResult* pResults; };
+struct VkPresentInfoKHR { uint32_t swapchainCount; const VkSwapchainKHR* pSwapchains; VkResult* pResults; const uint32_t* pImageIndices=nullptr; };
+struct VkAcquireNextImageInfoKHR { VkSwapchainKHR swapchain; };
+using VkSemaphore=uintptr_t;using VkFence=uintptr_t;
+constexpr VkResult VK_NOT_READY=1,VK_TIMEOUT=2;
+using PFN_vkAcquireNextImageKHR=VkResult(*)(VkDevice,VkSwapchainKHR,uint64_t,VkSemaphore,VkFence,uint32_t*);
+using PFN_vkAcquireNextImage2KHR=VkResult(*)(VkDevice,const VkAcquireNextImageInfoKHR*,uint32_t*);
+@IMAGE_RECEIPT@
 constexpr VkResult VK_SUCCESS=0, VK_SUBOPTIMAL_KHR=1000001003, VK_ERROR_DEVICE_LOST=-4;
 constexpr uintptr_t VK_NULL_HANDLE=0;
 using PFN_vkQueuePresentKHR=VkResult(*)(VkQueue,const VkPresentInfoKHR*);
@@ -131,12 +145,35 @@ SurfaceRecord surface(uint64_t window,uint64_t generation,const char* provider) 
     SurfaceRecord record{}; record.windowId=window;record.generation=generation;
     record.provider=provider;record.broker=&broker;return record;
 }
-VkResult rawPresent(VkQueue, const VkPresentInfoKHR*) { return result; }
+bool closeInsidePresent=false;
+amcl::window::DrawableReview review;
+VkResult rawPresent(VkQueue, const VkPresentInfoKHR*) {
+    if (closeInsidePresent) review.invalidate();
+    return result;
+}
+int reportCalls=0;
+int report(void*,uint64_t gen,uint64_t token,uint64_t stamp,int width,int height,uint32_t source) {
+    assert(gen==7 && token==23 && width==320 && height==200 && source==2);
+    ++reportCalls;return review.resolve(stamp,AMCL_REVIEW_OPEN);
+}
+const AmclDrawableReviewV1 receipts{sizeof(AmclDrawableReviewV1),1,[](){return review.read();},
+    [](uint64_t tag){return static_cast<int>(review.invalidate(tag));},report,
+    [](uint64_t tag,uint32_t phase){return static_cast<int>(review.resolve(tag,phase));},
+    [](){return review.begin();},[](uint64_t t){review.end(t);}};
+VkResult rawAcquire(VkDevice,VkSwapchainKHR,uint64_t,VkSemaphore,VkFence,uint32_t* index) {
+    if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)*index=3;
+    return result;
+}
+VkResult rawAcquire2(VkDevice dev,const VkAcquireNextImageInfoKHR* info,uint32_t* index){
+    return rawAcquire(dev,info->swapchain,0,0,0,index);
+}
 VkResult rawCreate(VkDevice, const VkSwapchainCreateInfoKHR* request, const VkAllocationCallbacks*, VkSwapchainKHR* out) {
     *out=request->surface+100; return VK_SUCCESS;
 }
 void rawDestroy(VkDevice, VkSwapchainKHR,const VkAllocationCallbacks*) {}
 void* resolveDevice(VkDevice, const char* name) {
+    if(!std::strcmp(name,"vkAcquireNextImageKHR"))return reinterpret_cast<void*>(&rawAcquire);
+    if(!std::strcmp(name,"vkAcquireNextImage2KHR"))return reinterpret_cast<void*>(&rawAcquire2);
     if(!std::strcmp(name,"vkQueuePresentKHR")) return reinterpret_cast<void*>(&rawPresent);
     if(!std::strcmp(name,"vkCreateSwapchainKHR")) return reinterpret_cast<void*>(&rawCreate);
     if(!std::strcmp(name,"vkDestroySwapchainKHR")) return reinterpret_cast<void*>(&rawDestroy);
@@ -150,9 +187,39 @@ VkResult queryAndAdaptSwapchain(VkDevice,const VkSwapchainCreateInfoKHR* from,Vk
 '''
 main = r'''
 }
-int main() {
+int main(int argc,char** argv) {
     using namespace wsi_fixture;
-    assert(amclGraphicsPublishObserverV1()); registerGraphicsPresentationSinks();
+    assert(amclGraphicsPublishObserverV1());
+    if(argc==2){
+        // 新进程从未确认过，和之前的 fatal 样本隔离。无订阅、短 ABI、错窗、失活
+        // 都只记原始进展。正确窗口只通知一次，解绑不清空已发生的历史。
+        assert(amclGraphicsBindReviewV1(&receipts));
+        assert(review.resolve(review.read(), AMCL_REVIEW_OPEN));
+        auto send=[](const char* p,uint64_t win){assert(amclGraphicsDispatchPresentV1(p,win,7));};
+        send("SDL3",77);
+        assert(!amclGraphicsHasUsablePresentationV1()&&local().totalFrames==1);
+        static int oldCalls=0;
+        assert(amclGraphicsRegisterPresentSinkV1("SDL3",[](uint64_t,uint64_t){++oldCalls;}));
+        send("SDL3",77);
+        assert(!oldCalls&&!amclGraphicsHasUsablePresentationV1());
+        registerGraphicsPresentationSinks();
+        g_sdlTargetIdentityRequired=true;g_sdlInputTargetWindow=77;g_sdlWsiPresentationIdentity=777;
+        g_glfwPresentationClock.targetRequired=true;g_glfwPresentationClock.targetWindow=67;
+        g_glfwPresentationClock.wsiIdentity=667;
+        send("SDL3",77);g_sdlActive=true;send("GLFW",900);send("SDL3",900);
+        assert(local().totalFrames==5&&local().qualifiedFrames==0&&!amclGraphicsHasUsablePresentationV1());
+        assert(!g_sdlMenuState.presentSerial&&!g_glfwPresentationClock.serial&&!oldCalls);
+        send("SDL3",777);send("GLFW",67);
+        assert(g_sdlMenuState.presentSerial==1&&g_glfwPresentationClock.serial==1&&!oldCalls);
+        assert(local().qualifiedFrames==2&&amclGraphicsHasUsablePresentationV1());
+        review.invalidate();send("SDL3",77);send("GLFW",67);
+        assert(local().qualifiedFrames==2&&g_sdlMenuState.presentSerial==1&&g_glfwPresentationClock.serial==1);
+        assert(amclGraphicsHasUsablePresentationV1());
+        amclGraphicsFatalV1("device-lost",4,7);assert(!amclGraphicsHasUsablePresentationV1());
+        std::cout<<"PASS target-qualified progress, old sink, no sink, late fatal and menu clocks"<<std::endl;
+        return 0;
+    }
+    registerGraphicsPresentationSinks();
     broker.structSize=sizeof(broker);broker.observeDrawable=&observeDrawable;
     state.surfaces[10]=surface(77,7,"GLFW");
     VkSwapchainCreateInfoKHR request{10};VkSwapchainKHR chain=0;
@@ -180,21 +247,70 @@ int main() {
     assert(g_presentSerial==3 && g_sdlMenuState.presentSerial==1 && local().totalFrames==5);
     assert(g_sdlMenuState.presentedWindow==88 && g_sdlMenuState.presentedGeneration==8 && g_sdlMenuState.presentedIdentity==88);
     result=VK_ERROR_DEVICE_LOST;VkResult item=VK_SUCCESS;info.pResults=&item;queuePresent(1,&info);
-    assert(g_sdlMenuState.presentSerial==2 && local().totalFrames==6); // 多项提交保留逐swapchain结果。
+    // 设备丢失不得放行输入，即便某一项已提交。图形进展仍保留，致命事实独立锁存。
+    assert(g_sdlMenuState.presentSerial==1 && local().totalFrames==6 && local().failureSequence==1);
     item=VK_ERROR_DEVICE_LOST;result=VK_SUCCESS;queuePresent(1,&info);
-    assert(g_sdlMenuState.presentSerial==2 && local().totalFrames==6);
+    assert(g_sdlMenuState.presentSerial==1 && local().totalFrames==6);
     inputBridge_notifyFramePresented();inputBridge_sdlNotifyFramePresented();
     refreshGlfwPresentationState();
     // 已知GLFW真实身份后匿名帧不能替该target贡献准入；图形事实仍由公共owner记录。
-    assert(g_presentSerial==3 && g_sdlMenuState.presentSerial==3 && local().totalFrames==8);
+    assert(g_presentSerial==3 && g_sdlMenuState.presentSerial==2 && local().totalFrames==8);
+    // 独立的受管交接，生产 V1 尾表与真实取图/派发入口。创建和超时均不释放输入。
+    broker.abiVersion=2;broker.drawableReview=&receipts;assert(amclGraphicsBindReviewV1(&receipts));
+    // 已经出过的原始帧不能被追认为受管主窗口。每个匹配者在同一锁内推进窗口时钟并应答。
+    assert(review.resolve(review.read(),AMCL_REVIEW_OPEN));
+    g_sdlTargetIdentityRequired=true;g_sdlInputTargetWindow=101;g_sdlWsiPresentationIdentity=303;
+    g_glfwPresentationClock.targetRequired=true;g_glfwPresentationClock.targetWindow=67;
+    g_glfwPresentationClock.wsiIdentity=667;
+    const auto prior=local().totalFrames.load();
+    auto submit=[](const char* p,uint64_t w,uint64_t gen){assert(amclGraphicsDispatchPresentV1(p,w,gen));};
+    submit("GLFW",900,7);submit("SDL3",900,7);
+    submit("SDL3",101,6);submit("SDL3",0,7);
+    g_sdlActive=false;submit("SDL3",101,7);g_sdlActive=true;
+    refreshGlfwPresentationState();
+    assert(local().totalFrames==prior+5&&local().qualifiedFrames==0);
+    assert(g_presentSerial==3&&g_sdlMenuState.presentSerial==2);
+    const auto staleStamp=review.read();review.invalidate();
+    assert(!acceptSdlPresentation(101,7,&receipts,staleStamp));
+    assert(!acceptGlfwPresentation(67,7,&receipts,staleStamp));
+    state.surfaces[30]=surface(101,7,"SDL3");state.surfaces[30].token=23;
+    request.surface=30;result=VK_SUCCESS;
+    assert(createSwapchain(2,&request,nullptr,&chain)==VK_SUCCESS && reportCalls==0 && observations==2);
+    uint32_t index=42;info.pImageIndices=&index;info.pResults=nullptr;
+    result=VK_TIMEOUT;assert(acquireNext(2,chain,99,0,0,&index)==VK_TIMEOUT && index==42 && reportCalls==0);
+    result=VK_SUCCESS;assert(acquireNext(2,chain,99,0,0,&index)==VK_SUCCESS && index==3);
+    review.invalidate();queuePresent(1,&info);
+    assert(g_sdlMenuState.presentSerial==2 && reportCalls==0);
+    const VkAcquireNextImageInfoKHR acquireInfo{chain};
+    assert(acquireNext2(2,&acquireInfo,&index)==VK_SUCCESS);
+    queuePresent(1,&info);assert(reportCalls==1 && g_sdlMenuState.presentSerial==3);
+    assert(local().qualifiedFrames==1);
+    queuePresent(1,&info);assert(reportCalls==1 && g_sdlMenuState.presentSerial==3);
+    assert(local().qualifiedFrames==1);
+    assert(acquireNext(2,chain,99,0,0,&index)==VK_SUCCESS);
+    closeInsidePresent=true;queuePresent(1,&info);closeInsidePresent=false;
+    assert(reportCalls==1 && g_sdlMenuState.presentSerial==3);
+    assert(acquireNext2(2,&acquireInfo,&index)==VK_SUCCESS);
+    VkSwapchainKHR batch[]={9999,chain};VkResult statuses[]={VK_ERROR_SURFACE_LOST_KHR,VK_SUCCESS};
+    uint32_t indices[]={0,index};VkPresentInfoKHR multi{2,batch,statuses,indices};result=VK_ERROR_SURFACE_LOST_KHR;
+    assert(queuePresent(1,&multi)==VK_ERROR_SURFACE_LOST_KHR);
+    assert(reportCalls==2 && g_sdlMenuState.presentSerial==4);
+    result=VK_SUCCESS;assert(acquireNext2(2,&acquireInfo,&index)==VK_SUCCESS);
+    const auto old=review.read();
+    destroySwapchain(2,chain,nullptr);assert(!amclReviewOpen(review.read())&&old!=review.read());
+    queuePresent(1,&info);assert(reportCalls==2 && g_sdlMenuState.presentSerial==4);
     std::cout<<"Vulkan presentation bridge PASS: production swapchain identity, observer, GLFW/SDL input, inactive input, failure/retirement, per-item results and legacy GL callbacks\n";
 }
 '''
-code = prefix.replace('@ROOT@', root.as_posix()).replace('@LEFT_CONTRIBUTION@', state_type('LegacyLeftContribution'))
+# 使用真实的跨帧拖动屏障。只抽状态而漏掉 carriedMotion 会让生产订阅者既无法编译也无法验证。
+fence = state_type('CarriedMotionFence') + '\n' + next(line for line in bridge.splitlines()
+    if line.startswith('static CarriedMotionFence g_glfwCarriedMotion;'))
+fence += '\n' + extract.block(bridge, bridge.index('static void countCarriedPresent('))
+code = prefix.replace('@ROOT@', root.as_posix()).replace('@LEFT_CONTRIBUTION@', fence + '\n' + state_type('LegacyLeftContribution'))
 code = code.replace('@SDL_MENU_STATE@', state_type('SDLMenuPointerState'))
 code = code.replace('@GLFW_PRESENTATION_CLOCK@', state_type('GlfwPresentationClock'))
 # Surface/Swapchain布局随生产原文消费，避免新增租约字段后手写旧形状继续失真。
-for name, marker in [('SurfaceRecord', '@SURFACE_RECORD@'), ('SwapchainRecord', '@SWAPCHAIN_RECORD@')]:
+for name, marker in [('SurfaceRecord', '@SURFACE_RECORD@'), ('SwapchainRecord', '@SWAPCHAIN_RECORD@'), ('ImageReceipt', '@IMAGE_RECEIPT@')]:
     body = extract.block(wsi, wsi.index('struct ' + name + ' {')) + ';'
     driver = driver.replace(marker, body)
 code += '\n'.join(bridge_functions) + driver + trace_macro + '\n'.join(wsi_functions) + main
@@ -207,3 +323,6 @@ with workspace_temporary_directory(prefix='amcl-present-bridge-') as temporary:
         defines=[] if mask is None else ['-DAMCL_DIAGNOSTICS_MASK='+str(mask)]
         subprocess.run(['g++','-std=c++17','-pthread',*defines,'-I'+str(root/'prebuilt/khronos-egl-headers'),str(source),'-o',str(binary)],check=True,timeout=60)
         subprocess.run([str(binary)],check=True,timeout=20)
+        for observed in ('0','1'):
+            subprocess.run([str(binary),'target'],env=dict(os.environ,AMCL_GRAPHICS_OBSERVATION=observed),
+                           check=True,timeout=20)

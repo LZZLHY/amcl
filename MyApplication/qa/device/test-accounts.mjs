@@ -105,7 +105,7 @@ const {makePureEtsLoader} = await import('../../scripts/lib/load-pure-ets.mjs');
 class AuthorizedAccount {}
 const Manager = makePureEtsLoader({
   './AccountStorage':{}, './MicrosoftAccount':{MicrosoftAccount:AuthorizedAccount}, './HuksCryptoProvider':{},
-  commons:{AppLogger:{info(){}}}
+  commons:{ProcessPreferences:{isGameProcess:()=>false},AppLogger:{info(){}}}
 })('account/src/main/ets/AccountManager.ets').AccountManager;
 const queued = new Manager();
 const original=identity('replace-id',types.MICROSOFT);

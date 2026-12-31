@@ -95,13 +95,18 @@ export function resolveInstalledMcVersion(mcDir: string, versionId: string): str
   return v;
 }
 
-/** 显示用官方标识须保留 pre/rc、远古版及愚人节后缀，不能按资源搜索规则截断。 */
-export function resolveInstalledGameId(mcDir: string, versionId: string): string {
+/** 显示列表可复用扫描缓存。启动准备和最终装配必须重读同名安装的快照与继承链，
+ * 保留 pre/rc、远古版及愚人节后缀。只有同一份最新结果能供后续显示复用。 */
+export function resolveInstalledGameId(mcDir: string, versionId: string, refresh: boolean = false): string {
   if (versionId.length === 0) return '';
   const key = mcDir + '|' + versionId;
   const cached = gameIdCache_.get(key);
-  if (cached !== undefined) return cached;
+  if (!refresh && cached !== undefined) return cached;
   const game = resolveMcVersionUncached_(mcDir, versionId, [], false);
+  if (refresh) {
+    loaderCache_.delete(key);
+    mcVerCache_.delete(key);
+  }
   gameIdCache_.set(key, game);
   return game;
 }

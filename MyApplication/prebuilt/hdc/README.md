@@ -8,6 +8,6 @@ AMCL 的适配和私有客户端接入位于 `entry/src/main/cpp/hdc/core`。客
 
 `libusb1-sys` 编译的libusb采用LGPL-2.1-or-later。它的许可与作者说明随HAP提供。Cargo.lock固定源码依赖版本，Cargo构建目录保留libusb静态库/对象；需要重新链接时可在完整AMCL源码树运行正常CMake/Ninja入口，用替换后的libusb重建HDC静态库并重链libentry。对外分发时应同步提供这一源码、构建输入和许可，不能只发布签名包而丢弃相应来源。
 
-签名器采用 [OpenHarmony developtools_hapsigner](https://github.com/openharmony/developtools_hapsigner) 的Apache-2.0开源分发，固定 `b5d2d41ceccff5a7c81c5e18ef18d843615f3251` 的dist/hap-sign-tool.jar及SHA-256。正常资源编译前由scripts/build-sideload-signer.mjs核实固定签名器并重建自有 `AmclSigningRunner`，源码位于entry/src/main/sideload；两者随包资源携带，手机运行时提取并再次校验签名器摘要，不依赖运行时从GitHub下载工具。固定commit、摘要和许可证没有改变。
+侧载签名使用 entry/src/main/cpp/sideload-signer 中的独立 Rust 库。它和 HDC 通过同一 Cargo 入口静态链接，运行时不需要 JDK。JAR 仅在构建机生成默认模板及对照证据，不进入设备签名目录。依赖 hapsigner 0.2.0 使用 MIT 许可证，生产依赖关闭 CLI 和开发凭据，许可随包提供。
 
 2026-10-04复审提示：固定工具的verify-profile验证CMS/链内部一致性，不独立证明Profile属于目标系统可信签发根；导入预检、材料来源和最后系统安装裁决的边界见[架构审查](../../docs/reports/2026-10-04_SIDELOAD_SELF_UPDATE_ARCHITECTURE_AUDIT.md)及[整改方案](../../docs/adaptation/SIDELOAD_SELF_UPDATE_PLAN.md)。待实施方案不会据此自动替换签名器或开放任意HDC命令。

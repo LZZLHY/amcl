@@ -22,8 +22,33 @@ def main():
     implementation=(glfw/'glfw_cursor.inc').read_text(encoding='utf-8')
     template=template.replace('#include "../../glfw/glfw_cursor.inc"',implementation).replace('// @AMCL_GLFW_TERMINATE@',terminate)
     # 负控只改外部副本；统一用exit(7)避免Windows断言弹出交互窗口或产生core dump。
-    failure='#include <cstdlib>\n#undef assert\n#define assert(x) do { if (!(x)) std::exit(7); } while (0)\n'
-    template=template.replace('static bool failObject',failure+'\nstatic bool failObject')
+    # 展开模板时仍读取测试真实的检查头。仅将故意失败时的处理由中止进程改为可断言的退出码。
+    checks=(test.parent/'test_check.h').read_text(encoding='utf-8')
+    assert checks.count('std::abort();')==1 and template.count('#include "test_check.h"')==1
+    checks=checks.replace('#pragma once','').replace('std::abort();','std::exit(7);')
+    template=template.replace('#include "test_check.h"',checks)
+    # 版本文字和数字由同一实际兼容层给出，分别编译两个预处理分支验证。仅用 C++ 标准库检查。
+    version=core[core.index('void glfwGetVersion(int* major'):core.index('void glfwDefaultWindowHints(void)')]
+    for desktop,marker in [(0,'OHOS-Compat'),(1,'OHOS-Desktop')]:
+        generated=out/('api-version-'+str(desktop)+'.cpp')
+        original='#include "'+(glfw/'glfw_compat.h').as_posix()+'"\n'
+        body=original+'#include <string>\n#define AMCL_NATIVE_DESKTOP_ONLY '+str(desktop)+'\n'+version
+        body+='''int main(){
+    int x=-1,y=-1,z=-1;
+    glfwGetVersion(&x,&y,&z);
+    const std::string actual=glfwGetVersionString();
+    const std::string expected=std::to_string(x)+"."+std::to_string(y)+"."+std::to_string(z)+" @ROLE@ ";
+    return x==GLFW_VERSION_MAJOR && y==GLFW_VERSION_MINOR && z==GLFW_VERSION_REVISION &&
+        actual.compare(0,expected.size(),expected)==0 ? 0 : 8;
+}
+'''.replace('@ROLE@',marker)
+        generated.write_text(body,encoding='utf8')
+        binary=out/('version-'+str(desktop)+('.exe'if sys.platform=='win32'else''))
+        compile_cpp(generated,binary)
+        subprocess.run([str(binary)],check=True,timeout=12)
+        binary.unlink()
+        generated.unlink()
+        print('PASS actual GLFW numeric and string versions',marker)
     variants=[('positive',template,0)]
     if args.negative_controls:
         for name,old,new in [

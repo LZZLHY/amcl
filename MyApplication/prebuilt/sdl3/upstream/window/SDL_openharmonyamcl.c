@@ -1727,9 +1727,14 @@ static void OPENHARMONY_SendButtonFromPlane(Uint8 plane, Uint64 device, Uint64 t
     SDL_Window *window, Uint8 button, bool down)
 {
     if ((plane != 1 && plane != 2) || !window || button < SDL_BUTTON_LEFT || button > SDL_BUTTON_X2 ||
-        (plane == 2 && !device) || !OPENHARMONY_ControlReady(window->id)) return;
+        !OPENHARMONY_ControlReady(window->id)) return;
+    /* 原生鼠标与触摸镜像允许 device=0。编号缺失不代表非法按钮。
+     * 与 Core 一致，把这一组按键放在 typed 的匿名贡献中，已知鼠标仍逐设备持有。
+     * 不能编造真实设备号，也不能借 legacy 的 owner，否则同码松开和热拔除会互相干扰。 */
+    const Uint32 owner_class = plane == 1 ? AMCL_CONTROL_LEGACY :
+        (device ? AMCL_CONTROL_TYPED_DEVICE : AMCL_CONTROL_TYPED);
     AmclControlEmissionV1 emission;
-    const int status = host_control_port->apply(host_control_consumer, plane == 1 ? AMCL_CONTROL_LEGACY : AMCL_CONTROL_TYPED_DEVICE,
+    const int status = host_control_port->apply(host_control_consumer, owner_class,
         plane == 1 ? 0 : device, AMCL_CONTROL_BUTTON, button, 0, down ? AMCL_CONTROL_DOWN : AMCL_CONTROL_UP,
         &emission);
     if (status == AMCL_CONTROL_PRESSURE) SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "openharmony: control button pressure consumer=%llu", (unsigned long long)host_control_consumer);
@@ -2496,6 +2501,63 @@ static void OPENHARMONY_PumpOrderedEvents(OPENHARMONY_HostBridge *bridge,
 
 }
 
+/* 主窗口的 SDL 缓存可在游戏尚未采纳时就已等于宿主尺寸。普通 SendWindowEvent
+ * 会去掉这个同值通知。只在首次显示或被约束的设窗后补逻辑事件，不触发系统
+ * resize、像素重建或同步游戏回调。是否真正采用由游戏线程另外核对。 */
+static bool OPENHARMONY_AMCL_DeliverLogicalSize(SDL_Window *window)
+{
+    if (!window || !window->internal) return false;
+    SDL_WindowData *data = window->internal;
+    if (data->amcl_sync_dispatching) return false;
+    if (data->native_xcomponent || data->role != OPENHARMONY_WINDOW_PRESENTED) return true;
+    if (!data->shown || !data->construction_committed || data->surface_state != OPENHARMONY_SURFACE_READY ||
+        !data->amcl_generation || window->w <= 0 || window->h <= 0) return false;
+    /* 只有事件线程向实际呈现窗口发布宿主代次。游戏线程用它拒绝旧窗口、辅助面和迟到的读请求。
+     * 不在稳定的每一帧查询属性表。跨屏或进入新窗口时，首先使旧代次失效。 */
+    if (data->amcl_notified_generation != data->amcl_generation) {
+        if (SDL_SetNumberProperty(SDL_GetWindowProperties(window), "SDL.openharmony.amcl_generation",
+                                  (Sint64)data->amcl_generation)) {
+            data->amcl_notified_generation = data->amcl_generation;
+        }
+    }
+    if (!data->amcl_sync_width || data->amcl_sync_command) return true;
+
+    const int width = data->amcl_sync_width, height = data->amcl_sync_height;
+    data->amcl_sync_width = data->amcl_sync_height = 0;
+    /* 同步等候期间已由真实改窗接手，不给新目标补旧宽高。 */
+    if (width != window->w || height != window->h) return true;
+    const SDL_WindowID id = window->id;
+    const Uint64 generation = data->amcl_generation;
+    const unsigned int attempt = ++data->amcl_sync_attempts;
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = SDL_EVENT_WINDOW_RESIZED;
+    event.window.windowID = id;
+    event.window.data1 = width;
+    event.window.data2 = height;
+    data->amcl_sync_dispatching = true;
+    const bool posted = SDL_EventEnabled(event.type) && SDL_PushEvent(&event);
+
+    /* 过滤器与 watcher 允许重入、发起新请求或销毁窗口。不得解引用已退休的私有数据。 */
+    SDL_Window *current = SDL_GetWindowFromID(id);
+    if (!current || current != window || current->internal != data) return false;
+    data->amcl_sync_dispatching = false;
+    if (generation != data->amcl_generation || current->w != width || current->h != height ||
+        data->amcl_sync_width || !data->shown || !OPENHARMONY_AMCL_IsPresentedActive()) return false;
+    if (!posted) {
+        /* 一次有界重试。被禁用或持续拒绝的队列不能永久阻塞事件循环。 */
+        if (attempt == 1) {
+            data->amcl_sync_width = width;
+            data->amcl_sync_height = height;
+            return false;
+        }
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "OPENHARMONY_WINDOW event=logical_size_rejected id=%u size=%dx%d", (unsigned int)id, width, height);
+    } else {
+        SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OPENHARMONY_WINDOW event=logical_size_queued id=%u size=%dx%d", (unsigned int)id, width, height);
+    }
+    return true;
+}
+
 void OPENHARMONY_AMCL_PumpEvents(void)
 {
     /* Foreground reconciliation can synchronously dispatch focus/input events;
@@ -2523,6 +2585,8 @@ void OPENHARMONY_AMCL_PumpEvents(void)
     if (!OPENHARMONY_AMCL_IsPresentedActive()) {
         return;
     }
+    /* 构造时仍可能没有鼠标处理器。显示后把逻辑尺寸排在首个新指针之前。 */
+    if (!OPENHARMONY_AMCL_DeliverLogicalSize(presented)) return;
     OPENHARMONY_HostBridge *bridge = OPENHARMONY_GetHostBridge();
     if (!bridge) {
         return; // not resolved (yet); nothing to pump
@@ -3534,11 +3598,8 @@ unsigned int OPENHARMONY_AMCL_PeekNativeWindowState(void)
     return AMCL_NATIVE_WINDOW_PUBLICATION_UNPUBLISHED;
 }
 
-/* Read the required atomic generation/state fields as one publication
- * snapshot.  The host commits state before the release generation store, but
- * a reader that straddles a replacement still needs the documented
- * generation/state/generation check before deciding whether EGL surgery is
- * required. */
+/* 两次读到同一发布代次只能作为快速路径提示。写入期间可能观察到上一状态，
+ * 转交资源和放行输入还要核对完整 owner 与当次绘制资格。 */
 bool OPENHARMONY_AMCL_ReadStableNativeWindowPublication(
     Uint64 *generation, unsigned int *state)
 {
@@ -3770,6 +3831,26 @@ static bool OPENHARMONY_AMCL_RetireRecoverySurface(SDL_VideoDevice *_this,
     OPENHARMONY_AMCL_SetPresentedActive(false);
     return false;
 }
+
+#ifdef SDL_VIDEO_OPENGL_EGL
+/* 仅在候选租约、绑定、间隔回放及旧面处置全部成功后提交。纯几何变化不走此处。 */
+static void OPENHARMONY_AMCL_CommitRecoveredDrawable(SDL_WindowData *data, EGLSurface new_surface,
+                                                     Uint64 generation, SDL_GLContext context)
+{
+    data->egl_surface = new_surface;
+    /* 地址及发布代次都可能复用。旧表面上的最后一次复制不能作为新表面已绘制的证据。 */
+    ++data->amcl_drawable_revision;
+    data->amcl_unconfirmed_drawable = true;
+    data->amcl_generation = generation;
+    data->surface_state = OPENHARMONY_SURFACE_READY;
+    data->amcl_surface_suspended = false;
+    data->amcl_resume_context = NULL;
+    data->amcl_resume_thread = 0;
+    data->owner_thread = SDL_GetCurrentThreadID();
+    data->last_context = context;
+}
+#endif
+
 static bool OPENHARMONY_AMCL_SyncBrokerWindow(SDL_VideoDevice *_this,
                                                SDL_Window *window,
                                                SDL_WindowData *data,
@@ -4283,14 +4364,7 @@ static bool OPENHARMONY_AMCL_SyncBrokerWindow(SDL_VideoDevice *_this,
     data->native_window_lease_broker = candidate.native_window_lease_broker;
     data->native_window_lease_owned = candidate.native_window_lease_owned;
     data->native_window_lease_generation = candidate.native_window_lease_generation;
-    data->egl_surface = new_surface;
-    data->amcl_generation = generation;
-    data->surface_state = OPENHARMONY_SURFACE_READY;
-    data->amcl_surface_suspended = false;
-    data->amcl_resume_context = NULL;
-    data->amcl_resume_thread = 0;
-    data->owner_thread = SDL_GetCurrentThreadID();
-    data->last_context = context;
+    OPENHARMONY_AMCL_CommitRecoveredDrawable(data, new_surface, generation, context);
     OPENHARMONY_AMCL_CommitCurrentCache(_this, window, context);
     SDL_SetPointerProperty(SDL_GetWindowProperties(window),
                            SDL_PROP_WINDOW_OPENHARMONY_WINDOW_POINTER,

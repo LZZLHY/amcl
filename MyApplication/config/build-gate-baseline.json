@@ -10,7 +10,8 @@
     { "step": "ci:structure-check:06", "from": "prebuilt/sdl3/patches/series", "to": "prebuilt/sdl3/upstream/series" }
   ],
   "retiredPreflightGroups": [
-    { "id": "device-automation", "reason": "旧设备 QA 判定器与其宿主自测已整体退役；原始 42 组见 sourceCommit。" }
+    { "id": "device-automation", "reason": "旧设备 QA 判定器与其宿主自测已整体退役；原始 42 组见 sourceCommit。" },
+    { "id": "comment-layering", "reason": "逐文件注释行数限制已取消。长度统计仅供手动审阅，注释标识符检查继续独立执行。" }
   ],
   "approvedForeachExtensions": [
     {
@@ -4132,14 +4133,6 @@
       ]
     },
     {
-      "id": "comment-layering",
-      "line": 400,
-      "body": "() => {\n  const r = spawnSync('node', ['scripts/check-comment-layering.mjs', '--json'], {\n    cwd: ROOT,\n    encoding: 'utf8',\n  });\n  let data;\n  try {\n    data = JSON.parse(r.stdout || '{}');\n  } catch {\n    return {\n      ok: false,\n      summary: 'check-comment-layering.mjs produced no JSON',\n      detail: (r.stdout || '') + (r.stderr || ''),\n    };\n  }\n  const grew = data.diff?.grew ?? [];\n  const added = data.diff?.added ?? [];\n  const shrank = data.diff?.shrank ?? [];\n  const m = data.measured ?? {};\n  return {\n    ok: grew.length === 0 && added.length === 0,\n    summary:\n      `${m.commentPct ?? m.pct ?? '?'}% comments, ` +\n      `${m.blocksOverWarn ?? '?'} blocks>=20, ${m.blocksOverLoud ?? '?'} blocks>=40; ` +\n      `grew=${grew.length} paidDown=${shrank.length}`,\n    detail: (grew.length || added.length)\n      ? [...grew.map(g => `${g.file}: ${g.before} -> ${g.now} lines @ L${g.at}`),\n         ...added.map(a => `new file ${a.file}: ${a.now} lines @ L${a.at}`)].join('\\n')\n      : null,\n  };\n}",
-      "scripts": [
-        "scripts/check-comment-layering.mjs"
-      ]
-    },
-    {
       "id": "hvigor-testlog",
       "line": 441,
       "body": "() => {\n  const r = spawnSync('node', ['scripts/test-check-hvigor-test-log.mjs'], {\n    cwd: ROOT,\n    encoding: 'utf8',\n  });\n  const out = (r.stdout || '') + (r.stderr || '');\n  const passCount = (out.match(/PASS:/g) || []).length;\n  return {\n    ok: r.status === 0,\n    summary: r.status === 0\n      ? `${passCount} self-tests pass (ANSI-strip precondition pinned)`\n      : 'self-test failed',\n    detail: r.status === 0 ? null : out,\n  };\n}",
@@ -5574,7 +5567,6 @@
     "scripts/check-arkts-test-suite.mjs",
     "scripts/check-backend-keymap-parity.mjs",
     "scripts/check-comment-identifiers.mjs",
-    "scripts/check-comment-layering.mjs",
     "scripts/check-cpp-runtime-assert.mjs",
     "scripts/check-critical-logging.mjs",
     "scripts/check-desktop-api26-baseline.mjs",

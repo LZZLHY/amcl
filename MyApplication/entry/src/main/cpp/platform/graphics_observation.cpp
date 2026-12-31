@@ -23,7 +23,11 @@ struct Observation {
     const bool costEnabled = std::getenv("AMCL_GRAPHICS_OBSERVATION_COST") && std::strcmp(std::getenv("AMCL_GRAPHICS_OBSERVATION_COST"), "1") == 0;
     std::atomic<uint64_t> totalFrames{0}, totalSwapFailures{0}, dropped{0}, costNs{0}, costMaxNs{0}, costCount{0};
     std::atomic<unsigned> provider{0};
+    // 可丢样的性能统计、不可丢失的进展与本局合格交付各自独立。
+    std::atomic<const AmclDrawableReviewV1*> review{nullptr};
+    std::atomic<uint64_t> qualifiedFrames{0};
     std::atomic<AmclGraphicsPresentSinkV1> inputSinks[3]{};
+    std::atomic<AmclCheckedPresentSinkV2> checkedSinks[3]{};
     uint64_t lossSeen = 0;
     std::mutex mutex;
     amcl::graphics::GraphicsObservationCore frames;
@@ -93,8 +97,30 @@ void presented(const char* provider) { presentedAt(provider, 0); }
 void dispatchPresent(const char* provider, uint64_t window, uint64_t generation) {
     const unsigned source = providerId(provider);
     if (!source) return;
+    auto& state = local();
     presentedAt(provider, generation);
-    if (const auto sink = local().inputSinks[source].load(std::memory_order_acquire)) sink(window, generation);
+    const auto* review = state.review.load(std::memory_order_acquire);
+    const uint64_t stamp = review ? review->read() : 0;
+    if (review && (!window || !generation || !amclReviewOpen(stamp) ||
+                   generation != amclWindowHostPeekGeneration())) return;
+    // 计进展与确认主目标各一次。当前前端在原有目标锁内决定，不在另一个对象中镜像窗口表。
+    // 无订阅、匿名或旧 ABI 只保留它们实际能证明的进展，不能替受管主窗写成功历史。
+    if (const auto accept = state.checkedSinks[source].load(std::memory_order_acquire)) {
+        if (accept(window, generation, review, stamp) && review && review->read() == stamp)
+            state.qualifiedFrames.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (!review) {
+        if (const auto sink = state.inputSinks[source].load(std::memory_order_acquire)) sink(window, generation);
+    }
+}
+
+int registerCheckedSink(const char* provider, AmclCheckedPresentSinkV2 sink) {
+    const unsigned source = providerId(provider);
+    if (!source || !sink) return 0;
+    auto& slot = local().checkedSinks[source];
+    AmclCheckedPresentSinkV2 previous = nullptr;
+    return slot.compare_exchange_strong(previous, sink, std::memory_order_acq_rel) || previous == sink;
 }
 // 唯一输入owner只发布一次；同指针重复注册幂等，不允许另一个映像覆盖活动订阅者。
 int registerPresentSink(const char* provider, AmclGraphicsPresentSinkV1 sink) {
@@ -139,6 +165,8 @@ const char* snapshot(int failuresOnly) {
     const auto failureCode = state.failureCode;
     const std::string failureStage = state.failureStage;
     const auto totalFrames = state.totalFrames.load(std::memory_order_relaxed);
+    const auto qualified = state.review.load(std::memory_order_acquire)
+        ? state.qualifiedFrames.load(std::memory_order_relaxed) : totalFrames;
     const auto provider = state.provider.load(std::memory_order_relaxed);
     lock.unlock();
     const auto* runtime = amcl::graphics::BoundGraphicsRuntime();
@@ -146,7 +174,7 @@ const char* snapshot(int failuresOnly) {
     std::ostringstream out;
     out << "{\"schemaVersion\":1,\"pid\":" << state.pid << ",\"profile\":\"" << profile
         << "\",\"apiFamily\":\"" << (runtime ? runtime->profile->api : "UNKNOWN")
-        << "\",\"provider\":\"" << providerName(provider) << "\",\"presentCount\":" << totalFrames
+        << "\",\"provider\":\"" << providerName(provider) << "\",\"presentCount\":" << totalFrames << ",\"qualifiedPresentCount\":" << qualified
         << ",\"surfaceGeneration\":" << f.generation << ",\"foreground\":" << (f.foreground ? "true" : "false")
         << ",\"intervalSamples\":" << f.intervalCount << ",\"sampleWindow\":" << std::min<uint64_t>(f.intervalCount, f.capacity)
         << ",\"frameP50Us\":" << f.percentile(f.intervals, f.intervalCount, 50)
@@ -187,6 +215,11 @@ const AmclGraphicsObserverV1* descriptor() {
     return value;
 }
 int enabled() { return local().enabled ? 1 : 0; }
+int bindReview(const AmclDrawableReviewV1* review) {
+    if (!amclReviewValid(review)) return 0;
+    const AmclDrawableReviewV1* old = nullptr;
+    return local().review.compare_exchange_strong(old, review, std::memory_order_acq_rel) || old == review;
+}
 // Ability 前后台提示在 owner 发布之前的暂存（-1 未知，0 后台，1 前台）。原先经环境变量
 // AMCL_GRAPHICS_FOREGROUND 暂存，而它唯一的读者就是本映像的 amclGraphicsPublishObserverV1；
 // 每次前后台边沿 setenv 会在游戏期间释放并发读者持有的旧串（I27-05），因此改为映像内原子量。
@@ -195,29 +228,46 @@ std::atomic<int> g_foregroundHint{-1};
 }
 extern "C" int amclGraphicsPublishObserverV1() {
     if (descriptor()) return 1;
-    auto* value = new AmclGraphicsObserverV1{sizeof(AmclGraphicsObserverV1), 1u,
-        static_cast<uint64_t>(getpid()), presented, swapped, fatal, foreground, snapshot, enabled,
-        dispatchPresent, registerPresentSink};
+    auto* extension = new AmclGraphicsDeliveryObserverV2{
+        {{sizeof(AmclGraphicsDeliveryObserverV2), 1u, static_cast<uint64_t>(getpid()),
+          presented, swapped, fatal, foreground, snapshot, enabled, dispatchPresent, registerPresentSink},
+         1u, bindReview},
+        2u, registerCheckedSink};
+    auto* value = &extension->prior.base;
     char encoded[96]; std::snprintf(encoded, sizeof(encoded), "1:%llu:%p",
         static_cast<unsigned long long>(value->processId), static_cast<void*>(value));
     // 每PID竞争一个owner，再发布给旧固定键消费者。即使fork继承旧键或同时从两个映像发布，
     // 当前PID的竞争也只产生一个赢家；不能用两个各自的mutex假装跨namespace串行。
     const std::string ownerKey = "AMCL_GRAPHICS_OBSERVER_OWNER_" + std::to_string(getpid());
-    if (setenv(ownerKey.c_str(), encoded, 0) != 0) { delete value; return 0; }
+    if (setenv(ownerKey.c_str(), encoded, 0) != 0) { delete extension; return 0; }
     const char* winner = std::getenv(ownerKey.c_str());
     const bool owns = winner && std::strcmp(winner, encoded) == 0;
-    if (!owns) delete value;
+    if (!owns) delete extension;
     if (!winner || setenv(AMCL_GRAPHICS_OBSERVER_ENV, winner, 1) != 0) return 0;
     const auto* api = descriptor(); if (!api) return 0;
     const int visible = g_foregroundHint.load(std::memory_order_acquire);
     if (visible >= 0) api->foreground(visible != 0);
     return 1;
 }
+extern "C" int amclGraphicsBindReviewV1(const AmclDrawableReviewV1* review) {
+    // 只绑定启动时已经冻结采样配置的观察者，禁止另一域自行创建第二份状态。
+    const auto* api = descriptor();
+    if (!api || api->structSize < sizeof(AmclGraphicsDeliveryObserverV1)) return 0;
+    const auto* extension = reinterpret_cast<const AmclGraphicsDeliveryObserverV1*>(api);
+    return extension->version == 1 && extension->bindReview ? extension->bindReview(review) : 0;
+}
 extern "C" void amclGraphicsPresentedV1(const char* provider) { if (const auto* api = descriptor()) api->presented(provider); }
 extern "C" int amclGraphicsDispatchPresentV1(const char* provider, uint64_t window, uint64_t generation) {
     const auto* api = descriptor();
     if (!api || api->structSize < sizeof(AmclGraphicsObserverV1) || !api->dispatchPresent) return 0;
     api->dispatchPresent(provider, window, generation); return 1;
+}
+extern "C" int amclGraphicsRegisterCheckedPresentSinkV2(const char* provider, AmclCheckedPresentSinkV2 sink) {
+    const auto* api = descriptor();
+    if (!api || api->structSize < sizeof(AmclGraphicsDeliveryObserverV2)) return 0;
+    const auto* ext = reinterpret_cast<const AmclGraphicsDeliveryObserverV2*>(api);
+    return ext->prior.version == 1 && ext->version == 2 && ext->registerCheckedSink &&
+        ext->registerCheckedSink(provider, sink);
 }
 extern "C" int amclGraphicsRegisterPresentSinkV1(const char* provider, AmclGraphicsPresentSinkV1 sink) {
     const auto* api = descriptor();
@@ -249,6 +299,8 @@ extern "C" int amclGraphicsHasUsablePresentationV1() {
     // descriptor() 或 JSON 路径；未拥有实际帧的副本及 fork 继承者一律不能通过。
     const auto* state = g_observation.load(std::memory_order_acquire);
     return state && state->pid == static_cast<uint64_t>(getpid()) &&
-        state->totalFrames.load(std::memory_order_relaxed) != 0 &&
+        (state->review.load(std::memory_order_acquire)
+            ? state->qualifiedFrames.load(std::memory_order_relaxed)
+            : state->totalFrames.load(std::memory_order_relaxed)) != 0 &&
         state->failureSequence.load(std::memory_order_acquire) == 0;
 }

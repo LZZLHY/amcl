@@ -130,9 +130,7 @@ function resolveFileSet(roots, files) {
   return [...new Set(out)];
 }
 
-// 导出扫描面，供 `check-comment-layering.mjs` 复用。**刻意不在那边再抄一份清单** ——
-// 两份文件集必然漂移，而"某个文件被一道门禁扫、被另一道漏掉"是静默失效（规范 §4.0：
-// 能消掉镜像就不要只声明镜像）。
+// 可选的长度报告复用同一份输入文件清单，标识符判定独立执行。
 export function resolveCommentScopeFiles() {
   return resolveFileSet(COMMENT_ROOTS, COMMENT_FILES);
 }
@@ -145,7 +143,7 @@ export function resolveCommentScopeFiles() {
 // 代码 token 注入符号宇宙，任何提到它们的假注释都会被判为"解析成功"。
 // 一个把已删符号当成存在的宇宙，正好让本门禁在最该报警的地方沉默。
 export function splitCommentsAndCode(text, { hashComments = false } = {}) {
-  const comments = [];   // { line, text }
+  const comments = [];   // { line, text, blockOffset? }
   const codeChunks = [];
   const literalChunks = [];
   let line = 1;
@@ -189,7 +187,8 @@ export function splitCommentsAndCode(text, { hashComments = false } = {}) {
       const body = text.slice(i + 2, stop === -1 ? n : stop);
       let bodyLine = line;
       for (const part of body.split('\n')) {
-        comments.push({ line: bodyLine, text: part });
+        // 源偏移只用于区分相邻的独立块注释，不参与标识符判断。
+        comments.push({ line: bodyLine, text: part, blockOffset: i });
         bodyLine += 1;
       }
       line += (body.match(/\n/g) || []).length;

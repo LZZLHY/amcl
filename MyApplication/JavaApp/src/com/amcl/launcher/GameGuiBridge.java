@@ -3,6 +3,9 @@ package com.amcl.launcher;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
@@ -30,6 +33,11 @@ public final class GameGuiBridge {
     /** Native scoped恢复只从实际helper Class注册。JNI缺席时保只读降级，不能假造资源仍活着。 */
     private static native boolean nativeRequestCurrent(long ticket);
     private static native boolean nativeRestoreBegin(long ticket);
+    // 窗口核对与触控 GUI 缓存、设置恢复各自持票。每次只在原游戏线程读真实窗口。
+    private static native boolean nativeWindowCurrent(long id);
+    private static native void nativeWindowResult(long id, int status, int sdlId, int width, int height,
+                                                  int fbWidth, int fbHeight, int guiWidth, int guiHeight);
+    private static final AtomicBoolean WINDOW_QUEUED = new AtomicBoolean();
 
     private static boolean currentNativeRequest(long ticket) {
         if(ticket==0) return true; // 原Java兼容入口仍承担原Screen/revision/原值合同。
@@ -215,6 +223,106 @@ public final class GameGuiBridge {
         double[] copy=state.clone(); copy[0]=0; copy[9]=0; state=copy;
     }
 
+    /** 只支持本次已核对的 SDL 客户端。队列接受与实际采样分离，不能把旧 poll 快照当作本次结果。 */
+    public static int readClientSize(final long id, final long generation, final int width, final int height,
+                                     final int expectedWindow, final boolean repair) {
+        final Adapter a=adapter;
+        if (!"26.4.1".equals(gameVersion) || !"1".equals(System.getProperty("amcl.sdl3")) ||
+            a==null || a.legacy || a.windowGetter==null ||
+            !"com.mojang.blaze3d.platform.Window".equals(a.windowGetter.getReturnType().getName())) return -1;
+        if (id<=0 || generation<=0 || width<=0 || height<=0 || !WINDOW_QUEUED.compareAndSet(false,true)) return 0;
+        try {
+            a.execute(new Runnable() {
+                @Override public void run() {
+                    int[] report=new int[8];
+                    try {
+                        if (!nativeWindowCurrent(id)) return;
+                        if (a.sdl==null) a.sdl=new SdlWindow(a.windowGetter.getReturnType());
+                        a.sdl.inspect(a,id,generation,width,height,expectedWindow,repair,report);
+                    } catch (ClassNotFoundException | NoSuchMethodException | LinkageError unsupported) {
+                        report[0]=1;
+                    } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                        // 失焦、换窗或加载中途的失败不能证明本次已采用，交回宿主决定有效期限。
+                        report[0]=0;
+                    } finally {
+                        WINDOW_QUEUED.set(false);
+                        nativeWindowResult(id,report[0],report[1],report[2],report[3],report[4],report[5],report[6],report[7]);
+                    }
+                }
+            });
+            return 1;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            WINDOW_QUEUED.set(false); return 0;
+        }
+    }
+
+    /** 方法均在游戏所属加载器中解析。仅用 SDL 的公开逻辑窗口接口，不从像素或 GUI 宽高反推。
+     * 首次观测只读。宿主另发纠正票时，只通过标准事件队列通知，不写游戏字段或系统窗口。 */
+    private static final class SdlWindow {
+        final Method handle, gameWidth, gameHeight, isMain, getId, fromId, size, props, property, hasEvent;
+        final Class<?> events, event;
+        final IntBuffer w=buffer(),h=buffer();
+        private static IntBuffer buffer(){ return ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asIntBuffer(); }
+        SdlWindow(Class<?> type) throws ReflectiveOperationException {
+            ClassLoader loader=type.getClassLoader();
+            Class<?> video=Class.forName("org.lwjgl.sdl.SDLVideo",false,loader);
+            Class<?> init=Class.forName("org.lwjgl.sdl.SDLInit",false,loader);
+            Class<?> properties=Class.forName("org.lwjgl.sdl.SDLProperties",false,loader);
+            events=Class.forName("org.lwjgl.sdl.SDLEvents",false,loader);
+            event=Class.forName("org.lwjgl.sdl.SDL_Event",false,loader);
+            handle=type.getMethod("handle");
+            gameWidth=type.getMethod("getScreenWidth");
+            gameHeight=type.getMethod("getScreenHeight");
+            isMain=init.getMethod("SDL_IsMainThread");
+            getId=video.getMethod("SDL_GetWindowID",long.class);
+            fromId=video.getMethod("SDL_GetWindowFromID",int.class);
+            size=video.getMethod("SDL_GetWindowSize",long.class,IntBuffer.class,IntBuffer.class);
+            props=video.getMethod("SDL_GetWindowProperties",long.class);
+            property=properties.getMethod("SDL_GetNumberProperty",int.class,CharSequence.class,long.class);
+            hasEvent=events.getMethod("SDL_HasEvent",int.class);
+        }
+        // 反向查到同一存活对象后再调用需要原生地址的接口。仅当前主窗具有非零代次属性。
+        boolean matches(long ptr,int window,long generation,int width,int height) throws ReflectiveOperationException {
+            if (ptr==0 || window==0 || ((Number)fromId.invoke(null,window)).longValue()!=ptr) return false;
+            int p=number(props.invoke(null,ptr));
+            return p!=0 && ((Number)property.invoke(null,p,"SDL.openharmony.window_role",-1L)).longValue()==0 &&
+                ((Number)property.invoke(null,p,"SDL.openharmony.amcl_generation",0L)).longValue()==generation &&
+                Boolean.TRUE.equals(size.invoke(null,ptr,w,h)) && w.get(0)==width && h.get(0)==height;
+        }
+        void inspect(Adapter a,long id,long generation,int width,int height,int expectedWindow,boolean repair,int[] out)
+                throws ReflectiveOperationException {
+            if (!Boolean.TRUE.equals(isMain.invoke(null))) {out[0]=1;return;}
+            Object target=a.windowGetter.invoke(a.game);
+            if (target==null) return;
+            long ptr=((Number)handle.invoke(target)).longValue();
+            if (ptr==0) return;
+            int window=number(getId.invoke(null,ptr));
+            if (!matches(ptr,window,generation,width,height)) return;
+            out[1]=window;
+            out[2]=number(gameWidth.invoke(target)); out[3]=number(gameHeight.invoke(target));
+            out[4]=number(a.fbWidth.get(target)); out[5]=number(a.fbHeight.get(target));
+            out[6]=number(a.guiWidth.get(target)); out[7]=number(a.guiHeight.get(target));
+            if (a.windowGetter.invoke(a.game)!=target || !matches(ptr,window,generation,width,height) ||
+                !nativeWindowCurrent(id)) return;
+            for(int i=2;i<8;i++) if(out[i]<=0)return;
+            out[0]=2;
+            if (!repair || expectedWindow!=window || (out[2]==width && out[3]==height) ||
+                Boolean.TRUE.equals(hasEvent.invoke(null,518)))return;
+            // 518 是逻辑 resize。519 只会改变 framebuffer，不能替代它。事件复制后释放本次结构。
+            Object message=event.getMethod("calloc").invoke(null);
+            try {
+                Object fields=event.getMethod("window").invoke(message);
+                Class<?> cls=fields.getClass();
+                cls.getMethod("type",int.class).invoke(fields,518);
+                cls.getMethod("windowID",int.class).invoke(fields,window);
+                cls.getMethod("data1",int.class).invoke(fields,width);
+                cls.getMethod("data2",int.class).invoke(fields,height);
+                if (!nativeWindowCurrent(id) || !matches(ptr,window,generation,width,height)) {out[0]=0;return;}
+                out[0]=Boolean.TRUE.equals(events.getMethod("SDL_PushEvent",event).invoke(null,message)) ? 3 : 4;
+            } finally {event.getMethod("free").invoke(message);}
+        }
+    }
+
     /** 在游戏线程采集完整几何，只有配置/尺寸/页面身份变了才推进revision。 */
     private static void publish(Adapter target,int fallbackW,int fallbackH,boolean guideActive) throws ReflectiveOperationException {
         Object screen=target.screen();
@@ -287,6 +395,8 @@ public final class GameGuiBridge {
 
     /** 缓存对象和成员，不在每次轮询重扫反射表。 */
     private static final class Adapter {
+        // 仅游戏执行线程访问，不在后台 JNI 探测期间初始化 LWJGL。
+        SdlWindow sdl;
         Object game,options,guiOwner,option;
         Field optionField,screenField,windowScale,fbWidth,fbHeight,guiWidth,guiHeight,screenWidth,screenHeight,unicodeField;
         Method optionGet,optionSet,windowGetter,resize,save,unicodeMethod,schedule,reopen;

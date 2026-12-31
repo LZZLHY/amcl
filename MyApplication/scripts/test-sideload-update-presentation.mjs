@@ -38,6 +38,11 @@ function presentation(values = {}) {
  * 枚举覆盖与独立的产品动作预期一起核对；新增 phase 必须显式归类，不能落入无人审核的缺省。
  * 下载/准备阶段禁止添加人工“开始安装”，派发和等待核实也不允许借按钮重派安装。
  */
+const refused = presentation({phase: Phase.Downloaded, connectionReady: false, connectionRetry: true,
+  checking: false, connectionMessage: '系统未授权本次调试连接（E000003）'}).component;
+assert.match(refused.statusHint(), /系统未授权本次连接.*开发者选项.*无线调试.*新请求/);
+refused.viewModel.checking = true;
+assert.match(refused.statusHint(), /请留意系统/);
 const cases = [
   [Phase.Idle, { working: false, downloadTaskId: '' }, '重试更新', true, 'start'],
   [Phase.Resolving, { downloadTaskId: '' }, '准备中', false],
@@ -110,6 +115,7 @@ for (const [values, label, method] of [
   [{ needsLogin: true, signingIssue: 'identity' }, '登录华为账号', 'login'],
   [{ accountRetry: true, signingIssue: 'identity' }, '重新检查登录', 'checkAccount'],
   [{ connectionReady: false }, '打开设置', 'openDebugSettings'],
+  [{ connectionReady: false, connectionRetry: true, checking: false }, '重新检查', 'retryConnection'],
 ]) {
   const { component, commands } = presentation(values);
   assert.equal(component.primaryLabel(), label);

@@ -18,6 +18,8 @@ export interface GraphicsRuntimeState {
   failureStage: string; failureCode: number; failurePresentCount: number; surfaceGeneration: number;
   /** 由本进程 Native owner 回报；缺失不表示允许持续采样或输出。 */
   samplesEnabled?: boolean;
+  /** 旧目标的实际交付阻止冷重试，只有当前目标的有效交付才参与成功历史。 */
+  qualifiedPresentCount?: number;
 }
 /** 父进程内携带原请求摘要跨越异步准备，账号和启动参数本身不进入恢复记录。 */
 export interface GraphicsRecoveryDispatch {
@@ -52,7 +54,8 @@ export function graphicsFailureRetryable(stage: string, code: string, presentCou
   if (stage === 'admission') return code === 'vulkan_capability_rejected' || code.startsWith('native_gl_');
   if (stage !== 'render') return false;
   // 首次 swap 失败也可能已开始 quick-play 世界加载，不能仅凭“尚未出帧”认定可重开。
-  const permitted: string[] = ['window-create-failed'];
+  // 只接受由 GLFW 在首次主窗口原子闭锁后报告的阶段。旧通用名称还可来自辅助窗和隐藏窗转正。
+  const permitted: string[] = ['initial-window-create-failed'];
   return permitted.indexOf(code) >= 0;
 }
 
@@ -85,6 +88,9 @@ export function parseGraphicsRuntimeState(wire: string): GraphicsRuntimeState | 
     for (const key of numbers) if (typeof value[key] !== 'number' || !Number.isSafeInteger(value[key] as number)
       || (value[key] as number) < 0) return undefined;
     if ((value['pid'] as number) <= 0) return undefined;
+    const qualified = value['qualifiedPresentCount'];
+    if (qualified !== undefined && (typeof qualified !== 'number' || !Number.isSafeInteger(qualified as number) ||
+      (qualified as number) < 0 || (qualified as number) > (value['presentCount'] as number))) return undefined;
     const state: GraphicsRuntimeState = {
       pid: value['pid'] as number, profile: value['profile'] as string, provider: value['provider'] as string,
       apiFamily: typeof value['apiFamily'] === 'string' ? value['apiFamily'] as string : 'UNKNOWN',
@@ -93,6 +99,7 @@ export function parseGraphicsRuntimeState(wire: string): GraphicsRuntimeState | 
       failurePresentCount: value['failurePresentCount'] as number, surfaceGeneration: value['surfaceGeneration'] as number,
       samplesEnabled: value['samplesEnabled'] === true
     };
+    if (qualified !== undefined) state.qualifiedPresentCount = qualified as number;
     return state;
   } catch (_) { return undefined; }
 }

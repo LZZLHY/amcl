@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { createCipheriv, randomBytes, X509Certificate } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import JSON5 from 'json5';
+import { desktopSigningFiles, signerLeaf } from './lib/desktop-installer.mjs';
 
 const require = createRequire(import.meta.url);
 const readProfile = p => JSON5.parse(readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
@@ -31,6 +32,17 @@ export function selectSigning(root, kind, product, { profilePath, certDir } = {}
   const base = readProfile(current);
   const selected = base.app?.products?.find(p => p.name === product);
   if (!selected?.signingConfig) throw new Error(`当前配置没有产品 ${product} 的签名设置。`);
+  if (kind === 'developerId') {
+    // 复用已有加密口令及密钥引用；替换项只存在于当前签名事务，原发布配置不写回。
+    if (product !== 'desktop') throw Error('Developer ID 仅可签署 desktop');
+    const choice = selectSigning(root, 'release', product, { profilePath, certDir });
+    if (choice.mode !== 'profile' || !choice.material.keyAlias ||
+        !choice.material.keyPassword || !choice.material.storePassword) throw Error('需要已保存的本机发布签名配置');
+    const files = desktopSigningFiles(process.env.AMCL_DEVELOPER_ID_DIR);
+    const old = signerLeaf(readFileSync(choice.material.certpath)), pc = signerLeaf(readFileSync(files.certpath));
+    if (!pc.publicKey.equals(old.publicKey)) throw Error('电脑证书与当前发布密钥不匹配');
+    return { ...choice, material: { ...choice.material, ...files } };
+  }
   if (!['debug', 'release'].includes(kind)) throw new Error('未知签名类型');
   const candidates = profilePath ? [resolve(root, profilePath)] : kind === 'debug' ? [current] :
     [join(root, '.secrets/build-profile.release.json5'), join(root, 'build-profile.release.json5'), join(root, 'signing/build-profile.release.json5'),
@@ -137,7 +149,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const value = name => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1]; };
     const kind = value('kind');
     const choice = selectSigning(value('root'), kind, value('product'), {
-      profilePath: kind === 'release' ? process.env.AMCL_RELEASE_PROFILE : process.env.AMCL_DEBUG_PROFILE,
+      profilePath: kind === 'debug' ? process.env.AMCL_DEBUG_PROFILE : process.env.AMCL_RELEASE_PROFILE,
       certDir: process.env.AMCL_RELEASE_CERT_DIR });
     if (args[0] === 'inspect') console.log(JSON.stringify(publicSelection(choice)));
     else if (args[0] === 'prepare') {

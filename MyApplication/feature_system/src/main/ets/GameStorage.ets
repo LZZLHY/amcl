@@ -305,15 +305,22 @@ export class GameStorage {
     }
   }
 
+  /** 迁移前后记录文件与目录的身份。目录时间无法反映既有文件的等长改写。 */
+  private static migrationStamp(stat: fs.Stat): string {
+    return [String(stat.ino),String(stat.size),String(stat.mtimeNs ?? stat.mtime),String(stat.ctimeNs ?? stat.ctime)].join('/');
+  }
+
   /** 源树与目标树按相对路径合并。重试复用相同文件，碰到已有不同数据时保留两侧原件。 */
-  private static async copyMigrationEntry(source: string, target: string, stage: string): Promise<void> {
+  private static async copyMigrationEntry(source: string, target: string, stage: string,
+    observed: Map<string,string>): Promise<void> {
     const src = await fs.lstat(source);
+    observed.set(source,GameStorage.migrationStamp(src));
     const dest = await GameStorage.migrationTarget(target);
     if (src.isDirectory() && !src.isSymbolicLink()) {
       if (dest === undefined) await fs.mkdir(target);
       else if (!dest.isDirectory() || dest.isSymbolicLink()) throw new Error('目标目录冲突：' + target);
       for (const name of await fs.listFile(source)) {
-        await GameStorage.copyMigrationEntry(source + '/' + name, target + '/' + name, stage);
+        await GameStorage.copyMigrationEntry(source + '/' + name, target + '/' + name, stage,observed);
       }
       // 枚举期间有源条目新增或移走时保留原位置，让本次迁移可以重试。
       const current = await fs.lstat(source);
@@ -324,8 +331,8 @@ export class GameStorage {
     }
     if (!src.isFile() || src.isSymbolicLink()) throw new Error('无法迁移非常规文件：' + source);
     if (dest !== undefined) {
-      if (dest.isFile() && !dest.isSymbolicLink() && dest.size === src.size
-        && await hash.hash(target, 'sha256') === await hash.hash(source, 'sha256')) return;
+      // 等长目标也要逐字节核实，统一在全批复制完毕后与新目标一起检查。
+      if (dest.isFile() && !dest.isSymbolicLink() && dest.size === src.size) return;
       throw new Error('目标已有不同文件，已保留：' + target);
     }
     // 同一目标文件系统内逐件暂存，复制或发布失败均不留下半个目标文件。模式 1 拒绝覆盖。
@@ -335,6 +342,31 @@ export class GameStorage {
     if ((await fs.lstat(temporary)).size !== src.size || src.ino !== current.ino || current.size !== src.size ||
       (src.mtimeNs ?? src.mtime) !== (current.mtimeNs ?? current.mtime)) throw new Error('文件复制不完整：' + source);
     await fs.moveFile(temporary, target, 1);
+  }
+
+  /** 先核已复制清单的实际内容，再复查全批身份，拒绝再次读取时出现的变动和链接替换。 */
+  private static async verifyMigration(from: string,to: string,observed: Map<string,string>): Promise<void> {
+    const targets: Map<string,string>=new Map<string,string>();
+    for (const source of observed.keys()) {
+      const dest=to+source.substring(from.length);
+      const a=await fs.lstat(source),b=await fs.lstat(dest);
+      if (a.isSymbolicLink() || b.isSymbolicLink() || GameStorage.migrationStamp(a)!==observed.get(source) ||
+          (a.isDirectory() ? !b.isDirectory() : !a.isFile() || !b.isFile() || a.size!==b.size)) {
+        throw new Error('迁移期间源或目标发生变化，已保留两侧数据');
+      }
+      targets.set(dest,GameStorage.migrationStamp(b));
+      if (a.isFile() && await hash.hash(source,'sha256')!==await hash.hash(dest,'sha256')) {
+        throw new Error('迁移文件内容不一致，已保留两侧数据：'+source);
+      }
+    }
+    for (const entries of [observed,targets]) {
+      for (const name of entries.keys()) {
+        const current=await fs.lstat(name);
+        if (current.isSymbolicLink() || GameStorage.migrationStamp(current)!==entries.get(name)) {
+          throw new Error('迁移复核期间文件发生变化，已保留原位置');
+        }
+      }
+    }
   }
 
   /** 全部条目复制成功后才让调用方切换游戏根；不会删除源文件或覆盖不同的目标文件。 */
@@ -348,12 +380,14 @@ export class GameStorage {
     const destination = await GameStorage.migrationTarget(toMcDir);
     if (destination === undefined) await fs.mkdir(toMcDir, true);
     else if (!destination.isDirectory() || destination.isSymbolicLink()) throw new Error('游戏数据目标不是普通目录');
+    const observed: Map<string,string>=new Map<string,string>();
     const stage = await fs.mkdtemp(toMcDir + '/.amcl-migrate-XXXXXX');
     try {
-      await GameStorage.copyMigrationEntry(fromMcDir, toMcDir, stage);
+      await GameStorage.copyMigrationEntry(fromMcDir, toMcDir, stage,observed);
     } finally {
       await fs.rmdir(stage);
     }
+    await GameStorage.verifyMigration(fromMcDir,toMcDir,observed);
     AppLogger.info(TAG, `migrated game data: ${fromMcDir} -> ${toMcDir}`);
   }
 

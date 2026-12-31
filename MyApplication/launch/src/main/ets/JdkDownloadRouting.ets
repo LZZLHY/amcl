@@ -57,9 +57,9 @@ function firstPartyCache(build: RuntimeBuild | undefined, archive: RuntimeArchiv
 }
 
 /**
- * 生成有序候选。网关开启是使用自家源站加速的同意，不改独立 webEnabled 的持久值；
- * 此时只允许同官方归档的第一方缓存及 GitHub 回源。网关关闭，显式源站不借此扩充缓存/镜像。
- * 自动档的三个真实对象组参加后续竞速；GitHub 代理仅是未取得有效样本/整组失败后的后备。
+ * 自动档先从签名目录指定的官网下载，失败后按同一归档回退 GitHub，不提前探测海外地址。
+ * 关闭官网或该构建缺少官网原件时沿用竞速。网关只用官方路径，不能重新启用关闭的官网缓存。
+ * 手选来源不被自动档覆盖，Gitee 的原有 GitHub 后备不变。
  */
 export function buildJdkDownloadRoutes(downloads: RuntimeDownload[], archive: RuntimeArchive,
   build: RuntimeBuild | undefined, preference: string, webEnabled: boolean, gatewayEnabled: boolean,
@@ -68,16 +68,25 @@ export function buildJdkDownloadRoutes(downloads: RuntimeDownload[], archive: Ru
   const gitee = downloads.find((d: RuntimeDownload): boolean => d.sourceId === 'gitee');
   const web = webEnabled ? downloads.find((d: RuntimeDownload): boolean => d.sourceId === 'web') : undefined;
   const result: JdkDownloadRoute[] = [];
+  if (preference === 'web') {
+    if (web !== undefined) result.push({ key:'web',label:'AMCL 官网',canonicalSource:'web',source:web,githubPreference:'github',probe:false });
+    return result;
+  }
+  const automatic = preference === 'auto';
   if (gatewayEnabled) {
-    const cache = firstPartyCache(build, archive, downloads);
+    const cache = webEnabled && automatic ? firstPartyCache(build, archive, downloads) : undefined;
     if (cache !== undefined) result.push({ key:'gateway-cache',label:'源站·AMCL缓存',canonicalSource:'github',
       source:cache,githubPreference:'github',probe:false });
     if (github !== undefined && officialGithub(github)) result.push({ key:'gateway-origin',label:'源站·网关回源',canonicalSource:'github',
       source:github,githubPreference:'github',probe:false });
     return result;
   }
-  if (preference === 'web') {
-    if (web !== undefined) result.push({ key:'web',label:'web',canonicalSource:'web',source:web,githubPreference:'github',probe:false });
+  if (automatic && web !== undefined) {
+    // COS 由官网内网读取。客户端只用已验签的 URL，保留最后的分卷和镜像后备。
+    result.push({ key:'web',label:'AMCL 官网',canonicalSource:'web',source:web,githubPreference:'github',probe:false });
+    if (github !== undefined) result.push({ key:'github-origin',label:'GitHub',canonicalSource:'github',source:github,githubPreference:'github',probe:false });
+    if (gitee !== undefined) result.push({ key:'gitee',label:'Gitee',canonicalSource:'gitee',source:gitee,githubPreference:'github',probe:false });
+    if (github !== undefined) result.push({ key:'github-mirror',label:'GitHub代理后备',canonicalSource:'github-proxy',source:github,githubPreference:'mirror',probe:false });
     return result;
   }
   if (preference === 'github' || preference === 'mirror') {
@@ -86,11 +95,9 @@ export function buildJdkDownloadRoutes(downloads: RuntimeDownload[], archive: Ru
       source:github,githubPreference:preference,probe:false });
     return result;
   }
-  const automatic = preference === 'auto';
   if (gitee !== undefined) result.push({ key:'gitee',label:'gitee',canonicalSource:'gitee',source:gitee,githubPreference:'github',probe:automatic });
   if (github !== undefined) result.push({ key:'github-origin',label:'github',canonicalSource:'github',source:github,
     githubPreference:automatic ? 'github' : 'auto',probe:automatic });
-  if (web !== undefined) result.push({ key:'web',label:'web',canonicalSource:'web',source:web,githubPreference:'github',probe:automatic });
   if (automatic && github !== undefined && result.filter((r: JdkDownloadRoute): boolean => r.probe).length < 2) {
     const template = mirrorTemplates.find((value: string): boolean => value !== '{url}' && value.split('{url}').length === 2);
     if (template !== undefined) result.push({ key:'github-proxy-sample',label:'GitHub镜像',canonicalSource:'github-proxy',

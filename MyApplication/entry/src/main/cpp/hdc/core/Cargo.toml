@@ -10,6 +10,8 @@ crate-type = ["staticlib"]
 
 # 固定完整HDC源码子模块；保留完整协议与传输，仅适配应用内生命周期和私有客户端接入。
 [dependencies]
+# 侧载专用的本地签名库与 HDC 复用一份 Rust 运行时，store 不参与编译或链接。
+amcl-sideload-signer = { path = "../../sideload-signer" }
 hdc-protocol = { path = "../../../../../../prebuilt/hdc/muka-rust-hdc/crates/hdc-protocol" }
 tokio = { version = "1.40", features = ["full"] }
 tracing = "0.1"

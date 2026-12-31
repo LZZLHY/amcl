@@ -1,6 +1,8 @@
 package net.minecraft.client;
 
 import com.amcl.launcher.GameGuiBridge;
+import com.mojang.blaze3d.platform.Window;
+import org.lwjgl.sdl.SDLEvents;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -40,11 +42,11 @@ public final class Minecraft implements Executor {
         public void save(){saves++;}
     }
     public static final class Screen {public int width=480,height=270;}
-    public static final class Window {
-        public int framebufferWidth=1920,framebufferHeight=1080,guiScaledWidth=480,guiScaledHeight=270;
-        public double guiScale=4;
-    }
     public Window getWindow(){return window;}
+    // 故意把投递与游戏消费分开。所有校验、取值和通知均由生产 Java / JNI 完成。
+    public static void windowScenario(int mode){System.setProperty("amcl.sdl3","1");SDLEvents.mode=mode;}
+    public static int windowPushes(){return SDLEvents.pushes;}
+    public static void consumeResize(){INSTANCE.window.width=1920;INSTANCE.window.height=1080;}
     public boolean isEnforceUnicode(){return false;}
     public void resizeGui(){
         int wanted=options.guiScale.get(),effective=1;

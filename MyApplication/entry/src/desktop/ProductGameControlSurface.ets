@@ -10,6 +10,9 @@ export struct ProductGameControlSurface {
   @Prop isGrabbed: boolean = false
   @Prop surfaceContextGeneration: number = 0
   @Prop pageActive: boolean = true
+  /** 终局对话框只请求持有当前会话的页面复核与退出。 */
+  @Prop sharedPhone: boolean = false
+  onEndGame: () => boolean = (): boolean => false
   onInputPause: (paused: boolean) => void = (_paused: boolean): void => {}
 
   build() {

@@ -16,6 +16,14 @@ export struct GameResolutionPanel {
   @Prop screenHeight: number = 400;
   /** 守卫确认终局后，退出入口不随后续状态读取失败而消失。 */
   @Prop exitOnly: boolean = false;
+  @Prop helpOnly: boolean = false;
+  @Prop runtimeError: string = '';
+  @Prop sharedPhone: boolean = false;
+  onEndGame: () => boolean = (): boolean => false;
+  /** 弹窗与这次挂接同寿命。重挂即使同一个组件对象也不接收上次确认。 */
+  private confirmEpoch: number = 0;
+  private confirming: boolean = false;
+  @State private showHelp: boolean = false;
   /** 方案名只标识当前编辑环境；本局分辨率不会写入这个方案。 */
   @Prop profileName: string = '';
   @Prop allowMobileInput: boolean = false;
@@ -30,6 +38,9 @@ export struct GameResolutionPanel {
 
   aboutToAppear(): void {
     this.active = true;
+    this.showHelp = false;
+    this.confirmEpoch++;
+    this.confirming = false;
     if (this.exitOnly) return;
     this.refresh();
     this.draft = this.snapshot.requestedPercent;
@@ -37,6 +48,8 @@ export struct GameResolutionPanel {
   }
   aboutToDisappear(): void {
     this.active = false;
+    this.confirmEpoch++;
+    this.confirming = false;
     if (this.timer >= 0) clearInterval(this.timer);
     this.timer = -1;
   }
@@ -48,7 +61,7 @@ export struct GameResolutionPanel {
   }
   private apply(): void {
     // 点击与原生状态回读可能交错：失活、终局或已失去申请资格时不再派发。
-    if (!this.active || this.requiresRestart() || !this.snapshot.canRequest) return;
+    if (!this.active || this.helpOnly || this.showHelp || this.requiresRestart() || !this.snapshot.canRequest) return;
     this.error = '';
     try {
       if (!testNapi.mcRequestResolutionScale(this.draft)) this.error = '当前画面暂不能应用，请等待窗口就绪或重新启动游戏';
@@ -61,17 +74,39 @@ export struct GameResolutionPanel {
     return this.exitOnly || this.snapshot.phase === 'restart-required';
   }
 
-  /** 仅实际不可恢复时显示。结束进程会丢失尚未保存的进度，必须由玩家明确确认。 */
+  /** 确认只针对本次挂接。最终请求由持有本局前端租约的游戏页交给单次退出事务。 */
   private confirmEndGame(): void {
+    if (!this.active || this.confirming || (!this.showHelp && !this.helpOnly && !this.requiresRestart())) return;
+    const epoch = this.confirmEpoch;
+    this.confirming = true;
     try {
       this.getUIContext().getPromptAction().showDialog({
-        title: '结束当前游戏', message: '当前画面无法恢复。结束后需要重新启动，未保存的进度可能丢失。',
-        // 预设palette为已验证的HEX；Dialog的颜色类型不接受ResourceColor的number分支。
+        title: '结束当前游戏？',
+        message: '未保存的进度可能丢失。若游戏仍可操作，请优先在游戏内保存并退出。' +
+          (this.sharedPhone ? '本次操作可能同时关闭启动器。' : ''),
         buttons: [{ text: '取消', color: this.palette.muted as string }, { text: '结束游戏', color: this.palette.danger as string }]
       }).then((result): void => {
-        if (this.active && result.index === 1 && this.requiresRestart()) testNapi.mcForceExit();
-      }).catch((): void => { if (this.active) this.error = '结束确认未完成，游戏仍在运行'; });
-    } catch (_) { this.error = '结束确认未能打开，游戏仍在运行'; }
+        if (!this.active || epoch !== this.confirmEpoch) return;
+        this.confirming = false;
+        if (result.index === 1 && (this.helpOnly || this.showHelp || this.requiresRestart()) && !this.onEndGame()) {
+          this.error = '当前会话已变化，未结束游戏';
+        }
+      }).catch((): void => {
+        if (this.active && epoch === this.confirmEpoch) {
+          this.confirming = false;
+          this.error = '结束确认未完成，游戏仍在运行';
+        }
+      });
+    } catch (_) { this.confirming = false; this.error = '结束确认未能打开，游戏仍在运行'; }
+  }
+
+  /** 重新核对实际画布，保持玩家的比例和当前世界。重试只由原生所有者决定。 */
+  private recheck_(): void {
+    if (!this.active || this.requiresRestart()) return;
+    try {
+      this.error = testNapi.mcRecheckResolution() ? '' : '暂时无法复查，请等待窗口恢复';
+      this.refresh();
+    } catch (_) { this.error = '暂时无法确认画面状态'; }
   }
 
   /** 路由只从正常的活动面板发给持有编辑事务的宿主，迟到的点击不能离开故障出口。 */
@@ -130,9 +165,12 @@ export struct GameResolutionPanel {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  /** 状态文字在文本节点内读取当前快照。按值把上次文案传给 Builder 会在同一面板内滞后一轮。 */
   @Builder
-  private StatusLine_(message: string) {
-    Text(message).width('100%').fontSize(15).fontColor(this.palette.text).id('resolution-live-status')
+  private StatusLine_() {
+    Text(this.requiresRestart() ? '画面尺寸未能确认，请返回启动器后重新启动游戏'
+      : gameResolutionMessage(this.snapshot))
+      .width('100%').fontSize(15).fontColor(this.palette.text).id('resolution-live-status')
   }
 
   @Builder
@@ -145,7 +183,11 @@ export struct GameResolutionPanel {
           Text(this.confirmedPercent_()).fontSize(16).fontColor(this.palette.text)
         }.width('100%')
         Divider().strokeWidth(0.5).color(this.palette.stroke)
-        this.StatusLine_(gameResolutionMessage(this.snapshot))
+        this.StatusLine_()
+        Button('画面帮助').height(44).width('100%').fontColor(this.palette.text)
+          .backgroundColor(this.palette.panel)
+          .onClick((): void => { if (this.active && !this.requiresRestart()) this.showHelp = true; })
+          .id('resolution-picture-help')
         if (this.snapshot.displayWidth > 0 && this.snapshot.displayHeight > 0) {
           Text('显示区域 ' + this.snapshot.displayWidth + ' × ' + this.snapshot.displayHeight)
             .fontSize(13).fontColor(this.palette.muted)
@@ -193,13 +235,55 @@ export struct GameResolutionPanel {
     }.width('100%').padding({ top: 6, bottom: 6 })
   }
 
-  /** 守卫也独立复用此出口。这里没有普通分辨率导航、设置事务或返回游戏操作。 */
+  /** 只包含当前尺寸及数值身份。长按复制由玩家发起，不读写系统剪贴板历史。 */
+  private summary_(): string {
+    const current = this.snapshot;
+    const gameWidth: number = current.gameWindowWidth ?? 0;
+    const gameHeight: number = current.gameWindowHeight ?? 0;
+    const game: string = gameWidth > 0 && gameHeight > 0 ? gameWidth + ' × ' + gameHeight : '未取得';
+    let sync: string = '未核实';
+    if (current.coordinateState === 'verified') sync = '已同步';
+    else if (current.coordinateState === 'observing') sync = '正在读取';
+    else if (current.coordinateState === 'waiting') sync = '等待同步';
+    else if (current.coordinateState === 'redraw') sync = '等待重画';
+    else if (current.coordinateState === 'failed') sync = '同步失败';
+    return '显示区域 ' + current.displayWidth + ' × ' + current.displayHeight +
+      '，目标 ' + current.logicalWidth + ' × ' + current.logicalHeight +
+      '，已回报 ' + current.actualWidth + ' × ' + current.actualHeight +
+      '\n游戏窗口 ' + game + '，坐标核对 ' + sync +
+      '\n窗口 ' + current.generation + '，复查 ' + (current.reviewId ?? '未知') + '，状态 ' + current.phase;
+  }
+
+  /** 编辑面板和独立守卫共用。终局只允许查看说明和确认退出。 */
   @Builder
   private Failure_() {
     Scroll() {
       Column({ space: 14 }) {
-        Text('画面尺寸异常').fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
-        this.StatusLine_('画面尺寸未能确认，请返回启动器后重新启动游戏')
+        Text(this.requiresRestart() ? '画面尺寸异常' : '画面帮助')
+          .fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.palette.text)
+        this.StatusLine_()
+        if (this.runtimeError.length > 0) {
+          Text(this.runtimeError).width('100%').fontSize(15).fontColor(this.palette.text).id('game-picture-failure')
+        }
+        if (!this.requiresRestart()) {
+          Text(this.summary_()).fontSize(14).fontColor(this.palette.text).width('100%')
+            .copyOption(CopyOptions.LocalDevice).id('game-picture-summary')
+            .accessibilityDescription('长按复制画面状态')
+          if (this.snapshot.reason.length > 0) {
+            Text(this.snapshot.reason).width('100%').fontSize(15).fontColor(this.palette.text).id('game-picture-reason')
+          }
+          Button('重新检查画面').height(44).width('100%')
+            .backgroundColor(this.palette.accentFill).fontColor(this.palette.onAccent)
+            .onClick((): void => { this.recheck_(); }).id('game-picture-recheck')
+          Button(this.showHelp ? '返回设置' : '返回游戏').height(44).width('100%')
+            .backgroundColor(this.palette.surface).fontColor(this.palette.text)
+            .onClick((): void => {
+              if (!this.active || this.requiresRestart() || this.confirming) return;
+              if (this.showHelp) this.showHelp = false;
+              else this.onReturnGame();
+            })
+            .id('game-picture-resume')
+        }
         if (this.error.length > 0) { Text(this.error).fontSize(14).fontColor(this.palette.danger) }
         Button('结束当前游戏').height(44).width('100%').onClick((): void => { this.confirmEndGame(); })
           .backgroundColor(this.palette.surface).fontColor(this.palette.danger).id('resolution-live-end-game')
@@ -210,7 +294,7 @@ export struct GameResolutionPanel {
 
   build() {
     Stack() {
-      if (this.requiresRestart()) {
+      if (this.requiresRestart() || this.helpOnly || this.showHelp) {
         this.Failure_()
       } else {
         Row() {

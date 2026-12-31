@@ -1890,12 +1890,13 @@ async fn start_tcp_daemon_session(
     let mut last_daemon_buf = String::new();
     let mut auth_ok = false;
     const MAX_AUTH_ATTEMPTS: u32 = 10;
-    for attempt in 1..=MAX_AUTH_ATTEMPTS {
-        let recv_timeout = if attempt == 2 {
-            Duration::from_secs(60)
-        } else {
-            Duration::from_secs(10)
-        };
+    // 实际的公钥请求可以出现在不同轮次。只有已经送出公钥、正在等待系统信任时才使用剩余授权预算。
+    // 其它帧仍受短超时约束。整个握手共用一个绝对截止点，重复帧不会刷新总时长。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(190);
+    let mut waiting_for_trust = false;
+    for _ in 1..=MAX_AUTH_ATTEMPTS {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let recv_timeout = if waiting_for_trust { remaining } else { remaining.min(Duration::from_secs(10)) };
         let daemon_resp = match tokio::time::timeout(
             recv_timeout,
             crate::transfer::tcp::unpack_task_message(&mut rd),
@@ -1935,6 +1936,7 @@ async fn start_tcp_daemon_session(
             }
         };
         last_daemon_buf = daemon_hs.buf.clone();
+        waiting_for_trust = false;
 
         match daemon_hs.auth_type {
             x if x == AuthType::Ok as u8 => {
@@ -2020,6 +2022,7 @@ async fn start_tcp_daemon_session(
                     payload: handshake.serialize(),
                 };
                 tcp_map.send_to_session(session_id, &concat_pack(&msg)).await?;
+                waiting_for_trust = true;
                 info!("Public key sent to daemon for {addr}; confirm network debugging authorization on the device if needed.");
             }
             x if x == AuthType::Signature as u8 => {
@@ -2174,7 +2177,10 @@ async fn start_tcp_daemon_session(
                 continue;
             }
             if task.command == HdcCommand::KernelEcho {
-                let payload = if task.payload.is_empty() {
+                // 系统授权尝试可先收到「待确认」再收到「拒绝」。保留失败级别，不能剥掉后当作普通 stdout。
+                let payload = if task.payload.first() == Some(&(MessageLevel::Fail as u8)) {
+                    crate::output::failed_echo(&task.payload[1..])
+                } else if task.payload.is_empty() {
                     &task.payload[..]
                 } else {
                     &task.payload[1..]

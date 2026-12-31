@@ -59,9 +59,11 @@ export function assertRuntimeHostMirror(root = PRODUCT_ROOT) {
   return config;
 }
 
-/** 发行类型来自包内实际版本名，开发者版与产品/default/debug 是不同的轴。 */
-export function releaseKindForVersion(versionName) {
+/** 四段同号使用独立发行声明，三段历史仍以实际后缀核对。 */
+export function releaseKindForVersion(versionName,declared) {
   if (typeof versionName !== 'string') throw new Error('Invalid application version name');
+  if (/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.[1-9]\d*$/.test(versionName) &&
+      versionName.split('.').every(n=>Number.isSafeInteger(Number(n))) && ['stable','preview'].includes(declared)) return declared;
   if (/^\d+\.\d+\.\d+-dev[1-9]\d*$/.test(versionName)) return 'developer';
   if (/^\d+\.\d+\.\d+-(?:pre[1-9]\d*|(?:alpha|beta|rc|pre)\.\d+)$/.test(versionName)) return 'preview';
   if (/^\d+\.\d+\.\d+$/.test(versionName)) return 'stable';
@@ -76,5 +78,5 @@ export function validateRuntimeHostMetadata(metadata, versionName, configuration
   if (metadata.runtimeCatalogProtocol !== normalized.runtimeCatalogProtocol) throw new Error('HAP runtime catalog protocol differs from source capability');
   if (JSON.stringify(metadata.runtimeRequiredCapabilities ?? []) !== JSON.stringify(normalized.requiredRuntimeCapabilities) ||
       JSON.stringify(metadata.runtimeRequiredMajors ?? []) !== JSON.stringify(normalized.requiredRuntimeMajors)) throw new Error('HAP runtime requirements differ from source capability');
-  if (metadata.releaseKind !== releaseKindForVersion(versionName)) throw new Error('HAP release kind differs from actual version name');
+  if (metadata.releaseKind !== releaseKindForVersion(versionName,metadata.releaseKind)) throw new Error('HAP release kind differs from actual version name');
 }

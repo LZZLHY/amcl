@@ -4,6 +4,7 @@
  */
 import { applyNativeTheme } from '../components/AppTheme';
 import { LauncherSkillBus, SkillFields } from '../launcherskill/LauncherSkillBus';
+import { ProductBuildProfile } from 'entry/ProductBuildProfile';
 import { DistributionPolicy } from 'commons';
 /**
  * ChangelogPage.ets — 更新日志页
@@ -36,7 +37,7 @@ import { changelogTone } from '../components/SemanticColors';
 import { PreferenceManager } from 'feature_system';
 import {
   ChangelogService, ChangelogSnapshot, ChangelogRelease, ChangelogEntry,
-  UpdateChecker, AppUpdatePolicy, noteTypeLabel, noteTypeRank,
+  UpdateChecker, UpdateManifest, AppUpdatePolicy, noteTypeLabel, noteTypeRank,
   onChangelogUpdated, offChangelogUpdated,
 } from 'update';
 
@@ -65,6 +66,9 @@ struct ChangelogPage {
   @State private chips: FilterChip[] = []
   /** 已装 versionCode，用于「已是最新 / 有新版本」判定。 */
   @State private currentCode: number = 0
+  /** 日志可先于放行或包含其他产品。可更新徽标只认当前产品、实际订阅核出的清单。 */
+  @State private recommendation?: UpdateManifest = undefined;
+  private requestGeneration: number = 0;
 
   private context: common.UIAbilityContext = AppStorage.get<common.UIAbilityContext>('uiAbilityContext')!
   private prefManager: PreferenceManager = new PreferenceManager(this.context)
@@ -105,9 +109,22 @@ struct ChangelogPage {
     this.currentCode = UpdateChecker.currentVersionCode()
     onChangelogUpdated(this.onUpdated_)
     this.load_()
+    this.refreshRecommendation_()
+  }
+
+  private async refreshRecommendation_(): Promise<void> {
+    const generation=++this.requestGeneration,channel=this.prefManager.appUpdateChannel;
+    this.recommendation=undefined;
+    if(this.storeTrack || !UpdateChecker.automaticAllowed()) return;
+    try {
+      const result=await UpdateChecker.checkForUpdate(undefined,ProductBuildProfile.product,channel);
+      if (generation!==this.requestGeneration || channel!==this.prefManager.appUpdateChannel) return;
+      if (result.ok && result.manifest && !UpdateChecker.isStableReturn(result.manifest)) this.recommendation=result.manifest;
+    } catch (_) { /* 不可读取更新推荐时，日志本身仍可离线阅读。 */ }
   }
 
   aboutToDisappear() { LauncherSkillBus.unbind('changelog',this);
+    this.requestGeneration++
     offChangelogUpdated(this.onUpdated_)
   }
 
@@ -169,31 +186,30 @@ struct ChangelogPage {
   }
 
   private latestRelease_(): ChangelogRelease | null {
-    // 保留可阅读的历史预览，但正式订阅的推荐和链接只取正式记录。
-    const preview = !this.storeTrack && this.prefManager.appUpdateChannel === 'preview'
-    return this.releases.find((r: ChangelogRelease): boolean => preview || !r.prerelease) ?? null
+    const m=this.recommendation;
+    if (!m || UpdateChecker.selectedChannel(m)!==this.prefManager.appUpdateChannel) return null;
+    return this.releases.find((r: ChangelogRelease): boolean => r.tag===m.tag && r.versionCode===m.versionCode &&
+      r.versionName===m.versionName && r.prerelease===(m.prerelease===true)) ?? null;
   }
 
   private latestVersionName_(): string {
-    let latest = this.latestRelease_()
-    return latest !== null ? latest.versionName : ''
+    return this.recommendation ? UpdateChecker.targetLabel(this.recommendation) : '';
   }
 
   private hasUpdate_(): boolean {
-    let latest = this.latestRelease_()
-    if (latest === null || this.currentCode <= 0) return false
-    const installed = UpdateChecker.currentVersionName() || APP_VERSION
-    if (!AppUpdatePolicy.automaticAllowed(installed)) return false
-    // 日志页比较发布进度，不把用户可手动选择的同码降回稳定版说成有新版本。
-    if (latest.versionCode !== this.currentCode) return latest.versionCode > this.currentCode
-    return AppUpdatePolicy.compare(latest.versionName, installed) > 0 &&
-      AppUpdatePolicy.canInstall(this.currentCode, installed, latest.versionCode, latest.versionName, this.prefManager.appUpdateChannel)
+    const m=this.recommendation;
+    if (this.storeTrack || !m || !UpdateChecker.automaticAllowed() || this.currentCode<=0 ||
+        UpdateChecker.selectedChannel(m)!==this.prefManager.appUpdateChannel) return false;
+    return !UpdateChecker.isStableReturn(m) && UpdateChecker.canInstall(m,this.prefManager.appUpdateChannel);
   }
 
-  /** 无目录时页面提供发布列表，有更新时打开该条记录。两种调用沿用同一渠道检查。 */
+  /** 只打开真实推荐对应的标签；没有日志时仍提供公开发行列表。 */
   private openReleaseListOrUpdate_(): Promise<boolean> {
-    const latest = this.latestRelease_();
-    return this.openUrl_(latest === null ? APP_REPO_URL + '/releases' : latest.url || APP_REPO_URL + '/releases/latest');
+    const m=this.hasUpdate_()?this.recommendation:undefined;
+    if (DistributionPolicy.isDesktopInstaller()) {
+      return this.openUrl_(UpdateChecker.desktopDownloadPage(this.prefManager.appUpdateChannel,m));
+    }
+    return this.openUrl_(m ? APP_REPO_URL+'/releases/tag/'+encodeURIComponent(m.tag) : APP_REPO_URL+'/releases');
   }
 
   private safeToast_(message: string): void {
@@ -259,7 +275,7 @@ struct ChangelogPage {
         .fontSize(13).fontColor(this.theme.textSecondary)
         .textAlign(TextAlign.Center)
       if (!this.storeTrack) {
-        Button('去 GitHub 查看')
+        Button(DistributionPolicy.isDesktopInstaller() ? '去官网下载页' : '去 GitHub 查看')
           .type(ButtonType.Capsule).height(42)
           .fontSize(14).fontWeight(600)
           .backgroundColor(this.theme.primary).fontColor(this.theme.textOnPrimary)
@@ -286,8 +302,8 @@ struct ChangelogPage {
         Text('AMCL')
           .fontSize(16).fontWeight(700).fontColor(this.theme.textPrimary)
         Text(this.hasUpdate_()
-          ? `当前 v${APP_VERSION} → 最新 v${this.latestVersionName_()}`
-          : `当前 v${APP_VERSION} · 构建 ${this.currentCode}`)
+          ? `当前 ${UpdateChecker.currentLabel()} → ${this.latestVersionName_()}`
+          : `当前 ${UpdateChecker.currentLabel()}`)
           .fontSize(12).fontColor(this.theme.textHint)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -308,7 +324,7 @@ struct ChangelogPage {
       } else {
         Row({ space: 4 }) {
           AppIcon({ name: AppIconName.Check, iconSize: 12, color: this.theme.successText })
-          Text(this.hasUpdate_() ? '有新版本' : '已是最新')
+          Text(this.recommendation ? '已是最新' : '版本记录')
             .fontSize(11).fontWeight(600).fontColor(this.theme.successText)
         }
         .padding({ left: 9, right: 9, top: 4, bottom: 4 })
@@ -354,7 +370,7 @@ struct ChangelogPage {
       // 卡头：版本号 + 徽章 + 日期
       Row() {
         Row({ space: 8 }) {
-          Text(r.versionName)
+          Text(r.versionName + (r.prerelease ? ' · 测试版' : ' · 正式版'))
             .fontSize(17).fontWeight(700).fontColor(this.theme.textPrimary)
           if (this.isLatest_(r)) {
             Text(this.hasUpdate_() ? '可更新' : '最新')
@@ -368,8 +384,8 @@ struct ChangelogPage {
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
               .borderRadius(6)
               .backgroundColor(this.theme.bgInput)
-          } else if (r.prerelease) {
-            Text('预览')
+          } else if (r.prerelease && this.recommendation && AppUpdatePolicy.compare(r.versionName,this.recommendation.versionName)<=0 && !this.recommendation.prerelease) {
+            Text('测试已结束')
               .fontSize(10).fontWeight(600).fontColor(this.theme.textHint)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
               .borderRadius(6)

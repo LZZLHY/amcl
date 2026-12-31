@@ -124,7 +124,7 @@ export function checkDevelopmentChangelog(text) {
     }
   }
   return { ok: errors.length === 0, records: rows.length, checkedLabels: rows.filter(row => row.strict).length,
-    historicalDuplicateRows: DUPLICATE_RECORDS.length, errors };
+    highestSerial:rows.reduce((max,row)=>Math.max(max,row.id),0), historicalDuplicateRows: DUPLICATE_RECORDS.length, errors };
 }
 
 /** CLI 仅接收显式文档路径和 JSON 输出选项；读失败、未知参数均以非零退出。 */

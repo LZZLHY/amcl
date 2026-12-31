@@ -97,6 +97,7 @@ export struct AnnouncementCard {
   private required():boolean { return this.upgrade?.required(Date.now())===true; }
   private caption():string{
     if(this.upgrade!==null)return this.required()?(this.en?'Update required':'启动游戏前需要更新'):(this.en?'AMCL update':'AMCL 更新提醒');
+    if(this.item.action==='microsoftLogin')return this.en?'Microsoft account':'微软账号';
     if(this.item.theme==='star')return '★   GitHub';
     if(this.item.theme==='festival')return '✦   AMCL   ✦';
     return this.en?'From AMCL':'来自 AMCL';
@@ -108,7 +109,7 @@ export struct AnnouncementCard {
   build(){
     Column({space:14}){
       Row({space:8}){
-        AppIcon({name:this.important()?AppIconName.Warning:AppIconName.Notification,iconSize:18,
+        AppIcon({name:this.item.action==='microsoftLogin'?AppIconName.Person:(this.important()?AppIconName.Warning:AppIconName.Notification),iconSize:18,
           color:this.important()?this.theme.warningText:this.theme.actionText})
         Text(this.caption()).fontColor(this.important()?this.theme.warningText:this.theme.actionText).fontSize(14).fontWeight(FontWeight.Medium)
       }.width('100%')

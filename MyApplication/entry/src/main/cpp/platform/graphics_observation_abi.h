@@ -1,6 +1,7 @@
 #ifndef AMCL_GRAPHICS_OBSERVATION_ABI_H
 #define AMCL_GRAPHICS_OBSERVATION_ABI_H
 #include <stdint.h>
+#include "drawable_review_abi.h"
 #include "graphics_runtime_export.h"
 #define AMCL_GRAPHICS_OBSERVER_ENV "AMCL_GRAPHICS_OBSERVER_V1"
 #if defined(_WIN32)
@@ -32,6 +33,28 @@ typedef struct AmclGraphicsObserverV1 {
     void (*dispatchPresent)(const char* provider, uint64_t window, uint64_t generation);
     int (*registerPresentSink)(const char* provider, AmclGraphicsPresentSinkV1 sink);
 } AmclGraphicsObserverV1;
+
+/** 现有 V1 的大小和类型冻结。只有完整的嵌套扩展才允许装配窗口资格，
+ * 旧的纯统计入口保持计数，但在受管窗口不能授予菜单或手机正常退出资格。
+ */
+typedef struct AmclGraphicsDeliveryObserverV1 {
+    AmclGraphicsObserverV1 base;
+    uint32_t version;
+    int (*bindReview)(const AmclDrawableReviewV1* review);
+} AmclGraphicsDeliveryObserverV1;
+
+// 返回值是所属前端在当前目标锁内核对的结果。与旧的无返回通知互斥分派，
+// 并保留旧两层布局，避免向历史映像的短表末尾越界读取。
+typedef int (*AmclCheckedPresentSinkV2)(uint64_t window, uint64_t generation,
+                                       const AmclDrawableReviewV1* review, uint64_t stamp);
+typedef struct AmclGraphicsDeliveryObserverV2 {
+    AmclGraphicsDeliveryObserverV1 prior;
+    uint32_t version;
+    int (*registerCheckedSink)(const char* provider, AmclCheckedPresentSinkV2 sink);
+} AmclGraphicsDeliveryObserverV2;
+AMCL_GRAPHICS_OBSERVATION_PUBLIC int amclGraphicsRegisterCheckedPresentSinkV2(
+    const char* provider, AmclCheckedPresentSinkV2 sink);
+AMCL_GRAPHICS_OBSERVATION_PUBLIC int amclGraphicsBindReviewV1(const AmclDrawableReviewV1* review);
 AMCL_GRAPHICS_OBSERVATION_PUBLIC int amclGraphicsPublishObserverV1(void);
 AMCL_GRAPHICS_OBSERVATION_PUBLIC void amclGraphicsPresentedV1(const char* provider);
 // 返回0表示尚无公共owner；输入兼容入口此时只推进自己的屏障，不能伪造观测已就绪。

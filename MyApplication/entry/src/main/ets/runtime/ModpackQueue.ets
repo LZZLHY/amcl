@@ -120,7 +120,8 @@ export class ModpackQueue {
         !this.items_.some((item: ModpackRecoveryItem): boolean => item.id === id)) return { 'state': 'failed', 'reason': 'recoveryChanged' };
     if (method === 'dismissModpackRecovery') {
       const state = await this.dismiss(task.view, confirm);
-      return { 'state': state === 'cleanupPending' ? 'ready' : state, 'id': id };
+      // 放弃已提交与暂存目录已清完是两个事实，调用方不能从 ready 推测文件已删除。
+      return { 'state': state === 'cleanupPending' ? 'ready' : state, 'id': id, 'cleanupPending': state === 'cleanupPending' };
     }
     // 入队会同步改变状态。提交前保存原状态，提交后重新从注册中心读取，不能用旧快照判断是否受理。
     const previous = task.view.state;

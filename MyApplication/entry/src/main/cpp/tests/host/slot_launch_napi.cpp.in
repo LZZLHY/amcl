@@ -1,0 +1,91 @@
+// 原生参数接收和租约交接回归。仅测试文件夹内真实发布 LWJGL 代次，不创建 JVM。
+#include "platform/runtime_slot_store.h"
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <vector>
+
+struct JsValue {std::string text;std::vector<std::string> values;int32_t number=0;bool flag=false;};
+struct Call {std::array<JsValue,10> args;size_t count=0;};
+using napi_env=void*;
+using napi_callback_info=Call*;
+using napi_value=JsValue*;
+static constexpr int napi_ok=0;
+static int calls=0,rc=0,runtimeState=0;
+static bool expectedReturn=false,throwOnReturn=false,blocked=false;
+static std::string pending,exception;
+static JsValue response;
+#define OH_LOG_ERROR(...) ((void)0)
+static void napi_get_cb_info(napi_env,Call* info,size_t* count,JsValue** argv,void*,void*){
+    *count=std::min(*count,info->count);
+    for(size_t i=0;i<*count;++i)argv[i]=&info->args[i];
+}
+static int napi_get_value_int32(napi_env,JsValue* v,int32_t* out){*out=v->number;return 0;}
+static int napi_get_value_bool(napi_env,JsValue* v,bool* out){*out=v->flag;return 0;}
+static void napi_throw_error(napi_env,const char* name,const char*){exception=name;}
+static void mcClearGraphicsLaunchFailure(){}
+static int jvmRuntimeState(){return runtimeState;}
+namespace amcl::napi {
+bool RejectGraphicsSemanticsJvmStart(napi_env){return blocked;}
+bool ReadStringValue(napi_env,JsValue* v,std::string& out){out=v->text;return true;}
+bool ReadStringArrayValue(napi_env,JsValue* v,std::vector<std::string>& out){out=v->values;return true;}
+JsValue* MakeIntResult(napi_env,int n){response.number=n;return throwOnReturn?nullptr:&response;}
+}
+static int mcLaunchWithProfileV2(const char* files,const char* game,const char* jdk,int32_t xmx,
+    const char* mainClass,const char* cp,int argc,const char** args,int jvmc,const char** opts,int leave){
+    ++calls;
+    assert(std::string(files)=="files"&&std::string(game)=="game"&&std::string(jdk)=="25"&&xmx==2032);
+    assert(std::string(mainClass)=="Main"&&std::string(cp)=="classpath"&&argc==2&&jvmc==2);
+    assert(std::string(args[0])=="--name"&&std::string(args[1])=="a,b"&&std::string(opts[0])=="-ea"&&std::string(opts[1])=="-Dk=a,b");
+    assert(leave==int(expectedReturn));
+    if(!pending.empty()){
+        using namespace amcl::runtime;
+        assert(ReadSlotLaunch(pending).disposition==LaunchDisposition::Dispatching);
+        assert(!ReleaseSlotGeneration(pending)&&!BeginSlotLaunch(pending));
+    }
+    return rc;
+}
+
+@ENTRY@
+
+int main(int argc,char** argv){
+    assert(argc==2);
+    using namespace amcl::runtime;
+    namespace fs=std::filesystem;
+    Call input;auto& v=input.args;
+    v[0].text="files";v[1].text="game";v[2].text="25";v[3].number=2032;
+    v[4].text="Main";v[5].text="classpath";v[6].values={"--name","a,b"};v[7].values={"-ea","-Dk=a,b"};
+    input.count=8;v[8].flag=true;
+    assert(McLaunchWithProfileV2(nullptr,&input)==&response&&calls==1);
+    input.count=9;expectedReturn=true;
+    assert(McLaunchWithProfileV2(nullptr,&input)==&response&&calls==2);
+    // 槽位存储需要真实 POSIX 锁。与现有同进程夹具一致，在私有的临时目录中建立。
+    const fs::path base=fs::path(argv[1])/"dispatch";
+    assert(base.is_absolute()&&fs::create_directory(base));
+    const auto hash=std::string(64,'a');
+    const auto slot=(base/".amcl-runtime"/hash/"lwjgl-ohos").string();
+    fs::create_directory(base/".amcl-runtime");
+    std::string error;
+    const auto stage=CreateSlotStage(slot,error);assert(!stage.empty());
+    std::ofstream(stage+"/lwjgl.jar")<<"test";
+    std::ofstream(stage+"/.installed")<<"amcl.lwjgl.fixture\nmanifest="<<hash<<"\n";
+    assert(PublishSlotGeneration(stage,slot,error));assert(DiscardSlotStage(stage,error));
+    input.count=10;v[9].text="0:0";
+    assert(!McLaunchWithProfileV2(nullptr,&input)&&calls==2&&exception=="LAUNCH_LEASE");
+    for(int i=0;i<3;++i){
+        pending=AcquireSlotGeneration(slot,error);assert(!pending.empty());v[9].text=pending;
+        exception.clear();throwOnReturn=true;rc=i==0?0:-4;runtimeState=i==1?0:2;
+        assert(!McLaunchWithProfileV2(nullptr,&input)&&calls==i+3&&exception.empty());
+        const auto receipt=ReadSlotLaunch(pending);
+        assert(receipt.disposition==(i==0?LaunchDisposition::Accepted:i==1?LaunchDisposition::Rejected:LaunchDisposition::RuntimeSpent));
+        assert(receipt.result==rc&&receipt.runtime==runtimeState);
+        assert(!McLaunchWithProfileV2(nullptr,&input)&&calls==i+3&&exception=="LAUNCH_LEASE");
+        assert(ReleaseSlotGeneration(pending)==(i==1));
+    }
+    // 已接受读租约随本进程结束。由父进程在退出后回收本轮私有目录。
+    std::cout<<"PASS actual V2 entry, 8/9 arguments, lost return, rejected, spent, duplicate and real leases\n";
+}

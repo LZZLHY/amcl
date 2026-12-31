@@ -54,6 +54,7 @@ export class GameDialogRuntime {
     if (request === undefined || request.generation !== generation) return
     GameDialogRuntime.active = request
     let replied: boolean = false
+    let warned = false
     let intent: number | undefined = undefined
     let fromUser: boolean = false
     const reply = (result: number, userResponse: boolean): boolean => {
@@ -62,7 +63,15 @@ export class GameDialogRuntime {
       // 第一次真实用户选择优先于后续消失事件的兜底取消。只有Native回执成功才置完成。
       if (intent === undefined) { intent = result; fromUser = userResponse }
       try { replied = testNapi.gameDialogReply(generation, request.requestId, intent, fromUser) }
-      catch (_) { /* 原意图保留，由消失后的原Host节拍重试；不得伪记已完成。 */ }
+      catch (_) {
+        // 一次请求只提示一次。保留原意图给宿主重试，诊断失败也不能代替原生确认。
+        if (!warned) {
+          warned = true
+          try { AppLogger.warn('GameDialog', '原生游戏提示回复未确认，将保留首次选择', undefined, LOG_DOMAIN_LAUNCH) }
+          catch (_) { return false }
+        }
+        return false
+      }
       return replied
     }
     const finish = (): void => {

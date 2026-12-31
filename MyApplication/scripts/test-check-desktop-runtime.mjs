@@ -24,7 +24,9 @@ function replacePage(before, after) {
   assert.notEqual(changed, page); return changed;
 }
 const internalCall = 'await this.startMCInternal(processLaunch)';
-const enterWindow = 'const snapshot: ProductGameWindowSnapshot = await this.sessionHost.enterWindow(this.frontendLease, this.context)';
+// 游戏页从实际内容 Stage 传入窗口 ID。仍在 startMCOnce 内的真实取窗语句前插入错误启动，不能命中别处的同名调用。
+const windowCall = 'await this.sessionHost.enterWindow(this.frontendLease, this.contentWindowId_)';
+const enterWindow = 'const snapshot: ProductGameWindowSnapshot = ' + windowCall;
 const completionIssues = candidate => evaluateDesktopCompletionSources(callbacks, candidate, ability)
   .filter(issue => issue.includes('valid Window'));
 assert.deepEqual(completionIssues(replacePage(internalCall, 'await this.startMCInternal()')), []);
@@ -67,7 +69,8 @@ assert.ok(evaluateDesktopGraphicsPeerRouting(launcher, glfwCompat.replace('if (g
 assert.ok(evaluateDesktopGraphicsPeerRouting(launcher, glfwCompat, nativeGl.replace('if (api && strcmp(api, "VULKAN") == 0) return false;', 'if (false) return false;'), runtimeBootstrap).some(s=>s.includes('NativeGlRequested')));
 assert.ok(evaluateDesktopCompletionSources(callbacks.replace('window->iconifyCb = callback','/* removed */'),page,ability).some(s=>s.includes('Iconify')));
 assert.ok(evaluateDesktopCompletionSources(callbacks.replace('window->positionCb(window,facts.x,facts.y)','/* removed */'),page,ability).some(s=>s.includes('positionCb')));
-assert.ok(evaluateDesktopCompletionSources(callbacks,page.replaceAll('await this.sessionHost.enterWindow(this.frontendLease, this.context)','Promise.resolve(new ProductGameWindowSnapshot())'),ability).length);
+assert.ok(completionIssues(replacePage(windowCall, 'Promise.resolve(new ProductGameWindowSnapshot())')).length,
+  '仅替换本次启动的取窗调用后，其他页面路径的真实取窗不能代替它');
 assert.ok(evaluateDesktopCompletionSources(callbacks,page.replace('this.sessionHost.runLaunch(', 'this.otherGate.run('),ability).length);
 assert.ok(evaluateDesktopCompletionSources(callbacks,page,ability.replaceAll('testNapi.desktopGamepadFocus(false);','')).length);
 assert.ok(evaluateDesktopCompletionSources(callbacks,page,ability.replace('testNapi.desktopGamepadFocus(false, false);',

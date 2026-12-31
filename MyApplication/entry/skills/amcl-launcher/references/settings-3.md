@@ -233,7 +233,7 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 
 ### openUpdateSource
 
-打开正版发布页、系统本地HAP选择器或原先挂起的更新流程。
+打开正式发布页、本地 HAP 选择器或未完成的更新。仅 default 可用 privateTrial 定位定向测试入口，授权码和确认均由本人操作。
 
 执行参数
 
@@ -249,8 +249,12 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'openUpdateSource' --args '{"arg1":"localPackage"}')
 ```
 
+```text
+exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scripts/LauncherSkill.ets' --functionName 'openUpdateSource' --args '{"arg1":"privateTrial"}')
+```
+
 ```json
-{"type":"object","properties":{"arg1":{"type":"string","description":"更新来源","maxLength":16384,"enum":["officialReleasePage","localPackage","previousAttempt"]}},"required":["arg1"],"additionalProperties":false}
+{"type":"object","properties":{"arg1":{"type":"string","description":"更新来源","maxLength":16384,"enum":["officialReleasePage","localPackage","previousAttempt","privateTrial"]}},"required":["arg1"],"additionalProperties":false}
 ```
 
 执行返回值
@@ -269,6 +273,8 @@ exec-cli(command: ohos-arkTSScript --skillName 'amcl-launcher' --scriptPath 'scr
 - `{"reason":"browser","state":"needsUser"}`
 当请求参数为 `{"source":"previousAttempt"}` 时：
 - `{"reason":"existingUpdate","state":"needsUser"}`
+当请求参数为 `{"source":"privateTrial"}` 时：
+- `{"reason":"trialCodeInput","state":"needsUser"}`
 
 ```json
 {"type":"object","required":["state"],"properties":{"state":{"enum":["needsUser","failed","busy","unavailable","unknown"]},"reason":{"type":"string"},"reference":{"type":"string","minLength":1}},"additionalProperties":true,"allOf":[{"if":{"properties":{"state":{"const":"needsUser"}}},"then":{"required":["reason"]}},{"if":{"required":["state","reason"],"properties":{"state":{"const":"needsUser"},"reason":{"const":"systemFilePicker"}}},"then":{"required":["reference"],"properties":{}}}]}

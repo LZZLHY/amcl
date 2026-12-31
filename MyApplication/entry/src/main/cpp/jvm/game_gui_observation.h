@@ -6,6 +6,7 @@
 #ifndef AMCL_GAME_GUI_OBSERVATION_H
 #define AMCL_GAME_GUI_OBSERVATION_H
 #include "game_gui_bridge.h"
+#include "../platform/window_adoption.h"
 #include <cstdint>
 
 uint32_t amcl_game_gui_start_session(uint64_t activityId);
@@ -18,6 +19,12 @@ void amcl_read_game_gui_for_source(uint32_t source,int width,int height,const ch
 uint32_t amcl_restore_game_gui_for_source(uint32_t source,int scale,uint64_t revision);
 
 namespace amcl::gui {
+// 窗口读数归本局，不能依赖触控面板或沿用旧 GUI 缓存。单个任务只保留最后一次请求。
+bool PollClientSize(const window::ClientSizeRequest&, window::ClientSizeSample&);
+bool ClientSizeCurrent(uint64_t id);
+void CancelClientSize(uint64_t id);
+void ReportClientSize(uint64_t id, const window::ClientSizeSample&);
+void ReadClientSizeOnWorker(const window::ClientSizeRequest&);
 /** worker只拿请求副本；来源槽在JNI期间可独立退休/重用，完成只能回原source/binding。 */
 struct Request {
     uint32_t scope=0,source=0,binding=0,ticket=0;

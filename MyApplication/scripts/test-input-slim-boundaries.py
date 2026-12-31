@@ -41,6 +41,16 @@ body = body.replace('@CPP@', CPP.as_posix()).replace('@CURSOR@', '\n'.join(funct
 first=motion.index('switch (decision.route) {')
 last=motion.index('case amcl::input::ArktsPhysicalMotionRoute::LegacyMenuAbsolute:',first)
 body=body.replace('@MOTION@',motion[first:last]+'default:break;}')
+# 三个实际按钮入口与移动入口必须用同一组件像素。测试以平台样本为输入，核对真实提交结果。
+touch = (CPP/'platform/touch_input.cpp').read_text(encoding='utf-8')
+body=body.replace('@BUTTON_POSITION@',function(touch,'static void publishPhysicalMenuButtonPosition('))
+for sig,marker in [('extern "C" void OnDispatchMouseEvent(', '@NATIVE_BUTTON@'),
+                   ('extern "C" void OnDispatchTouchEvent(', '@MIRROR_BUTTON@'),
+                   ('extern "C" void ohos_route_arkui_physical_mouse_button(', '@ARK_BUTTON@')]:
+    event=function(touch,sig)
+    pos=event.index('publishPhysicalMenuButtonPosition(')
+    body=body.replace(marker,event[pos:event.index(';',pos)+1])
+body=body.replace('@MENU_MOVE@',motion[last:motion.index('case amcl::input::ArktsPhysicalMotionRoute::NativeMenuAbsoluteOwner:',last)])
 body=body.replace('@MOVE_FILTER@',function(window,'bool MouseEventFilter('))
 body=body.replace('@WATCH_STATE@',cursor[cursor.index('std::atomic<bool> g_followMovement'):cursor.index('// WindowManager_ErrorCode')])
 body = body.replace('@GAMEPAD@', '\n'.join(function(gamepad, s) for s in [

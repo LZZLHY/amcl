@@ -9,6 +9,7 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { DeveloperAuthVault, DeveloperCredential, DeveloperCredentialInvalidError } from './DeveloperAuthVault';
 import { SigningPreparationError, SigningPreparationIssue } from './SigningPreparationError';
+import { signingResultCode } from './SigningServiceResponse';
 
 export enum DeveloperAuthState {
   Missing = 'missing', Expired = 'expired', Valid = 'valid', Unavailable = 'unavailable', Cancelled = 'cancelled'
@@ -193,17 +194,22 @@ export class DeveloperAuthSession {
       if (value === null || Array.isArray(value) || typeof value !== 'object') {
         throw new SigningPreparationError(SigningPreparationIssue.Response, '签名服务返回格式异常，请重试获取签名');
       }
-      const ret = value['ret'] as Record<string, Object>;
-      if (ret !== undefined && (ret === null || Array.isArray(ret) || typeof ret !== 'object' ||
-        !Number.isSafeInteger(Number(ret['code'])))) {
+      const code = signingResultCode(value);
+      if (value['ret'] !== undefined && code === undefined) {
         throw new SigningPreparationError(SigningPreparationIssue.Response, '签名服务返回格式异常，请重试获取签名');
       }
-      if (ret !== undefined && Number(ret['code']) !== 0) {
-        const code = Number(ret['code']);
+      if (code !== undefined && code !== 0) {
         if (code === 401 || code === 10001 || code === 10002) {
           if (this.accessRevision === usedRevision) { this.accessToken = ''; this.authenticatedAt = 0; }
           throw new Error(EXPIRED_MESSAGE);
         }
+        // 对照 DevEco 自动签名错误码。配额不足不会在短时间内自行恢复，不能触发整轮自动重发或登出。
+        if (code === 205389872) throw new SigningPreparationError(SigningPreparationIssue.Quota,
+          '调试证书数量已达上限（205389872）。请在华为开发者中心确认有可用名额后重试，无需卸载 AMCL。');
+        if (code === 205389938) throw new SigningPreparationError(SigningPreparationIssue.Quota,
+          '调试 Profile 数量已达上限（205389938）。请在华为开发者中心检查调试 Profile 后重试。');
+        if (code === 205389904) throw new SigningPreparationError(SigningPreparationIssue.Permission,
+          '当前账号未开通鸿蒙开发者服务（205389904），请核对开发者资格。');
         throw new SigningPreparationError(SigningPreparationIssue.Service,
           '华为签名服务返回错误 ' + code + '，请重试获取签名');
       }

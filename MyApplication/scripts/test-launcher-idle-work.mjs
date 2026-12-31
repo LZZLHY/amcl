@@ -16,7 +16,9 @@ function fixture() {
   const component = ast.statements.find(node => node.members?.some(value => value.name?.getText(ast) === 'onPageShow'));
   const names = ['getPrefManager_', 'finishErrorSheetWait_', 'registryListener', 'onRegistryChanged_', 'onLauncherWorkVisibilityChanged_', 'onPageShow',
     'onPageHide', 'aboutToDisappear', 'unbindSettingsSkill_', 'observeExportActivities_', 'refreshStoreManager_', 'onNetBannerChange',
-    'startNetRecheck_', 'stopNetRecheck_', 'runNetCheck_', 'initNetworkCheck', 'stopRelayObservation_'];
+    'startNetRecheck_', 'stopNetRecheck_', 'runNetCheck_', 'initNetworkCheck', 'stopRelayObservation_',
+    // 返回首页会处理用户从消息页发起的登录。使用实际的可见条件和时效检查。
+    'consumeLoginNotice_', 'readyForNotice_'];
   const members = names.map(name => {
     const member = component.members.find(value => value.name?.getText(ast) === name);
     assert.ok(member, '缺少真实方法：' + name);
@@ -44,13 +46,13 @@ function fixture() {
   const module = {exports: {}};
   new Function('module', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'quickConnectivityCheck',
     'AppStorage', 'getAccountManager', 'UpdatePromptPresenter', 'DistributionPolicy', 'UpdateChecker', 'ProductBuildProfile',
-    'ProductQa', 'LauncherSkillBus', 'getGameExportCoordinator', code)(module,
+    'ProductQa', 'LauncherSkillBus', 'getGameExportCoordinator', 'existingGameSessionHost', code)(module,
     callback => { const id = ++sequence; timers.set(id, callback); return id; }, id => timers.delete(id),
     () => 1000, () => {}, () => new Promise((resolve, reject) => requests.push({resolve, reject})),
     {get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value)},
     () => ({isReady: () => false}), {owns: () => false, forget() {}},
     {isStore:()=>false},{currentVersionCode:()=>1,currentVersionName:()=> '1.0.5',hasCachedUpdate:()=>false},{product:'default'},
-    ProductQa, LauncherSkillBus, () => exportCoordinator);
+    ProductQa, LauncherSkillBus, () => exportCoordinator, () => undefined);
   const page = new module.exports();
   Object.assign(page, {launcherWorkVisible_: false, launcherWorkForeground_: false, tasksProjectionDirty_: false,
     // 本组测试模拟已经完成开屏的首页。显式提供真实生命周期前提，不能让新增初始化
@@ -79,11 +81,25 @@ function fixture() {
     // onPageShow 可见性/订阅/网络分支，不把这些新通知当作虚构的网络成功。
     'onOpenErrorSheetReq', 'onPendingToast', 'onOpenNetDiagReq', 'onDesktopLaunchError', 'onGameLayoutSyncNotice']) page[name] = () => {};
   page.refreshRecentActivities_ = () => { historyRefreshCalls++; };
-  return {page, timers, requests, exportListeners, exportState,
+  return {page, timers, requests, storage, exportListeners, exportState,
     businessCalls: () => businessCalls, historyRefreshCalls: () => historyRefreshCalls,
     emitExport(task) { exportState.task = task; for (const listener of [...exportListeners]) listener(); }};
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('后台不消费登录意图，回到前台只清理过期请求且不唤起登录', () => {
+  const {page, storage} = fixture();
+  const expired = Date.now() - 20000;
+  storage.set('amclPlayerLoginIntent', expired);
+  page.requestPlayerLogin_ = () => assert.fail('过期请求不能再次唤起登录');
+  page.onPageShow();
+  assert.equal(storage.get('amclPlayerLoginIntent'), expired);
+  page.onPageHide();
+  page.launcherWorkForeground_ = true;
+  page.onPageShow();
+  assert.equal(storage.get('amclPlayerLoginIntent'), 0);
+  page.aboutToDisappear();
+});
 
 test('真实页面/Ability可见性共同控制复检，隐藏事件保留业务且返回只投影一次', () => {
   const f = fixture(), p = f.page;

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-21T08:17:52Z",
+  "generatedAt": "2026-12-31T08:54:42Z",
   "categories": [
     "highlight",
     "added",
@@ -10,12 +10,304 @@
     "notice"
   ],
   "latest": {
-    "versionName": "1.0.9",
-    "versionCode": 1001272,
-    "tag": "v1.0.9",
-    "date": "2026-12-21"
+    "versionName": "1.0.10",
+    "versionCode": 1001349,
+    "tag": "v1.0.10",
+    "date": "2026-12-31"
   },
   "releases": [
+    {
+      "versionName": "1.0.10",
+      "versionCode": 1001349,
+      "tag": "v1.0.10",
+      "date": "2026-12-31",
+      "prerelease": false,
+      "url": "https://github.com/LZZLHY/amcl/releases/tag/v1.0.10",
+      "title": "游戏渲染修复、画面恢复与鸿蒙电脑直装",
+      "titleEn": "Rendering fixes, display recovery and direct installation on HarmonyOS PCs",
+      "zh": {
+        "entries": [
+          {
+            "type": "highlight",
+            "text": "游戏渲染与画面恢复 修复了 Minecraft 26.4.1 使用系统 OpenGL 时画面反复回跳、局部不刷新的问题。切回游戏或调整窗口后，画面和触控也能更可靠地恢复。",
+            "markdown": "**游戏渲染与画面恢复**　修复了 Minecraft 26.4.1 使用系统 OpenGL 时画面反复回跳、局部不刷新的问题。切回游戏或调整窗口后，画面和触控也能更可靠地恢复。",
+            "details": [
+              "转动视角时，场景和手持物可能一起跳回之前的位置。有时上半屏已经更新，底部却还停在上一帧。本次分别修正了这两种显示异常。"
+            ]
+          },
+          {
+            "type": "highlight",
+            "text": "鸿蒙电脑直装 支持本地安装的鸿蒙电脑可直接安装已签名的 .app 包。后续更新会打开官网对应版本，下载后在系统安装界面确认即可。 #51",
+            "markdown": "**鸿蒙电脑直装**　支持本地安装的鸿蒙电脑可直接安装已签名的 `.app` 包。后续更新会打开官网对应版本，下载后在系统安装界面确认即可。 [#51](https://github.com/LZZLHY/amcl/issues/51)",
+            "details": [
+              "直装包与自行签名的 HAP 可能使用不同的签名，系统可能拒绝直接覆盖。"
+            ]
+          },
+          {
+            "type": "added",
+            "text": "画面帮助 画面停住或点击错位时，可从恢复提示或游戏设置打开「画面帮助」，重新检查画面、长按复制状态，或确认后结束本局。",
+            "markdown": "**画面帮助**　画面停住或点击错位时，可从恢复提示或游戏设置打开「画面帮助」，重新检查画面、长按复制状态，或确认后结束本局。",
+            "details": [
+              "「重新检查画面」不会更改渲染比例。若仍无法操作，可选择「结束当前游戏」并再次确认。未保存的进度可能丢失，能操作时请优先在游戏内保存并退出。"
+            ]
+          },
+          {
+            "type": "added",
+            "text": "应用内更新 通用 HAP 可直接在设备上签名和校验更新包，无需先安装游戏 JDK。运行 Minecraft 仍需对应的 JDK。",
+            "markdown": "**应用内更新**　通用 HAP 可直接在设备上签名和校验更新包，无需先安装游戏 JDK。运行 Minecraft 仍需对应的 JDK。"
+          },
+          {
+            "type": "improved",
+            "text": "切回游戏或调整窗口后，AMCL 会等新画面就绪再恢复点击，避免切换前的触摸误操作当前菜单。"
+          },
+          {
+            "type": "improved",
+            "text": "调整渲染比例后，「游戏分辨率」会直接显示实际画布尺寸。若调整失败，面板会提示恢复结果或建议重启。",
+            "details": [
+              "调整后不必再退出面板重新查看。画面还未确认时，面板不再把上一次的尺寸显示为已生效。"
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "在电脑上退出全屏、调整窗口或跨屏移动时，会重新核对窗口大小和所在屏幕。"
+          },
+          {
+            "type": "improved",
+            "text": "启动日志会区分启动失败和游玩中的渲染异常，记录本局的画面恢复结果。"
+          },
+          {
+            "type": "improved",
+            "text": "JDK 和通用更新包默认优先从官网下载，失败后可转到 GitHub 获取同一文件。保留手动选择的下载来源。"
+          },
+          {
+            "type": "improved",
+            "text": "更新时会区分等待系统信任、连接被拒和证书名额不足。超时后可重试，并尽量复用已校验的安装包。",
+            "details": [
+              "同一次更新会复用仍有效的连接，减少重复的信任提示。证书申请中断后，会先查询原申请。可在活动记录中查看和分享失败阶段。"
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "开启「接收测试版」后，测试结束时会收到正式版，下一轮仍会收到测试版。关闭后可等待下一正式版或手动返回可用的正式版。",
+            "details": [
+              "从 1.0.11 起，第四段表示距上次正式版的开发流水差。例如 1.0.11.10 表示流水增加了 10。测试版与正式版同号时会分别标明。确认可以跨版升级时，会直接推荐新一轮测试版。"
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "微软登录支持「复制并打开微软登录页」。登录同一玩家会更新原记录，选错玩家不会覆盖原账号。",
+            "details": [
+              "登录码过期后可重新获取。使用微软账号启动游戏时，会在线核对 Java 版许可和玩家档案。离线账号和第三方皮肤站仍可从原入口选择，继续使用各自的角色与外观。"
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "修复了 26.4.1 使用系统 OpenGL 时，纹理清除不完整、局部绘制越界和读取位置偏移的问题。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复了切回前台或切换显示模式后，游戏仍显示旧画面或画面已恢复却无法操作的问题。",
+            "details": [
+              "即使窗口大小没有变化，切回游戏时也会重新核对画面。新窗口需要重新绘制，避免沿用上一次的内容。"
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "修复了 26.4.1 启动时窗口尺寸变化导致的菜单点击偏移，以及部分鼠标能高亮按钮却点不开的问题。 #52",
+            "markdown": "修复了 26.4.1 启动时窗口尺寸变化导致的菜单点击偏移，以及部分鼠标能高亮按钮却点不开的问题。 [#52](https://github.com/LZZLHY/amcl/issues/52)",
+            "details": [
+              "游戏窗口与菜单坐标尚未同步时，AMCL 会暂时停止接收菜单点击。原反馈设备上的表现仍待复核。"
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "修复了切换页面或替换同名实例后，可能沿用旧启动状态或重复尝试恢复的问题。"
+          },
+          {
+            "type": "fixed",
+            "text": "迁移时遇到文件变动或目标冲突会保留双方数据。确认新位置保存成功后才提示迁移完成。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复了布局导出不完整却显示成功的问题。旧版 Forge 的启动画面配置暂时不可读时，会保留原配置。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复了多来源搜索时不同项目被合并、结果提前结束或超时后漏掉整页结果的问题。"
+          },
+          {
+            "type": "fixed",
+            "text": "修复了安装结果迟到或授权中断后，更新状态显示不准确的问题。电脑直装版不会再接手旧的 HAP 签装任务。"
+          },
+          {
+            "type": "fixed",
+            "text": "账号管理会重试读取暂时不可用的微软账号。确认原密钥丢失后，可单独移除失效记录，保留已重新登录的账号和游戏存档。"
+          },
+          {
+            "type": "notice",
+            "text": "1.0.9 用户请手动侧载 1.0.9 的应用内更新仍有问题。请下载本版通用 HAP，沿用原签名覆盖安装，切勿先卸载，以免丢失本机数据。",
+            "markdown": "**1.0.9 用户请手动侧载**　1.0.9 的应用内更新仍有问题。请下载本版通用 HAP，沿用原签名覆盖安装，切勿先卸载，以免丢失本机数据。",
+            "details": [
+              "可参考[手机和平板签装教程](https://amcl.lovedhy.cn/docs/install-haplink)或[电脑辅助签装教程](https://amcl.lovedhy.cn/docs/install-hokit)。"
+            ]
+          },
+          {
+            "type": "notice",
+            "text": "版本过渡 请先升级至 1.0.10，再接收后续四段版本。电脑上已有自签版的用户建议继续使用通用 HAP。",
+            "markdown": "**版本过渡**　请先升级至 1.0.10，再接收后续四段版本。电脑上已有自签版的用户建议继续使用通用 HAP。"
+          },
+          {
+            "type": "notice",
+            "text": "微软账号 部分旧账号需要重新登录。请在浏览器中用原账号完成授权。本版授权页显示的应用名称为 Axe Launcher。",
+            "markdown": "**微软账号**　部分旧账号需要重新登录。请在浏览器中用原账号完成授权。本版授权页显示的应用名称为 **Axe Launcher**。",
+            "details": [
+              "选择「稍后」后，可从消息中心或账号管理继续。提醒日期仅作建议。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "entries": [
+          {
+            "type": "highlight",
+            "text": "Rendering and display recovery Fixed recurring old frames and partial screen updates with system OpenGL in Minecraft 26.4.1. The display and touch controls also recover more reliably when you return to the game or resize its window.",
+            "markdown": "**Rendering and display recovery**　Fixed recurring old frames and partial screen updates with system OpenGL in Minecraft 26.4.1. The display and touch controls also recover more reliably when you return to the game or resize its window.",
+            "details": [
+              "When you turned the camera, the scenery and the item in your hand could jump back together. In other cases, the top of the screen updated while the bottom still showed the previous frame."
+            ]
+          },
+          {
+            "type": "highlight",
+            "text": "Direct installation on HarmonyOS PCs On PCs that support local installation, you can install the signed .app package directly. For updates, AMCL opens the matching release page. Download the file and confirm installation in the system installer. #51",
+            "markdown": "**Direct installation on HarmonyOS PCs**　On PCs that support local installation, you can install the signed `.app` package directly. For updates, AMCL opens the matching release page. Download the file and confirm installation in the system installer. [#51](https://github.com/LZZLHY/amcl/issues/51)",
+            "details": [
+              "The system may reject an in-place switch from a self-signed HAP to a PC installer signed with a different certificate."
+            ]
+          },
+          {
+            "type": "added",
+            "text": "Display Help If the picture freezes or clicks land in the wrong place, open Display Help from the recovery prompt or game settings. Recheck the display, press and hold the status to copy it, or confirm that you want to end the session.",
+            "markdown": "**Display Help**　If the picture freezes or clicks land in the wrong place, open Display Help from the recovery prompt or game settings. Recheck the display, press and hold the status to copy it, or confirm that you want to end the session.",
+            "details": [
+              "Rechecking keeps your current render scale. If the game still does not respond, select End Current Game and confirm. Unsaved progress may be lost. Save and quit in the game whenever possible."
+            ]
+          },
+          {
+            "type": "added",
+            "text": "In-app updates The universal HAP can sign and verify updates on your device without first installing a game JDK. Minecraft still needs a compatible JDK.",
+            "markdown": "**In-app updates**　The universal HAP can sign and verify updates on your device without first installing a game JDK. Minecraft still needs a compatible JDK."
+          },
+          {
+            "type": "improved",
+            "text": "After you return to the game or resize its window, AMCL waits for the new picture before accepting clicks. A touch from before the switch can no longer activate a menu item on the new screen."
+          },
+          {
+            "type": "improved",
+            "text": "After you change the render scale, the Game Resolution panel updates the actual canvas size immediately. If the change fails, the panel reports the recovery result or prompts you to restart.",
+            "details": [
+              "You no longer need to reopen the panel. While a change is pending, the panel no longer presents the previous dimensions as the confirmed result."
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "On PCs, AMCL rechecks the window size and display when you leave full screen, resize the window or move it to another monitor."
+          },
+          {
+            "type": "improved",
+            "text": "The launch log distinguishes startup failures from rendering problems during play and records the outcome of display recovery attempts."
+          },
+          {
+            "type": "improved",
+            "text": "By default, AMCL tries the official website first for JDKs and universal updates. If a download fails, it can fetch the same file from GitHub. Existing download preferences are preserved."
+          },
+          {
+            "type": "improved",
+            "text": "Updates distinguish pending system approval, refused connections and certificate limits. If the wait times out, you can retry and reuse verified downloads when available.",
+            "details": [
+              "AMCL reuses a valid connection during an update to reduce repeated trust prompts. It checks earlier certificate requests before retrying. You can view and share the failed step from the activity record."
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "Preview subscribers receive the stable release when testing ends and stay subscribed for the next cycle. After opting out, you can wait for the next stable release or manually return to an available stable build.",
+            "details": [
+              "Starting with 1.0.11, the fourth part shows how far the build number has advanced since the last stable release. For example, 1.0.11.10 means it has advanced by 10. Preview and stable builds have separate labels even if the numbers match. AMCL offers a direct upgrade to the next preview when that path has been verified."
+            ]
+          },
+          {
+            "type": "improved",
+            "text": "Microsoft sign-in lets you copy the code and open the sign-in page in one step. Signing in as the same player updates the existing record. Choosing a different player leaves it intact.",
+            "details": [
+              "Request a new code if yours expires. When you start a game with a Microsoft account, AMCL checks Java Edition ownership and the player profile online. Offline accounts and third-party skin services remain available with their own characters and appearances."
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed incomplete texture clears, drawing outside the intended region and misaligned texture reads with system OpenGL in 26.4.1."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed cases where the game kept showing an old frame or stopped responding to input after returning to the foreground or changing display modes.",
+            "details": [
+              "AMCL rechecks the picture even when the window size stays the same. A recreated window now waits for a fresh frame."
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed misaligned menu clicks after a window size change during startup in 26.4.1. Also fixed cases where the pointer highlighted a button but clicking did nothing. #52",
+            "markdown": "Fixed misaligned menu clicks after a window size change during startup in 26.4.1. Also fixed cases where the pointer highlighted a button but clicking did nothing. [#52](https://github.com/LZZLHY/amcl/issues/52)",
+            "details": [
+              "AMCL briefly pauses menu clicks while the game window and menu coordinates are being synchronized. Verification on the originally reported device is still pending."
+            ]
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed cases where switching pages or replacing an instance with another of the same name could reuse stale launch information or trigger an extra recovery attempt."
+          },
+          {
+            "type": "fixed",
+            "text": "Game data migration keeps both copies if files change during the move or conflict at the destination. AMCL reports success only after confirming that the new storage location was saved."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed incomplete layout exports being reported as successful. Legacy Forge splash settings are preserved if the original file is temporarily unreadable."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed distinct projects being merged, results ending too early and entire pages being skipped after a timeout when searching multiple sources."
+          },
+          {
+            "type": "fixed",
+            "text": "Fixed incorrect update status after delayed installation results or interrupted authorization. The PC installer edition also ignores old HAP signing tasks."
+          },
+          {
+            "type": "fixed",
+            "text": "Account management retries temporarily unavailable Microsoft accounts. If the original key is confirmed missing, you can remove the unusable record while keeping your new sign-in and saved worlds."
+          },
+          {
+            "type": "notice",
+            "text": "If you use 1.0.9, sideload this update manually. The in-app updater in 1.0.9 still has known issues. Download the universal HAP and install it over your existing copy using the original signing identity. Uninstalling first can erase local data.",
+            "markdown": "**If you use 1.0.9, sideload this update manually.**　The in-app updater in 1.0.9 still has known issues. Download the universal HAP and install it over your existing copy using the original signing identity. Uninstalling first can erase local data.",
+            "details": [
+              "See the [phone and tablet guide](https://amcl.lovedhy.cn/docs/install-haplink-en) or the [PC-assisted signing guide](https://amcl.lovedhy.cn/docs/install-hokit-en)."
+            ]
+          },
+          {
+            "type": "notice",
+            "text": "Version transition Install 1.0.10 before moving to a four-part version. On PCs with a self-signed installation, we recommend keeping the universal HAP.",
+            "markdown": "**Version transition**　Install 1.0.10 before moving to a four-part version. On PCs with a self-signed installation, we recommend keeping the universal HAP."
+          },
+          {
+            "type": "notice",
+            "text": "Microsoft accounts Some existing accounts will need to sign in again. Use your original account to authorize access in your browser. The consent page for this build displays Axe Launcher.",
+            "markdown": "**Microsoft accounts**　Some existing accounts will need to sign in again. Use your original account to authorize access in your browser. The consent page for this build displays **Axe Launcher**.",
+            "details": [
+              "If you select Later, you can return through Messages or account management. The reminder date is a suggestion."
+            ]
+          }
+        ]
+      }
+    },
     {
       "versionName": "1.0.9",
       "versionCode": 1001272,
@@ -195,6 +487,11 @@
             "type": "fixed",
             "text": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 #9",
             "markdown": "修正下载源检测、更新提示和通知偏好保存异常，改善音频中断后的恢复。 [#9](https://github.com/LZZLHY/amcl/issues/9)"
+          },
+          {
+            "type": "notice",
+            "text": "如应用内更新失败，请改用手动侧载。 请沿用原签名覆盖安装，不要先卸载 AMCL。",
+            "markdown": "**如应用内更新失败，请改用[手动侧载](https://amcl.lovedhy.cn/docs/install-hokit)。** 请沿用原签名覆盖安装，不要先卸载 AMCL。"
           }
         ]
       },
@@ -368,6 +665,11 @@
             "type": "fixed",
             "text": "Corrected download source checks, update prompts and notification preferences. Improved recovery after audio interruptions. #9",
             "markdown": "Corrected download source checks, update prompts and notification preferences. Improved recovery after audio interruptions. [#9](https://github.com/LZZLHY/amcl/issues/9)"
+          },
+          {
+            "type": "notice",
+            "text": "If the in-app update fails, sideload the update. Use the same signing identity as before and install over the existing app. Do not uninstall AMCL first.",
+            "markdown": "**If the in-app update fails, [sideload the update](https://amcl.lovedhy.cn/docs/install-hokit-en).** Use the same signing identity as before and install over the existing app. Do not uninstall AMCL first."
           }
         ]
       }

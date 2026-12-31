@@ -1,5 +1,6 @@
 /** 执行真实 Adapter，故障注入证明一个可选 profile 的失败不会终止其他候选的准备。 */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { makePureEtsLoader } from './lib/load-pure-ets.mjs';
 
 const pure = makePureEtsLoader();
@@ -33,7 +34,7 @@ function goodEvidence(profileId, requirementId, provider) {
 
 /** 每组独立加载生产模块，避免模块缓存或上组假证据影响当前故障。 */
 function adapter(probe, failOptionalManifest = false, options = {}) {
-  let parses = 0;
+  let optionalReads = 0;
   const calls = [];
   const manifestPaths = [];
   const warnings = [];
@@ -47,24 +48,30 @@ function adapter(probe, failOptionalManifest = false, options = {}) {
       return probe(id, requirement, provider);
     },
   };
-  const load = makePureEtsLoader({ launch,
+  const dependencies = { launch: { ...launch },
     feature_core: { VersionParser: { parse: manifestPath => {
       manifestPaths.push(manifestPath);
-      if (++parses === 2 && failOptionalManifest) throw new Error('optional manifest query failed');
-      return manifest;
-    }, detectVanillaVersion: () => realVersion }, computeFileSha1: async path => {
+      return options.readManifest?.() ?? manifest;
+    }, detectVanillaVersion: () => {
+      // 候选共用已经取得的清单。模拟一个候选的内容身份查询失败，下一候选仍能独立取证。
+      if (++optionalReads === 1 && failOptionalManifest) throw new Error('optional manifest query failed');
+      return options.detect?.() ?? realVersion;
+    } }, computeFileSha1: async path => {
       hashPaths.push(path);
       if (options.hashFails) throw Error('unreadable client');
       return options.clientSha1 ?? '';
     } },
-    mods: { resolveInstalledMcVersion: () => realVersion },
+    mods: options.resolver ?? { resolveInstalledGameId: () => realVersion },
     commons: { ...constants, AppLogger: { warn: (...args) => warnings.push(args) } },
     'libentry.so': { default: native }, '@ohos.deviceInfo': { default: { deviceType: 'tablet', sdkApiVersion: 24 } },
     '@kit.CoreFileKit': { fileIo: { accessSync: () => true } },
     // 本用例的设备边界没有driverIdentity，因此生产历史作用域明确跳过；真实身份/字节链另测。
     '@kit.CryptoArchitectureKit': { cryptoFramework: {} }, feature_system: { PreferenceManager: class {} },
     '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: bytes => new TextDecoder().decode(bytes) }) } } },
-  });
+  };
+  dependencies.commons.evidenceTextDigest = value => createHash('sha256').update(value).digest('hex');
+  Object.assign(dependencies.launch, makePureEtsLoader(dependencies)('launch/src/main/ets/GraphicsInstallation.ets'));
+  const load = makePureEtsLoader(dependencies);
   return { api: load('entry/src/main/ets/runtime/GraphicsCapabilityAdapter.ets'), calls, manifestPaths, warnings, hashPaths };
 }
 
@@ -84,6 +91,7 @@ for (const instanceId of ['26.3', 'MyVulkanInstance', '中文整合包']) {
   assert.deepEqual(withMinecraftGraphicsBackend([], minecraftGraphicsBackendForApi(facts.realMcVersion, plan.apiFamily)),
     ['--graphicsBackend', 'VULKAN']);
   assert.equal(fixture.calls.length, 2, '整条启动准备链只执行一轮候选探针');
+  assert.equal(fixture.manifestPaths.length, 2, '两个候选共用初始清单，结束后统一复核一次');
 }
 
 for (const failure of ['throw', 'invalid-json', 'null']) {
@@ -167,3 +175,32 @@ for (const variant of [
   } finally { Object.assign(manifest, saved); }
 }
 console.log('Minecraft 26.4 adapter PASS: exact client audit, renamed/modded instances and unaudited version rejection');
+
+// 用真实同名版本缓存和启动解析器。模拟文件变化，既不要求列表重扫，也不借用前一次版本证据。
+{
+  let version = '26.4.1';
+  const resolver = makePureEtsLoader({
+    '@kit.CoreFileKit': {}, feature_core: { safeBaseName: name => name }, './VersionIdUtils': {},
+    './ModpackSnapshot': { readModpackSnapshot: () => ({ gameVersion: version }) },
+  })('mods/src/main/ets/InstalledLoaderResolver.ets');
+  const current = { id: 'same-name', inheritsFrom: '', mainClass: 'Main', clientSha1: '', libraries: [
+    'org/lwjgl/lwjgl/3.4.2/lwjgl.jar', 'org/lwjgl/lwjgl-sdl/3.4.2/sdl.jar', 'org/lwjgl/lwjgl-opengl/3.4.2/opengl.jar'] };
+  const options = { resolver, readManifest: () => structuredClone(current), detect: () => version };
+  const fixture = adapter(goodEvidence, false, options);
+  const prepare = app => app.prepareGraphicsProfileInput(context, '/mc', 'same-name', 'mobilegl', false, true);
+  assert.equal(resolver.resolveInstalledGameId('/mc','same-name'), version);
+  const before = await prepare(fixture.api);
+  version = '26.4-pre-1';
+  const after = await prepare(fixture.api);
+  assert.equal(after.realMcVersion, version);
+  assert.equal(after.capabilityResults.find(value => value.evidenceProfileId==='mobilegl').gameVersion, version);
+  assert.equal(resolveGraphicsPlan(after).profile, 'mobilegl');
+  assert.notEqual(before.installationRevision, after.installationRevision);
+  // 已经发起的可选探测期间替换同版本清单。结果不能贴给新安装，即使两者都用 SDL。
+  const raced = adapter((...args) => { current.libraries.push('new-loader.jar'); return goodEvidence(...args); },false,options);
+  await assert.rejects(prepare(raced.api), /游戏实例在图形准备期间发生变化/);
+  const reread = await prepare(fixture.api);
+  assert.notEqual(after.installationRevision, reread.installationRevision);
+  assert.equal(reread.installationRevision.length, 64);
+  console.log('PASS fresh installed identity, renamed replacement, mutation across asynchronous capability preparation');
+}

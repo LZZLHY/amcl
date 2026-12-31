@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PRODUCT_ROOT, productDefinition, parseJson5 } from './product-contract.mjs';
 import { assertRuntimeHostMirror, releaseKindForVersion } from './runtime-host-contract.mjs';
+import { sourceRelease } from './app-release-version.mjs';
 import { diagnosticProfile } from './diagnostic-profile.mjs';
 import { graphicsArtifactManifest } from './graphics-artifact-manifest.mjs';
 import { execFileSync } from 'node:child_process';
@@ -28,8 +29,12 @@ const runtimeHostProtocols = host.supportedProtocols, runtimePlanProtocol = host
 // 当前解析器与发行门使用独立目录协议，v1旧端供给不再被新App的v2要求挤掉。
 const runtimeCatalogProtocol = host.runtimeCatalogProtocol;
 const runtimeRequiredCapabilities = host.requiredRuntimeCapabilities, runtimeRequiredMajors = host.requiredRuntimeMajors;
-const releaseKind = releaseKindForVersion(app.versionName);
+const declared = sourceRelease();
+const releaseKind = releaseKindForVersion(app.versionName,declared.releaseKind);
+if (declared.releaseKind!==releaseKind) throw Error('发行类型与包内版本不一致');
 writeFileSync(resolve(rawRoot, 'product-profile.json'), JSON.stringify({ schemaVersion: 1, ...definition, build,
+  // 联测能力由打包产品决定，不因调试构建、路由参数或测试码而向其他产品开放。
+  ...(definition.name === 'default' ? {updateTrialProtocol:1} : {}),
   sourceRevision, releaseKind, runtimeHostProtocols, runtimePlanProtocol, runtimeCatalogProtocol, runtimeRequiredCapabilities, runtimeRequiredMajors }, null, 2) + '\n');
 writeFileSync(resolve(rawRoot, 'graphics-manifest.json'), JSON.stringify(graphicsArtifactManifest(definition.name), null, 2) + '\n');
 console.log(`[product-artifact] ${definition.name}: ${definition.family}/${definition.channel}`);

@@ -122,6 +122,16 @@ using SurfaceInputGateState = amcl::input::surface_gate::State;
 
 static std::recursive_mutex s_surfaceInputGateMutex;
 static SurfaceInputGateState s_surfaceInputGate;
+// 坐标采用和物理 surface 生命周期分开。滚轮资格也可能从 gate 外查询。
+static std::atomic<bool> s_menuGeometryBlocked{false};
+extern "C" bool ohos_menu_geometry_blocked(void) {
+    return s_menuGeometryBlocked.load(std::memory_order_acquire);
+}
+// 变化来自呈现线程时，可能早于下一次 ArkUI 心跳。触点和捕获在原 gate 内直接复核。
+static const AmclDrawableReviewV1* s_drawableReview = nullptr;
+static bool hasLiveInputMappingLocked() {
+    return !s_drawableReview || amclReviewOpen(s_drawableReview->read());
+}
 static uint64_t s_surfaceFocusEntryCount = 0u;
 static uint64_t s_surfaceBlurEntryCount = 0u;
 static uint64_t s_surfaceFocusGateRejectCount = 0u;
@@ -139,18 +149,8 @@ static std::atomic<uint64_t> s_surfaceGateClockFailureCount{0u};
 // "它到底在不在锁内"这个问题）。
 static std::atomic<bool> s_surfaceGateRetiredLowWarned{false};
 
-// ⚠️ **返回 `UINT64_MAX` 表示失败，而这个失败此前完全无声**（2026-09-01 补日志）。
-//
-// 后果必须写清，因为它**不是**"gate 不激活"这么直白：`Activate` 只检查
-// `notBeforeEventTimestampNs != 0`，所以 `UINT64_MAX` 会被接受 ⇒ gate 正常激活、
-// legacy 平面照常工作，而 `AcceptEventTimestamp` 的 `eventTimestampNs > UINT64_MAX`
-// **恒假** ⇒ **typed 绝对路由对该 publication 永久静默拒绝**，直到下一次 surface 更替。
-//
-// ⚠️ **刻意不改控制流**（不让 `Activate` 拒绝 `UINT64_MAX`）：那会让整个 gate 不激活，
-// 于是**每一条**输入都被 `GATE_REJECTED` 掉 —— 用一个"输入全死"换掉一个"菜单绝对坐标
-// 在 typed 下不工作"，方向是错的。所以这里只补观测面。
-// （当前 bit14 未授权 ⇒ typed 绝对路由本就不可达 ⇒ 这条失败今天没有行为后果；
-//  但它属于"依赖某条路径还没被打开"的无害结论，按规范 §九 的纪律必须写成待爆而不是无害。）
+// 平台事件时间戳和当前恢复边界使用单调时钟的纳秒值。失败不能以出队时间冒充原始采样时间。
+// 指针身份仍可用于销毁和释放。时钟恢复后先建立新下界，下一次真实新事件才能进入。
 static uint64_t currentMonotonicTimestampNsOrFailClosed() {
     struct timespec now = {};
     const auto failClosed = [](const char* reason) -> uint64_t {
@@ -159,8 +159,7 @@ static uint64_t currentMonotonicTimestampNsOrFailClosed() {
         if (firstOrPowerOfTwo(count)) {
             AMCL_LOG_E(LOG_TAG,
                 "AMCL_SURFGATE monotonic clock unusable reason=%{public}s "
-                "count=%{public}llu -- the typed absolute route will silently "
-                "reject every sample for this publication (legacy is unaffected)",
+                "count=%{public}llu -- timestamped input suspended until a new clock boundary",
                 reason, static_cast<unsigned long long>(count));
         }
         return UINT64_MAX;
@@ -225,9 +224,15 @@ extern "C" void ohos_surface_input_gate_unlock(void) {
     s_surfaceInputGateMutex.unlock();
 }
 
+extern "C" void ohos_surface_input_gate_bind_review(const AmclDrawableReviewV1* review) {
+    std::lock_guard<std::recursive_mutex> lock(s_surfaceInputGateMutex);
+    if (amclReviewValid(review)) s_drawableReview = review;
+}
 extern "C" void ohos_surface_input_gate_set_geometry_pending(bool pending) {
     std::lock_guard<std::recursive_mutex> lock(s_surfaceInputGateMutex);
-    s_surfaceInputGate.geometryPending = pending;
+    const bool resume = s_surfaceInputGate.geometryPending && !pending;
+    amcl::input::surface_gate::SetGeometryPaused(s_surfaceInputGate, pending,
+        resume ? currentMonotonicTimestampNsOrFailClosed() : 0u);
 }
 
 extern "C" uint64_t ohos_surface_input_gate_accept(
@@ -274,7 +279,7 @@ extern "C" void ohos_surface_input_gate_log_focus_edge(
 
 extern "C" uint64_t ohos_surface_input_gate_begin_current_transaction(void) {
     s_surfaceInputGateMutex.lock();
-    const auto generation = amcl::input::surface_gate::CurrentInputGeneration(s_surfaceInputGate);
+    const auto generation = hasLiveInputMappingLocked() ? amcl::input::surface_gate::CurrentInputGeneration(s_surfaceInputGate) : 0u;
     if (generation == 0) {
         s_surfaceInputGateMutex.unlock();
     }
@@ -284,6 +289,20 @@ extern "C" uint64_t ohos_surface_input_gate_begin_current_transaction(void) {
 extern "C" void ohos_surface_input_gate_end_current_transaction(uint64_t token) {
     if (token == 0) return;
     s_surfaceInputGateMutex.unlock();
+}
+
+extern "C" const char* ohos_surface_input_gate_refusal(OH_NativeXComponent* component, void* window) {
+    std::lock_guard<std::recursive_mutex> lock(s_surfaceInputGateMutex);
+    using namespace amcl::input::surface_gate;
+    switch (InspectCreation(s_surfaceInputGate, component, window)) {
+        case Admission::New: return nullptr;
+        case Admission::Current: return "surface-create-duplicate";
+        case Admission::Retired: return "surface-identity-retired";
+        case Admission::Exhausted:
+            noteSurfaceGateRetiredCapacityLocked();
+            return "surface-identity-exhausted";
+        default: return "surface-create-malformed";
+    }
 }
 
 extern "C" uint64_t ohos_surface_input_gate_publish_transaction(
@@ -387,7 +406,7 @@ public:
                                   bool requireWindow)
         : acceptedGeneration_(0) {
         ohos_surface_input_gate_lock();
-        if (s_surfaceInputGate.geometryPending) return;
+        if (s_surfaceInputGate.geometryPending || !hasLiveInputMappingLocked()) return;
         acceptedGeneration_ = requireWindow
             ? ohos_surface_input_gate_accept(component, window)
             : ohos_surface_input_gate_accept_component(component);
@@ -400,6 +419,13 @@ public:
     bool accepted() const { return acceptedGeneration_ != 0; }
     uint64_t generation() const { return acceptedGeneration_; }
     bool acceptsEventTimestamp(int64_t eventTimestampNs) const {
+        // 异常时钟只重设本次已接收的同一窗口。已排队事件不能为自己选择新的有效起点。
+        if (s_surfaceInputGate.notBeforeEventTimestampNs == UINT64_MAX) {
+            const uint64_t now = currentMonotonicTimestampNsOrFailClosed();
+            if (now != UINT64_MAX && acceptedGeneration_ == s_surfaceInputGate.publicationGeneration)
+                s_surfaceInputGate.notBeforeEventTimestampNs = now;
+            return false;
+        }
         return amcl::input::surface_gate::AcceptEventTimestamp(
             s_surfaceInputGate, acceptedGeneration_, eventTimestampNs);
     }
@@ -1586,6 +1612,8 @@ static bool useDesktopPhysicalButtonPolicy() {
 // 全部按钮经策略层按原设备/通道配对。左键可能由三个入口上报，因此额外区分拒收成因。
 static bool acceptPhysicalButtonEdge(AmclInputChannel channel,
         uint64_t deviceId, uint32_t nativeButton, bool press, uint64_t eventTimeNs) {
+    // 先拒绝再认领，避免被拦截的首击占住后续真实边沿。已有 UP 仍找原 owner。
+    if (press && ohos_menu_geometry_blocked() && !isGrabbedMode()) return false;
     const bool accepted = press
         ? amcl_input_policy_button_begin(channel, deviceId, nativeButton, eventTimeNs, useDesktopPhysicalButtonPolicy())
         : amcl_input_policy_button_end(channel, deviceId, nativeButton, eventTimeNs);
@@ -1619,14 +1647,14 @@ static AmclLegacyPhysicalOutcome routePhysicalButtonEventChecked(
     uint64_t deviceId, uint32_t nativeButton, int mappedButton,
     int action, int* routedMappedButton);
 
-/** 已认领的菜单边沿先排入自身落点。调用方持有同一 surface 与 grab 事务，
- * 因此其他平台坐标/翻转不能插入两个写点；消费者使用同一个交互序号归并。 */
+/** 只有已认领按键的通道可以提交当前位置。移动设备同样可能在改窗后没有 MOVE，
+ * 不能让静止首击使用旧光标。相对模式、独立的 typed 绝对批次仍由原所有者处理。 */
 static void publishPhysicalMenuButtonPosition(
         const amcl::input::AuthoritativeGrabInputTransaction& mode,
-        double x, double y, double localToPx) {
-    if (!useDesktopPhysicalButtonPolicy() || !mode || mode.grabbed() ||
+        amcl::input::MenuPointPx point) {
+    if (!mode || mode.grabbed() ||
             amcl::input::PlatformInputNativeAbsoluteRouteUsesTyped()) return;
-    (void)ohos_send_cursor_pos_checked(x * localToPx, y * localToPx);
+    (void)ohos_send_cursor_pos_checked(point.x, point.y);
 }
 
 static void recordInvalidPhysicalWheel(const char* reason) {
@@ -3676,10 +3704,25 @@ extern "C" void OnDispatchTouchEvent(OH_NativeXComponent* component, void* windo
     int32_t ret = OH_NativeXComponent_GetTouchEvent(component, window, &touchEvent);
     if (ret != 0) return;
 
+    // XComponent 的包可能早于本次恢复，直到恢复后才进入回调。先拒绝过期包再处理
+    // 按下、镜像、滚轮或任何手势。过期的 UP 也不能解除复用了同一指号的新动作。
+    const bool cleanupOnly = !gate.acceptsEventTimestamp(touchEvent.timeStamp);
+    if (cleanupOnly) {
+        if (touchEvent.timeStamp > 0 ||
+            (touchEvent.type != OH_NATIVEXCOMPONENT_UP && touchEvent.type != OH_NATIVEXCOMPONENT_CANCEL)) return;
+        // 没有采样时间的终止包只能取消当前持有，不能把未知动作补成一次菜单点击。
+        touchEvent.type = OH_NATIVEXCOMPONENT_CANCEL;
+    }
+
     // 事件入口降级轮询与worker使用同一mode fence；否则线程创建失败时旧期限仍可跨grab首次触发。
     amcl::input::AuthoritativeGrabInputTransaction grabTransaction;
     if (!grabTransaction) return;
 
+    if (!grabTransaction.grabbed() && ohos_menu_geometry_blocked()) {
+        // 等待期间没有起点的 MOVE 不能构造新手势，原 UP 只作清理，禁止补成短按。
+        if (touchEvent.type != OH_NATIVEXCOMPONENT_UP && touchEvent.type != OH_NATIVEXCOMPONENT_CANCEL) return;
+        touchEvent.type = OH_NATIVEXCOMPONENT_CANCEL;
+    }
     // 从读取完平台事件到 owner/角色处理结束保持同一 ingress 临界区。生命周期 cancel 会等待本事件
     // 完整提交或释放后再归零，因而不存在“cancel 清了一半、MOVE 又写回一半”的撕裂状态。
     std::lock_guard<std::mutex> touchStateLock(s_touchStateMutex);
@@ -3759,6 +3802,8 @@ extern "C" void OnDispatchTouchEvent(OH_NativeXComponent* component, void* windo
         changedPoint.source == MouseSynthTouchSource::kMouseSynth ||
         (amcl_cursor_lock_active() &&
          changedPoint.tool == OH_NATIVEXCOMPONENT_TOOL_TYPE_UNKNOWN);
+    if (cleanupOnly && (mirrorPacket ? !s_mirrorGestureActive :
+        (fid < 0 || fid >= MAX_FINGERS || !s_fingerDown[fid]))) return;
 
     // ---- deviceId 取证（常开，每个新组合只打一条）----
     //
@@ -3879,7 +3924,7 @@ extern "C" void OnDispatchTouchEvent(OH_NativeXComponent* component, void* windo
                     amcl::input::census::Channel::ButtonFromTouchMirror);
                 if (mirrorAction != MouseSynthTouchAction::kCancel) {
                     // 镜像触点沿 XComponent 触摸路线提供局部物理坐标。
-                    publishPhysicalMenuButtonPosition(grabTransaction, px, py, 1.0);
+                    publishPhysicalMenuButtonPosition(grabTransaction, amcl::input::MenuPointPx::FromXComponent(px, py));
                 }
                 // 已在 SurfaceInputGateCallbackScope 内，故 gateAccepted=true；
                 // 锁序仍是 surface gate → touch state → input transaction。
@@ -4369,13 +4414,17 @@ extern "C" void ohos_send_cursor_delta(double dx, double dy) {
 // 一律传 real surface 物理 px；bridge 侧的 g_menuX/Y 属 MC 窗口坐标系（= 缩放后
 // buffer px），换算在此单点完成（scale==1 时恒等直通）。
 extern "C" bool ohos_send_cursor_pos_checked(double x, double y) {
+    if (ohos_menu_geometry_blocked()) return false;
     if (!finitePair(x, y)) {
         recordNonFiniteMenuPosition();
         return false;
     }
     resolveBridge();
     if (!s_setMenuCursorFn) return false;
-    setMenuCursor(amcl::renderscale::MapX(x), amcl::renderscale::MapY(y));
+    // 同一快照换算两轴。绝对移动、静止按键和换面后的首个样本使用同一入口。
+    double windowX = 0.0, windowY = 0.0;
+    if (!amcl::renderscale::MapWindowPoint(x, y, &windowX, &windowY)) return false;
+    setMenuCursor(windowX, windowY);
     // 此入口是已接受的外部绝对位置；相对触摸板空闲时承接它，下一次落指不跳回旧位置。
     pthread_mutex_lock(&s_schemaMutex);
     s_menuTouch.AdoptCursor(x,y);
@@ -4473,6 +4522,22 @@ static void retireTouchMenuSurfaceScope() {
     releaseMenuToolControls();
 }
 
+/** 只在进入保护时取消在途的菜单动作。保留同一面板的注册、键盘和相对模式，
+ * 防止迟到的长按任务或缓存的单击在新坐标下执行。调用方与触点共用 gate。 */
+extern "C" void ohos_set_menu_geometry_blocked(bool blocked) {
+    std::lock_guard<std::recursive_mutex> gate(s_surfaceInputGateMutex);
+    if (s_menuGeometryBlocked.exchange(blocked, std::memory_order_acq_rel) == blocked || !blocked) return;
+    amcl::input::AuthoritativeGrabInputTransaction mode;
+    if (mode && mode.grabbed()) return;
+    std::lock_guard<std::mutex> touch(s_touchStateMutex);
+    pthread_mutex_lock(&s_schemaMutex);
+    inputBridge_retireTouchMenuScopeV1();
+    s_schemaCarriedMenuDrag = {};
+    releaseMenuToolControls(false);
+    s_menuTouch.Cancel(emitMenuInteraction);
+    pthread_mutex_unlock(&s_schemaMutex);
+}
+
 /**
  * 面板的显式取消事务：在surface→touch→transaction内先退休neutral工具epoch，
  * 再闭合Native冻结owner集合和累计统计。普通UP仍调用ohos_touch_menu_button(false)，
@@ -4516,7 +4581,8 @@ extern "C" bool ohos_touch_menu_button(const char* control,int code,bool down,ui
     std::lock_guard<std::recursive_mutex> gate(s_surfaceInputGateMutex);
     std::lock_guard<std::mutex> lock(s_touchStateMutex);
     // 真实grab公告可能进入schema→transaction退休，必须先消费，再取更内层transaction。
-    if(down && (s_touchPaused.load(std::memory_order_acquire) || consumeGrabEpochLocked(isGrabbedMode()))) return false;
+    if(down && (ohos_menu_geometry_blocked() || s_touchPaused.load(std::memory_order_acquire) ||
+        consumeGrabEpochLocked(isGrabbedMode()))) return false;
     if(down) {
         // Native边界也核真实current与已确认token，不能只凭前一次NAPI检查或未刷新的fenced布尔值。
         // 原新DOWN资格保持严格：待发布fence关闭所有新owner，continuation例外不用于按下。
@@ -4564,7 +4630,7 @@ extern "C" bool ohos_touch_menu_scroll(int steps,const char* prefix,uint64_t pub
     reconcileLegacyRingDiscontinuity(); resolveBridge(); if(!bridgeReady()) return false;
     std::lock_guard<std::recursive_mutex> gate(s_surfaceInputGateMutex);
     std::lock_guard<std::mutex> lock(s_touchStateMutex);
-    if(consumeGrabEpochLocked(isGrabbedMode())) return false;
+    if(ohos_menu_geometry_blocked() || consumeGrabEpochLocked(isGrabbedMode())) return false;
     pthread_mutex_lock(&s_schemaMutex);
     bool accepted=false;
     {
@@ -4590,6 +4656,7 @@ extern "C" bool ohos_send_mouse_event_checked(int button, int action, int mods) 
 
 extern "C" bool ohos_send_source_mouse_event_checked(
         int source, int button, int action, int mods) {
+    if (action == GLFW_PRESS && ohos_menu_geometry_blocked() && !isGrabbedMode()) return false;
     reconcileLegacyRingDiscontinuity();   // 同 ohos_send_source_key_event_checked
     resolveBridge();
     if (!bridgeReady()) return false;
@@ -4623,6 +4690,7 @@ extern "C" bool ohos_send_scroll_event_checked(int xoffset, int yoffset) {
 extern "C" bool ohos_send_source_scroll_event_checked(int source, int xoffset,
                                                       int yoffset,
                                                       bool gateAccepted) {
+    if (ohos_menu_geometry_blocked() && !isGrabbedMode()) return false;
     resolveBridge();
     if (!bridgeReady()) return false;
     return routerScroll(normalizeInputSource(source), xoffset, yoffset,
@@ -4827,6 +4895,8 @@ extern "C" void ohos_route_arkui_physical_mouse_button(
 #endif
     if (glfwButton < 0) return;
     amcl::input::SurfaceInputGateTransaction gate;
+    // 新调用会带实际局部位置。拒收损坏的菜单按下，不能拿上一次有效光标代替。
+    if (action == GLFW_PRESS && hasPosition && !finitePair(localVpX, localVpY) && !isGrabbedMode()) return;
     // 全部按钮按device/button/DOWN-channel配对，长按不会因静默时间而换源。
     // API 26 实测 ArkUI onMouse **会**报左键 Press/Release（`actions=[0,1,1,...]`），
     // 只是此前每次都被更早到达的合成触摸镜像抢走所有权，所以 `btnArkui` 恒为 0，
@@ -4850,9 +4920,10 @@ extern "C" void ohos_route_arkui_physical_mouse_button(
     }
     amcl::input::census::Bump(amcl::input::census::Channel::ButtonFromArkui);
 
-    amcl::input::AuthoritativeGrabInputTransaction grabTransaction(hasPosition && useDesktopPhysicalButtonPolicy());
+    amcl::input::AuthoritativeGrabInputTransaction grabTransaction(hasPosition);
     if (hasPosition) {
-        publishPhysicalMenuButtonPosition(grabTransaction, localVpX, localVpY, ohos_display_density());
+        publishPhysicalMenuButtonPosition(grabTransaction,
+            amcl::input::MenuPointPx::FromArkUI(localVpX, localVpY, ohos_display_density()));
     }
     const uint32_t nativeButton = static_cast<uint32_t>(arkuiButtonMask);
     const uint32_t typedAction = action == GLFW_PRESS
@@ -5387,7 +5458,7 @@ extern "C" bool ohos_move_touch_menu_pointer(double dx,double dy,const char* pre
     if (!finitePair(dx,dy) || s_touchPaused.load(std::memory_order_acquire)) return false;
     std::lock_guard<std::recursive_mutex> gate(s_surfaceInputGateMutex);
     std::lock_guard<std::mutex> touchLock(s_touchStateMutex);
-    if (consumeGrabEpochLocked(isGrabbedMode())) return false;
+    if (ohos_menu_geometry_blocked() || consumeGrabEpochLocked(isGrabbedMode())) return false;
     pthread_mutex_lock(&s_schemaMutex);
     bool accepted=false;
     {
@@ -5600,8 +5671,11 @@ extern "C" void OnDispatchMouseEvent(OH_NativeXComponent* component, void* windo
         return;
     }
     if (s_touchPaused.load(std::memory_order_acquire)) return;
+    const bool blockedMenu = ohos_menu_geometry_blocked() && !isGrabbedMode();
+    if (blockedMenu && ev.action != OH_NATIVEXCOMPONENT_MOUSE_RELEASE) return;
+    if (ev.action == OH_NATIVEXCOMPONENT_MOUSE_PRESS && !finitePair(ev.x, ev.y) && !isGrabbedMode()) return;
     ohos_note_physical_pointer_visual();
-    if (nativeAbsoluteRoute && !isGrabbedMode() && finitePair(ev.x,ev.y)) {
+    if (nativeAbsoluteRoute && !blockedMenu && !isGrabbedMode() && finitePair(ev.x,ev.y)) {
         // 只有经Gate F确认的原生绝对坐标才用于承接；兼容路线由其已接受的ArkTS位置入口更新。
         pthread_mutex_lock(&s_schemaMutex);
         s_menuTouch.AdoptCursor(ev.x,ev.y);
@@ -5680,9 +5754,9 @@ extern "C" void OnDispatchMouseEvent(OH_NativeXComponent* component, void* windo
     // is one event; a button edge is [absolute, button] in one core batch. The
     // gate token is the publication generation sampled with ev, so ingress can
     // bind the callback to its exact surfaceEpoch without retagging it later.
-    if (route == amcl::input::NativeMouseDispatchRoute::MenuAbsoluteMove ||
+    if (!blockedMenu && (route == amcl::input::NativeMouseDispatchRoute::MenuAbsoluteMove ||
         route ==
-            amcl::input::NativeMouseDispatchRoute::MenuAbsoluteButtonBatch) {
+            amcl::input::NativeMouseDispatchRoute::MenuAbsoluteButtonBatch)) {
         if (sampleKind == amcl::input::NativeMouseSampleKind::ButtonEdge &&
             ev.button == OH_NATIVEXCOMPONENT_LEFT_BUTTON) {
             // Once the verified native plane owns this click, an ArkUI
@@ -5694,10 +5768,11 @@ extern "C" void OnDispatchMouseEvent(OH_NativeXComponent* component, void* windo
         // 面向 MC 窗口坐标系（= 缩放后 buffer px），在此第一入口换算一次
         //（scale==1 恒等直通）。该路由由 bit14 门禁，当前产品构建不可达，
         // 但坐标契约必须与 legacy 菜单平面保持一致，否则开启证据位时会静默偏移。
+        double mappedX = 0.0, mappedY = 0.0;
+        const bool mapped = amcl::renderscale::MapWindowPoint(ev.x, ev.y, &mappedX, &mappedY);
         const auto result = amcl::input::PlatformInputNativeSurfaceMouseTransaction(
-            gate.generation(), amcl::renderscale::MapX(static_cast<double>(ev.x)),
-            amcl::renderscale::MapY(static_cast<double>(ev.y)), 0u,
-            static_cast<uint32_t>(ev.button), typedAction, true,
+            gate.generation(), mappedX, mappedY, 0u,
+            static_cast<uint32_t>(ev.button), typedAction, mapped,
             AMCL_INPUT_DEVICE_CLASS_UNKNOWN,
             eventTimeNs);
         if (typedAction == AMCL_INPUT_ACTION_DOWN && result != amcl::input::PlatformInputNativeMouseResult::Submitted) {
@@ -5713,8 +5788,8 @@ extern "C" void OnDispatchMouseEvent(OH_NativeXComponent* component, void* windo
         return;
     }
 
-    // SDK 的非验证 XComponent MouseEvent.x/y 为组件局部 vp，和 ArkUI 走同一换算。
-    publishPhysicalMenuButtonPosition(grabTransaction, ev.x, ev.y, ohos_display_density());
+    // OH_NativeXComponent_MouseEvent 的 x/y 已是组件内 px，重复乘密度会在按下和松开时跳点。
+    publishPhysicalMenuButtonPosition(grabTransaction, amcl::input::MenuPointPx::FromXComponent(ev.x, ev.y));
     if (glfwButton == GLFW_MOUSE_BUTTON_LEFT) {
         // Native LEFT and synthesized touch have no shared device/sequence id.
         // Latch the native channel before either typed or legacy routing so a
@@ -5802,6 +5877,7 @@ extern "C" bool ohos_native_wheel_channel_seen(void) {
 // 多出来的十格全是 Pan 发的，而两条通道的符号相反 —— 慢滚一方赢、快滚另一方赢，
 // 用户看到的就是"方向是反的，但快速滚动有时又正常"。
 extern "C" bool ohos_wheel_channel_claim(int channel) {
+    if (ohos_menu_geometry_blocked() && !isGrabbedMode()) return false;
     const AmclInputChannel ch = static_cast<AmclInputChannel>(channel);
     switch (ch) {
         case AMCL_INPUT_CHANNEL_NATIVE_AXIS:

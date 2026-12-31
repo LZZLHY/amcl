@@ -65,14 +65,21 @@ function visit(node) {
 visit(index.value);
 assert.equal(events.length, 2, 'home and version-manager must share the actual selection callback');
 const names = ['getJdkManager_', 'getLaunchCoordinator_', 'getPrefManager_', 'savePreferences', 'saveLauncherChange_',
-  'updateJdkReadyState', 'selectManagedVersion_', 'launchMC'];
+  'updateJdkReadyState', 'selectManagedVersion_', 'launchMC', 'requestPlayerLogin_', 'consumeLoginNotice_'];
 const callbacks = events.map((body, n) => `invokeSelection${n}(version: string): Promise<boolean> { const callback=${body}; return callback(version); }`);
 // 首页现在会在 JDK 规划前检查当前账号。替换账号边界，保留启动入口本身及其拒绝逻辑。
-function pageClass(text, selected = {}, restricted = false) {
+class TestPlayer {
+  constructor(needsLogin=false){ this.old=needsLogin; }
+  requiresSignIn(){ return this.old; }
+}
+const flags=new Map();
+function pageClass(text, selected = new TestPlayer(), restricted = false, kind = '') {
   return buildClass([...methods(component(text, 'Index'), names), ...callbacks], {
     AppLogger: logger, TAG: 'test', LOG_DOMAIN_LAUNCH: 1, JDK_AUTO: 'auto', isJdkSlotVersion,
     LaunchCoordinator: Coordinator, GameRunAdmission: { capture: () => '' },
-    getAccountManager: () => ({ getAvailableSelection: () => selected }),
+    getAccountManager: () => ({ isReady:()=>true, getAvailableSelection: () => selected,
+      loginMigrationKind:()=>kind, list:()=>selected?[selected]:[], hasUnavailableAccounts:kind==='unreadable' }),
+    MicrosoftAccount:TestPlayer,AppStorage:{get:key=>flags.get(key),setOrCreate:(key,value)=>flags.set(key,value)},
     // 版本选择使用真实启动入口，消息限用与页面外部生命周期由夹具控制。
     MessageLifecycle: { limit: () => restricted, internalReturn() {} },
   });
@@ -95,7 +102,7 @@ function fixture(PageType = Page) {
     mcVersion: 'qa-17', selectedJdkVersion: 'auto', effectiveJdkVersion: '17', jdkReady: true,
     versionIsolation: true, startupFinished_: true, versionScanPending_: false, storeHasSession_: false,
     context: { filesDir: '/app' }, mcRoot: () => '/mc', scanInstalledModsCount() { records.mods++; },
-    remoteStop_() {}, announcements_: { setPaused() {}, upgrade: { active: () => ({}) } },
+    readyForNotice_:()=>true,updateDialogCtrl_:null,remoteDialog_:null,remoteStop_() {}, announcements_: { setPaused() {}, upgrade: { active: () => ({}) } },
     forceStoreSourceRecheck_() { records.store++; }, showRuntimeUpdateDialog_(manual) { records.requiredPrompts.push(manual); }, safeToast_() { assert.fail('unexpected startup rejection'); } });
   return { page, installed, overrides, records, repairs, imported };
 }
@@ -118,7 +125,28 @@ const prompts = [];
 missing.page.safeToast_ = message => prompts.push(message);
 missing.page.launchMC();
 assert.equal(missing.page.showPreLaunchSheet, undefined);
-assert.match(prompts[0], /登录/);
+assert.equal(prompts.length,0);assert.equal(missing.page.showAccountListSheet,true);
+assert.equal(missing.page.openLoginFirst_,true);
+for(const kind of ['microsoft','choose','retired','unreadable']){
+  const candidate=fixture(pageClass(indexText,kind==='microsoft'?new TestPlayer(true):null,false,kind));
+  const auto=[];candidate.page.safeToast_=()=>{};
+  candidate.page.launchMC({stop:(state,reason)=>auto.push([state,reason])});
+  assert.deepEqual(auto,[['needsUser','launch-admission']]);
+  assert.notEqual(candidate.page.showAccountListSheet,true,'机器入口不弹授权');
+  flags.set('amclPlayerLoginIntent',Date.now());
+  candidate.page.consumeLoginNotice_();
+  assert.equal(candidate.page.showAccountListSheet,true);
+  assert.equal(candidate.page.openLoginFirst_,['microsoft','retired'].includes(kind));
+  assert.equal(candidate.page.showPreLaunchSheet,undefined);
+  candidate.page.showAccountListSheet=false;candidate.page.consumeLoginNotice_();
+  assert.equal(candidate.page.showAccountListSheet,false,'主动意图只消费一次');
+  flags.set('amclPlayerLoginIntent',Date.now()-20000);candidate.page.consumeLoginNotice_();
+  assert.equal(candidate.page.showAccountListSheet,false,'过期意图不能弹窗');
+  candidate.page.launchMC();assert.equal(candidate.page.showAccountListSheet,true);
+  assert.equal(candidate.page.showPreLaunchSheet,undefined);
+}
+const updated=fixture();flags.set('amclPlayerLoginIntent',Date.now());updated.page.consumeLoginNotice_();
+assert.notEqual(updated.page.showAccountListSheet,true,'重登成功后旧消息不再唤起授权');
 for (let callback = 0; callback < events.length; callback++) {
   const f = fixture();
   // 同一实例重复穿过四代，不用每次构造新页面掩盖旧值残留。

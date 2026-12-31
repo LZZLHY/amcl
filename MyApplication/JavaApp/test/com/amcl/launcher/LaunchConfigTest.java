@@ -31,10 +31,24 @@ public class LaunchConfigTest {
         testParseNullInput();
         testMcArgsPreserveOrder();
         testSpecialCharsInPaths();
+        testStringEscapes();
         testLongClasspath();
 
         System.out.println("\n=== Results: " + passed + " passed, " + failed + " failed ===");
         if (failed > 0) System.exit(1);
+    }
+
+    // 使用相同输入分别经过普通字段和字符串数组，字面反斜线不能被解码两次。
+    static void testStringEscapes() {
+        String encoded = "A\\tB\\r\\n\\b\\f\\/\\u4e2d\\\"\\\\t";
+        String plain = "A\tB\r\n\b\f/中\"\\t";
+        LaunchConfig c = LaunchConfig.parse("{\"mainClass\":\"Example\",\"gameDir\":\"" + encoded +
+            "\",\"classpath\":[\"" + encoded + "\"],\"mcArgs\":[\"" + encoded + "\",\"last\"]}");
+        assertNotNull("parse escapes", c);
+        assertEquals("scalar escapes", plain, c.gameDir);
+        assertEquals("classpath escapes", plain, c.classpath[0]);
+        assertEquals("args escapes", plain, c.mcArgs[0]);
+        assertEquals("following element", "last", c.mcArgs[1]);
     }
 
     // --- 基本解析 ---

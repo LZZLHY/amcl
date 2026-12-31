@@ -28,6 +28,7 @@ import {
 import {
   IRemoteModRepository,
   SearchOptions,
+  SearchSourcePage,
   SearchResult,
   SortBy,
   ModRepoErrorKind,
@@ -206,6 +207,7 @@ export class ModSearchController {
   private repo_: IRemoteModRepository;
   private state_: ModSearchState = makeInitialSearchState();
   private pageSize_: number;
+  private sourcePages_?: SearchSourcePage[];
   /** 用于打断陈旧请求：query/kind 等变化时 ++epoch，响应到达时对比 epoch */
   private epoch_: number = 0;
   /** 用户是否手动选过排序；未选过时按"有无搜索词"自动切默认排序（对照 PCL） */
@@ -284,6 +286,8 @@ export class ModSearchController {
   }
 
   private resetPagination(): void {
+    this.sourcePages_ = undefined;
+    this.state_.loading = false;
     this.state_.hits = [];
     this.state_.totalHits = 0;
     this.state_.nextOffset = 0;
@@ -332,22 +336,24 @@ export class ModSearchController {
     let opt = buildSearchOptions(this.state_, offset, this.pageSize_);
     // 批次 D6-3：回显**实际**发出的请求体。刻意在 try 之前就记下 ——
     // 失败路径同样需要它：没有请求体，"过滤没生效"与"过滤按契约被丢弃"不可区分。
+    if (this.sourcePages_ !== undefined) opt.sourcePages = this.sourcePages_;
     this.state_.lastRequest = opt;
     try {
       let res: SearchResult = await this.repo_.search(opt);
       // 期间输入已经变化 → 丢弃这次结果
       if (myEpoch !== this.epoch_) return;
       this.state_.hits = mergePagedHits(this.state_.hits, res.hits);
-      this.state_.totalHits = res.totalHits;
-      // 关键修复（双源分页）：按"请求的单源页大小"推进 offset，而不是按合并去重后的
-      // 条数。ModSourceRouter 用同一个 offset 同时查两源，若按合并后条数（≈2×pageSize
-      // 去重）推进，下一页两源都会跳过 [pageSize, 合并条数) 区间的条目，造成漏项 + 排序错乱。
-      // 单源场景下 res.hits.length === pageSize_，两种算法等价，无行为变化。
-      let advanced = res.hits.length >= this.pageSize_ ? this.pageSize_ : res.hits.length;
-      this.state_.nextOffset = offset + advanced;
-      // 没拿到完整 page 或已覆盖 totalHits → 没更多
-      this.state_.hasMore = res.hits.length >= this.pageSize_
-        && this.state_.nextOffset < res.totalHits;
+      this.state_.totalHits = Math.max(res.totalHits, this.state_.hits.length);
+      this.sourcePages_ = res.sourcePages;
+      if (res.sourcePages !== undefined) {
+        // 聚合后的数量仅用于展示，源端进度和重试由当前查询持有，旧请求不能推进新搜索。
+        this.state_.hasMore = res.sourcePages.some((p: SearchSourcePage): boolean => !p.done);
+        for (const p of res.sourcePages) this.state_.nextOffset = Math.max(this.state_.nextOffset, p.offset);
+      } else {
+        const consumed = res.rawCount ?? Math.min(res.hits.length, this.pageSize_);
+        this.state_.nextOffset = offset + consumed;
+        this.state_.hasMore = consumed > 0 && this.state_.nextOffset < res.totalHits;
+      }
     } catch (e) {
       if (myEpoch !== this.epoch_) return;
       // 批次 D2：保留产品已经分好的类，不再压成一句 message。

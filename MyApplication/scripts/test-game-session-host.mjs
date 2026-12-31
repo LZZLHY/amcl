@@ -90,6 +90,7 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
     },
     cancelAllInput: () => record('native-cancel'), uninstallWindowInputFilters: id => record('filter-retire', id),
     isGrabbed: () => { record('grab-read'); return state.grab; }, cursorLockWatchdogTick: () => false,
+    mcMaintainResolution: (...args) => { record('drawable-maintain', ...args); return true; },
     inputInvariantTick: () => record('invariant'), mcIsRunning: () => state.running, mcForceExit: () => record('force-exit'),
     mcLauncherRestartPending: () => state.phoneExitPending === true,
     mcPrepareLauncherRestart: async () => {
@@ -159,6 +160,8 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
       debug: noop, flush: () => record('log-flush') } }, sourceOverrides,
     globals: { ...timerEdges, RawInputEventType:{MOUSE:1,TOUCH:0}, AppStorage: { get: key => key === 'desktopGameProcess' ? isolated : undefined } },
     imports: {
+      // 会话现在跨页面持有图形票据模块。仅替代本组未调用的系统摘要能力。
+      '@kit.CryptoArchitectureKit': { cryptoFramework: {} },
       '@kit.AbilityKit': {},
       '@kit.BasicServicesKit': { systemDateTime: { TimeType: { ACTIVE: 1 }, getUptime: () => { if(state.clockThrows)throw Error('controlled clock failure'); return state.now; } } },
       '@ohos.deviceInfo': { default: { deviceType, sdkApiVersion: api } },
@@ -167,7 +170,10 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
         get desktopNativeGamepad() { record('pad-setting-read'); return state.nativeGamepadRequested === true; } } },
 
       'gamecontrol': gamecontrol,
-      'launch': plan, 'libentry.so': { default: native },
+      'launch': { ...plan, saveGraphicsRuntimeFailure: async (...args) => {
+        record('graphics-save', ...args);
+        return state.persistGraphics ? state.persistGraphics(...args) : true;
+      } }, 'libentry.so': { default: native },
       'entry/ProductInputProfile': { ProductInputProfile: { freeze: () => record('product-freeze'),
         canChooseNativeGamepad: () => deviceType === '2in1' || api >= 21,
         current: () => ({ productKind: 0, runtimeApi: api, supportsCursorLock: true }), selection: () => ({ desktopWindow: isolated }) } },
@@ -226,6 +232,59 @@ function fixture({ isolated = false, realSources = false, hostSource = undefined
   return { host, env, calls, state, windows, context, count, run, attach, prepare, module, ends, registry, native, store,
     deviceConnections, deviceMonitor, connectionListeners, publishConnection, mainWindow, windowEvents };
 }
+
+// 同一组生产 Host、图形所有者和维护时钟。只替换外部进程、持久化与驱动观察边缘。
+// 跨页保持本局最早呈现事实。即便最早闭锁回执先落盘，在途成功、退出和未知仍能否决新启动。
+for (const condition of ['presented','inflight','unknown','stopping','wrong-pid','wrong-profile','retry','peer','shared','aux']) {
+  const f=fixture({isolated:condition!=='shared'});
+  const lease=f.attach(); f.prepare();
+  const wait=deferred();let saves=0, exits=0, history=0, reports=0;
+  const messages=[];
+  const ticket={id:'01234567-89ab-cdef-0123-456789abcdef',parentPid:22,activityId:100,rootActivityId:100,
+    attempt:0,createdAt:5000,version:'26.4.1',mcDir:'/mc',gameDir:'/mc/w',jdk:'25',xmx:1536,preferenceStamp:'same'};
+  const make=(count, failed)=>({schemaVersion:1,pid:71,apiFamily:'OPENGL',profile:'nativegl',provider:'GLFW',
+    presentCount:count,qualifiedPresentCount:0,samplesEnabled:false,failureSequence:failed?1:0,
+    failureCode:0,failureStage:failed?(condition==='aux'?'window-create-failed':'initial-window-create-failed'):'',
+    failurePresentCount:0,surfaceGeneration:3});
+  let failure='',snapshot=JSON.stringify(make(condition==='presented'?417:0,false));
+  Object.assign(f.native,{desktopProcessId:()=>71,mcGetGraphicsRuntimeFailure:()=>failure,
+    mcGetGraphicsRuntimeState:()=>snapshot});
+  f.state.persistGraphics=async(...args)=>{
+    assert.equal(args[1],100);assert.equal(args[2],71);assert.equal(args[3],'nativegl');
+    assert.equal(args[7],condition==='presented'?417:0);++saves;
+    return wait.promise;
+  };
+  const store=f.env.load('entry/src/main/ets/runtime/GraphicsRecoveryStore.ets').GraphicsRecoveryStore;
+  const learn=f.env.load('entry/src/main/ets/runtime/GraphicsHistoryStore.ets').GraphicsHistoryStore;
+  store.report=(_,fact)=>{assert.equal(fact.activityId,100);assert.equal(fact.id,ticket.id);++reports;};
+  learn.outcome=()=>condition==='peer'?{status:'presented',profile:'nativegl',childPid:71,presentCount:310}:undefined;
+  learn.report=()=>{++history;};
+  f.host.requestExit=async()=>{++exits;};
+  await f.host.runLaunch(lease,async()=>{
+    f.host.armGraphics(lease,{activityId:100,filesDir:'/unit',profile:'nativegl',automatic:true,next:'mobileglues',
+      historyScope:'a'.repeat(64),isolated:condition!=='shared',ticket:{...ticket}});
+  });
+  f.host.markRunning();f.run(250);await flush();
+  f.host.detach(lease);
+  const fault=make(0,true);
+  if(condition==='wrong-pid')fault.pid=72;
+  if(condition==='wrong-profile')fault.profile='mobileglues';
+  failure=JSON.stringify(fault);
+  f.run(250);f.run(250);await flush();
+  const ignored=['wrong-pid','wrong-profile'].includes(condition);
+  assert.equal(saves,ignored?0:1,'无前端时仍按原尝试采集一次 '+condition);
+  f.attach(100,{onState:noop,onMaintenance:noop,onLog:noop,onGraphicsMessage:message=>messages.push(message)});
+  assert.equal(f.host.graphicsMessage().length>0,!ignored,'故障在新页面可读 '+condition);
+  if(condition==='inflight')failure=JSON.stringify(make(1,true));
+  if(condition==='unknown')failure='{';
+  if(condition==='stopping')f.host.stop('explicit-stop');
+  wait.resolve(true);await flush();f.run(250);await flush();
+  assert.deepEqual([history,reports,exits],condition==='retry'?[1,1,1]:[0,0,0],condition);
+  assert.equal(saves,ignored?0:1);
+  f.host.stop('graphics-close');await flush();
+  assert.equal(f.env.timer.size,0);
+}
+console.log('PASS production graphics owner: no frontend, late success, unknown, identity, stop, prior history, sole retry and no shared retry');
 
 // 同一真实Host验证主动通知，平台只交换状态/唤醒；失焦、抓取与手机兼容分开覆盖。
 {
@@ -288,14 +347,17 @@ console.log('PASS actual Host mobile and desktop SDL text-demand subscription, f
 {
   const f = fixture(); const first = f.attach(); f.prepare();
   const original = deferred(); f.state.deferredEnter = original;
-  const entering = f.host.enterWindow(first, f.context);
+  const entering = f.host.enterWindow(first, 71);
   const firstCoordinator = f.windows.at(-1);
   const rejected = assert.rejects(entering, /retired/);
   f.host.detach(first); const second = f.attach();
-  const rebound = f.host.enterWindow(second, f.context);
+  const rebound = f.host.enterWindow(second, 72);
   original.resolve(firstCoordinator.snapshot()); await rejected;
   const snapshot = await rebound;
   assert.notEqual(snapshot.windowId, firstCoordinator.id);
+  await assert.rejects(f.host.enterWindow(second,71),/belongs to this Stage/);
+  await assert.rejects(f.host.enterWindow(second,0),/Stage is unavailable/);
+  assert.equal((await f.host.enterWindow(second,72)).windowId,snapshot.windowId,'同内容源复用已有窗口');
   assert.equal(f.calls.filter(call => call[0] === 'window-restore' && call[1] === firstCoordinator.id).length, 1);
   assert.equal(f.host.accepts(second), true);
   assert.equal(f.host.retireWindow(first, snapshot.windowId), false, '迟到旧页不能解锁当前窗口');
@@ -306,7 +368,7 @@ console.log('PASS actual Host mobile and desktop SDL text-demand subscription, f
 {
   const f = fixture(); const lease = f.attach(); f.prepare();
   const pending = deferred(); f.state.deferredEnter = pending;
-  const entering = f.host.enterWindow(lease, f.context); const coordinator = f.windows.at(-1);
+  const entering = f.host.enterWindow(lease, 71); const coordinator = f.windows.at(-1);
   const rejected = assert.rejects(entering, /retired/);
   f.host.stop('during-enter'); pending.resolve(coordinator.snapshot()); await rejected; await flush();
   assert.equal(f.host.isEnded(), true); assert.equal(f.env.timer.size, 0);
@@ -320,7 +382,7 @@ for (const isolated of [false, true]) {
   const f = fixture({ isolated });
   const lease = f.attach();
   f.prepare();
-  await f.host.enterWindow(lease, f.context);
+  await f.host.enterWindow(lease, 71);
   assert.equal(f.count('window-keep-screen-on'), 0, '尚未启动成功的游戏窗口不持有常亮');
   f.host.markRunning(); await flush();
   assert.equal(f.mainWindow.keepScreenOn, true);
@@ -335,7 +397,7 @@ for (const isolated of [false, true]) {
   assert.equal(f.mainWindow.keepScreenOn, false);
   assert.equal(f.mainWindow.listeners.size, 0);
   f.state.keepScreenOn = false;
-  await f.host.enterWindow(lease, f.context); await flush();
+  await f.host.enterWindow(lease, 71); await flush();
   assert.equal(f.mainWindow.keepScreenOn, true, '同一局重新进入时沿用启动时的选择');
   f.host.stop('test-keep-screen-on'); await flush();
   assert.equal(f.mainWindow.keepScreenOn, false);
@@ -351,7 +413,7 @@ for (const api of [24,26]) {
   const lease=f.attach(100,{onState:noop,onMaintenance:noop,onLog:noop,onWindowFocus:()=>refocus++});
   f.prepare();f.host.markRunning();f.state.grab=true;
   f.mainWindow.focused=false;
-  const win=await f.host.enterWindow(lease,f.context);
+  const win=await f.host.enterWindow(lease,71);
   f.host.setFrontendState(lease,true,win.windowId);
   f.run(250);
   const locks=()=>f.calls.filter(e=>e[0]==='cursor-lock');
@@ -387,7 +449,7 @@ console.log('PASS real game window input: inactive/active, missed event, API 24/
   const lease=f.attach(100,{onState:(_grab,active)=>states.push(active),onMaintenance:noop,onLog:noop,
     onWindowFocus:()=>focusRequests++});
   f.prepare();f.host.markRunning();f.mainWindow.focused=false;
-  const win=await f.host.enterWindow(lease,f.context);
+  const win=await f.host.enterWindow(lease,71);
   f.host.setFrontendState(lease,true,win.windowId);f.state.grab=true;f.run(250);
   const calls=[];
   f.mainWindow.getUIContext=()=>({enableEventPassthrough(enabled){
@@ -409,7 +471,7 @@ console.log('PASS real game window input: inactive/active, missed event, API 24/
 // 打开直通的同步回调中，窗口仍获焦，但游戏已返回菜单。不能等下次心跳才撤回。
 {
   const f=fixture({keepScreenOn:false});const lease=f.attach();f.prepare();f.host.markRunning();
-  const win=await f.host.enterWindow(lease,f.context);f.host.setFrontendState(lease,true,win.windowId);
+  const win=await f.host.enterWindow(lease,71);f.host.setFrontendState(lease,true,win.windowId);
   const calls=[];
   f.mainWindow.getUIContext=()=>({enableEventPassthrough(enabled){
     calls.push(enabled);
@@ -428,7 +490,7 @@ console.log('PASS real game window input: inactive/active, missed event, API 24/
 // 关闭失败区别于开启失败。菜单内恢复、销毁时短暂失败、同一窗口接手均应最终归还。
 for(const mode of ['menu','one-failure','next-owner']){
   const f=fixture({keepScreenOn:false});const lease=f.attach();f.prepare();f.host.markRunning();
-  const win=await f.host.enterWindow(lease,f.context);f.host.setFrontendState(lease,true,win.windowId);
+  const win=await f.host.enterWindow(lease,71);f.host.setFrontendState(lease,true,win.windowId);
   let enabled=false,remaining=0;
   f.mainWindow.getUIContext=()=>({enableEventPassthrough(value){
     if(!value&&remaining>0){remaining--;throw Error('temporary');}
@@ -454,7 +516,7 @@ for(const mode of ['menu','one-failure','next-owner']){
 // 直通接口不可用时仍请求系统锁。一个意图最多重试三次，回到菜单再抓取后可以重试。
 {
   const f=fixture({keepScreenOn:false});const lease=f.attach();f.prepare();f.host.markRunning();
-  const win=await f.host.enterWindow(lease,f.context);f.host.setFrontendState(lease,true,win.windowId);
+  const win=await f.host.enterWindow(lease,71);f.host.setFrontendState(lease,true,win.windowId);
   f.state.throwOn.add('mouse-direct');f.state.grab=true;
   for(let i=0;i<12;i++)f.run(250);
   assert.equal(f.count('mouse-direct'),3);
@@ -470,7 +532,7 @@ for (const options of [{ keepScreenOn: false }, { initialKeepScreenOn: true }]) 
   const lease = f.attach();
   f.prepare();
   f.host.markRunning();
-  await f.host.enterWindow(lease, f.context); await flush();
+  await f.host.enterWindow(lease, 71); await flush();
   f.mainWindow.emit(f.windowEvents.WINDOW_HIDDEN);
   f.mainWindow.emit(f.windowEvents.WINDOW_SHOWN);
   f.host.stop('test-keep-screen-on-policy'); await flush();
@@ -487,7 +549,7 @@ console.log('PASS game keep screen on: disabled and prior window setting preserv
   f.host.markRunning();
   const pending = deferred();
   f.state.deferredKeepScreenOn = pending;
-  await f.host.enterWindow(lease, f.context); await flush();
+  await f.host.enterWindow(lease, 71); await flush();
   assert.equal(f.count('window-keep-screen-on'), 1);
   const lateWindowEvent = [...f.mainWindow.listeners][0];
   f.host.stop('test-pending-keep-screen-on'); await flush();
@@ -500,6 +562,16 @@ console.log('PASS game keep screen on: disabled and prior window setting preserv
   assert.deepEqual(f.calls.filter(row => row[0] === 'window-keep-screen-on').map(row => row[1]), [true, false]);
 }
 console.log('PASS game keep screen on: stop waits for in-flight enable and ignores stale window events');
+
+// 真实基础版本决定能否带本局票。无触控面板、前端退休后仍须维护，未知客户端只走原画面维护。
+for (const version of ['26.4.1', '26.4.1-custom', '1.21.4', '']) {
+  const f = fixture({ isolated: true });
+  const lease = f.attach();
+  f.host.rememberGame('/instance', version, '/minecraft');
+  f.prepare(); f.host.markRunning(); f.host.detach(lease); f.run(250);
+  const call = f.calls.find(entry => entry[0] === 'drawable-maintain');
+  assert.deepEqual(call, version === '26.4.1' ? ['drawable-maintain', 17] : ['drawable-maintain']);
+}
 
 {
   const f = fixture({ isolated: true }); let observed = 0;
@@ -542,6 +614,11 @@ console.log('PASS game keep screen on: stop waits for in-flight enable and ignor
  * 只抽出实际Ability的前后台方法原文执行，绑定真实注册表及实际Host/来源组合。
  * 这样不启动UIAbility实例、窗口或Preferences，也不在测试里重写生命周期转发逻辑。
  */
+function storePolicy() {
+  const {DistributionPolicy,DistributionChannel}=makePureEtsLoader()('commons/src/main/ets/common/DistributionPolicy.ets');
+  DistributionPolicy.configure(DistributionChannel.Store);
+  return DistributionPolicy;
+}
 function abilityLifecycle(relative, f) {
   const source = fs.readFileSync(new URL('../' + relative, import.meta.url), 'utf8');
   const ast = compiler.createSourceFile(relative, source, compiler.ScriptTarget.Latest, true);
@@ -557,6 +634,8 @@ function abilityLifecycle(relative, f) {
     // 音频已有独立Ability生命周期端口；本组仅适配它，输入注册表/Host仍使用真实实现。
     ModAudioRuntime: { setForeground: noop },
     ProductInputProfile: { selection: () => ({ isolatedGameProcess: false }) }, ProductBuildProfile: { storeChannel: true },
+    // 这里模拟原商店进程，真实渠道守卫不得进入 HDC 前后台回调。
+    DistributionPolicy: storePolicy(),
     AppLogger: { info: noop, warn: noop }, AppStorage: { setOrCreate: noop }, LOG_DOMAIN_LAUNCH: 1, TAG: 'ability-test',
     // Ability新增音频前后台边缘；本组只验证输入Host，仍执行真实生命周期方法全文。
     ModAudioRuntime: { setForeground: noop },
@@ -788,7 +867,7 @@ function pageStart(f, lease) {
     { get: key => key === 'mcLaunchActivityId' ? 100 : undefined }, { selection: () => ({ desktopWindow: true }) }, 1, 'page-start-test',
     { captureDispatch: () => '', reserveProcessLaunch: () => undefined }, dialog);
   const page = new Page(); const actions = [];
-  Object.assign(page, { sessionHost: f.host, frontendLease: lease, context: f.context, inputLifecycleEpoch: 1,
+  Object.assign(page, { sessionHost: f.host, frontendLease: lease, context: f.context, contentWindowId_:71, inputLifecycleEpoch: 1,
     navigatedAway: false, mcStarted: false, inputProductFailure_: '', gameWindowCoordinator: f.host.windowCoordinator,
     getUIContext: () => ({ getRouter: () => ({ getParams: () => ({ activityId: 100 }) }) }),
     beginLaunchLedgerEarly_: () => {assert.deepEqual(dialogSessions,[100]);actions.push('ledger');}, launchLogger_: () => ({ error: noop }),
@@ -806,6 +885,16 @@ for (const retire of [false, true]) {
   if (retire) { assert.deepEqual(actions, []); assert.deepEqual(dialogSessions,[]);assert.equal(f.count('window-enter'), 0); }
   else { assert.deepEqual(actions, ['ledger', 'jvm-boundary']);assert.deepEqual(dialogSessions,[100]);assert.equal(f.count('window-enter'), 1); }
   f.host.stop('test-stop'); await flush();
+}
+// 无有效装载来源时绝不进入 JVM，拒绝路径仍须还原窗口准备。
+{
+  const f=fixture();const lease=f.attach();f.prepare();
+  const {page,actions}=pageStart(f,lease);
+  page.contentWindowId_=0;
+  await page.startMCOnce();await flush();
+  assert.deepEqual(actions,['ledger','launch-failed','window-restore']);
+  assert.equal(f.count('window-enter'),0);assert.equal(f.host.isRunning(),false);
+  f.host.stop('test-stop');await flush();
 }
 console.log('PASS real Page.startMCOnce: waits host assembly before Window/JVM, retired preparation cannot start through old Surface request');
 

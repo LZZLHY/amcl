@@ -7,7 +7,7 @@
 [submodule "prebuilt/mobilegl/src"]
 	path = "prebuilt/mobilegl/src"
 	url = "https://github.com/LZZLHY/MobileGL.git"
-	branch = "amcl/v26.11-alpha.2-ohos-geometry"
+	branch = "amcl/v26.11-alpha.2-ohos-target"
 [submodule "prebuilt/mobileglues/mg_src"]
 	path = "prebuilt/mobileglues/mg_src"
 	url = "https://github.com/LZZLHY/MobileGlues.git"

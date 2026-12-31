@@ -88,6 +88,9 @@ function diagnosticProfilePlugin() {
         // 自更新按产品渠道选择，不能从debug/release推断；store不编译或链接HDC核心。
         const sideload = TARGET !== 'store';
         native.arguments += ' -DAMCL_ENABLE_SIDELOAD_UPDATE=' + (sideload ? 'ON' : 'OFF');
+        // 授权码联测严格按产品开关，正式侧载不因构建模式或调试器而取得此能力。
+        native.arguments = native.arguments.replace(/(?:^|\s)-DAMCL_UPDATE_TRIAL(?::BOOL)?=\S+/g, '');
+        native.arguments += ' -DAMCL_UPDATE_TRIAL=' + (TARGET === 'default' ? 'ON' : 'OFF');
         // 同一 daemon 重评配置时只保留本轮摘要；store 不携带非 store 的旧输入身份。
         native.arguments = native.arguments.replace(/(?:^|\s)-DAMCL_HDC_CORE_ARCHIVE_PATH_SHA256(?::STRING)?=\S+/g, '');
         if (sideload) {
@@ -269,7 +272,7 @@ function buildAmclLauncherPlugin() {
             stdio: 'inherit',
             cwd: projectRoot,
           });
-          // 签名入口与源码一起在资源快照前编译，不能继续消费人工构建的旧JAR。
+          // 仅在宿主生成公开模板并移除已知旧 JAR，设备签名由原生模块承载。
           execFileSync(process.execPath, [resolve(projectRoot, 'scripts/build-sideload-signer.mjs')],
             { stdio: 'inherit', cwd: projectRoot });
         },

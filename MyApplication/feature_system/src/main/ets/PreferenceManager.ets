@@ -5,7 +5,7 @@
  * 所有设置项集中管理，避免 get/put key 字符串分散在各处。
  */
 
-import { ProcessPreferences, LaunchPreferenceStore, LaunchPreferenceValue, LaunchPreferenceSnapshot } from 'commons';
+import { DistributionPolicy, ProcessPreferences, LaunchPreferenceStore, LaunchPreferenceValue, LaunchPreferenceSnapshot } from 'commons';
 import { VersionRenamePlan, prepareVersionRename, renameVersion, settleVersionRename, finishVersionRename } from 'commons';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ThemeMode, ThemeAccent, ThemeSelection, THEME_SELECTION_KEY,
@@ -23,7 +23,7 @@ const TAG = 'PreferenceManager'
 const LAUNCHER_FIELD_DEFAULTS: Record<string, LaunchPreferenceValue> = {
       'mcVersion':'1.20.4', 'versionOrder':'', 'useNewWindow':false, 'versionIsolation':true, 'mcXmx':0,
       'virtualMemoryMode':false, 'jdkVersion':JDK_AUTO, 'jdkSource':'auto', 'jdkChannel':'stable',
-      'jdkAutoCheck':true, 'jdkWebEnabled':false, 'jdkLastCheck':0, 'mcSource':'auto', 'modSource':'auto',
+      'jdkAutoCheck':true, 'jdkWebEnabled':true, 'jdkLastCheck':0, 'mcSource':'auto', 'modSource':'auto',
       'gameLanguage':DEFAULT_GAME_LANGUAGE, 'ohosFrameRateCap':0, 'ohosFixedRefreshRate':0,
       'cacheRemoteMeta':true, 'accelDownload':false, 'mcStorageLocation':'sandbox',
       'gameKeepScreenOn':true,'tabletIndependentGameProcess':true,
@@ -302,6 +302,8 @@ export class PreferenceManager {
       (key === 'modMicrophoneEnabled' && this.microphoneWrites?.original !== undefined) ||
       (key === 'appUpdateChannel' && (this.appUpdateChannelWrites?.originalChannel !== undefined || (this.appUpdateChannelWrites?.selectionPending ?? 0) > 0))) throw new Error('设置尚未确认');
     const fallback = Object.keys(defaults).includes(key) ? defaults[key] : extra[key];
+    // 缺省开启只作用于允许发布者服务的渠道。显式关闭原样保留，设置页和具名读取共用此判断。
+    if (key === 'jdkWebEnabled' && !DistributionPolicy.allowPublisherServices()) return false;
     const value = this.strictRaw_(key,fallback);
     const choices: Record<string,string[]> = {'mcSource':['auto','official','mirror'],'modSource':['auto','official','mcim'],
       'jdkSource':['auto','github','gitee','web','mirror'],'jdkChannel':['stable','preview'],'appUpdateChannel':['stable','preview'],
@@ -1600,7 +1602,7 @@ export class PreferenceManager {
 
   /**
    * JDK 下载源偏好：
-   *   - 'auto'   自动（Gitee 国内直连优先 → 失败回退 GitHub 镜像/直连，推荐）
+   *   - 'auto'   官网同一归档优先，失败回到 GitHub。关闭官网或缺少该归档时保留多源竞速。
    *   - 'github' GitHub 源站优先（适合开代理/VPN 的用户，直连 GitHub 常满速，比任何镜像都快）
    *   - 'gitee'  强制 Gitee 国内镜像（失败仍回退 GitHub 保证可用）
    *   - 'mirror' 强制 GitHub 代理镜像（不走 Gitee，交给下载引擎按 RTT 选最快镜像）
@@ -1613,10 +1615,17 @@ export class PreferenceManager {
   }
   set jdkSource(v: string) { this.put('jdkSource', v); }
 
-  /** JDK 独立偏好：默认稳定、自动检查开启，自有服务器必须由用户显式启用。 */
+  /** JDK 独立偏好：默认稳定且自动检查，官网开关与手选来源独立保存。 */
   get jdkChannel(): string { return this.getString('jdkChannel','stable') === 'preview' ? 'preview' : 'stable'; }
   set jdkChannel(v: string) { this.put('jdkChannel',v === 'preview' ? 'preview' : 'stable'); }
-  get jdkWebEnabled(): boolean { return this.getBool('jdkWebEnabled',false); }
+  get jdkWebEnabled(): boolean {
+    // 只有确认键不存在才使用默认值，损坏或读取失败不能把已关闭的服务重新打开。
+    if (this.frozenSettings?.originals.has('jdkWebEnabled')) {
+      return DistributionPolicy.allowPublisherServices() && this.frozenSettings.originals.get('jdkWebEnabled') === true;
+    }
+    try { return this.strictLauncherField('jdkWebEnabled') === true; }
+    catch (_) { return false; }
+  }
   set jdkWebEnabled(v: boolean) { this.put('jdkWebEnabled',v); }
   get jdkAutoCheck(): boolean { return this.getBool('jdkAutoCheck',true); }
   set jdkAutoCheck(v: boolean) { this.put('jdkAutoCheck',v); }
@@ -1742,7 +1751,9 @@ export class PreferenceManager {
   }
   /** 每个产品／通道拥有独立节流与推荐缓存，旧全局缓存不自动迁为稳定版事实。 */
   private appUpdateKey(product: string, channel: string, field: string): string {
-    return 'appUpdate.' + (product === 'desktop' ? 'desktop' : 'sideload') + '.' + (channel === 'preview' ? 'preview' : 'stable') + '.' + field;
+    // 同包名覆盖后不得沿用另一分发方式的更新摘要、红点或节流时间。
+    const key = product === 'desktop' ? (DistributionPolicy.isDesktopInstaller() ? 'desktop-app' : 'desktop') : 'sideload';
+    return 'appUpdate.' + key + '.' + (channel === 'preview' ? 'preview' : 'stable') + '.' + field;
   }
   appUpdateLastCheck(product: string, channel: string): number { return this.getNumber(this.appUpdateKey(product,channel,'checkedAt'),0); }
   appUpdateLatestSeen(product: string, channel: string): number { return this.getNumber(this.appUpdateKey(product,channel,'latestCode'),0); }

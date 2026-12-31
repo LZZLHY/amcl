@@ -6,13 +6,12 @@
 import { common, bundleManager } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
 import { util, url } from '@kit.ArkTS';
-import { fileIo as fs } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import testNapi from 'libentry.so';
+import { NativeSigning } from './NativeSigning';
 import { DeveloperAuthSession } from './DeveloperAuthSession';
 import { SigningVault, SigningDraft, SigningMaterialBundle } from './SigningVault';
-import { SideloadFiles } from './SideloadFiles';
 import { SigningPreparationError, SigningPreparationIssue } from './SigningPreparationError';
+import { completeCertificateCount, signingResultCode } from './SigningServiceResponse';
 import { OriginalSigningRecovery } from './OriginalSigningRecovery';
 
 /** 对外请求采用显式DTO，避免ArkTS把Record<Object>的值推断为无声明对象。 */
@@ -30,27 +29,42 @@ interface TestProfileRequest {
 
 export class DeveloperSigningService {
   /**
-   * tools已由更新服务校验固定摘要。活动检查在每次外部动作后执行；取消不会触发后续云端写入。
+   * 签名器静态链接到本机侧载模块。活动检查在每次外部动作后执行；取消不会触发后续云端写入。
    * 返回材料仅进入HUKS保险库，ViewModel不接触私钥、密码、CSR或认证头。
    */
   static async prepare(context: common.UIAbilityContext, auth: DeveloperAuthSession, vault: SigningVault,
-    udid: string, signer: string, runner: string, jdk: string, assertActive: () => void,
-    refreshMaterial: boolean = false): Promise<void> {
+    udid: string, assertActive: () => void,
+    refreshMaterial: boolean = false, recoveringKey: boolean = false, beforeCertificateRequest?: () => void,
+    retryKey: string = '', report: (stage: string, outcome: string, metric?: number) => void = (): void => {}): Promise<void> {
     const installed = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_SIGNATURE_INFO);
     const identifier = installed.signatureInfo.appIdentifier;
-    if (refreshMaterial) vault.retireDraft(); // 仅退役未完成草稿，现装私钥仍保留在完整保险库中。
+    assertActive();
+    if (recoveringKey && (!auth.signedIn() || auth.teamIds().length === 0 || installed.name !== 'com.amcl.launcher')) {
+      throw new SigningPreparationError(SigningPreparationIssue.Permission, '签名恢复需要当前应用的有效开发者授权');
+    }
     let draft = await vault.readDraft(); assertActive();
-    if (draft !== undefined && draft.appIdentifier !== identifier) { vault.retireDraft(); draft = undefined; }
+    // 避免新尝试和自动续期把未核实的申请换成另一份随机草稿，或提交到其他团队。
+    if (draft !== undefined && draft.certificateRequestAt !== undefined) {
+      if (draft.appIdentifier !== identifier || !auth.teamIds().includes(draft.teamId)) {
+        throw new SigningPreparationError(SigningPreparationIssue.Permission, '上次证书申请的应用或团队已变化，请先核实原申请');
+      }
+    } else if (draft !== undefined && (refreshMaterial || draft.appIdentifier !== identifier)) {
+      vault.retireDraft(); draft = undefined;
+    }
     if (draft === undefined) {
       draft = await OriginalSigningRecovery.restore(context, auth, vault.available() ? vault : undefined,
-        installed.name, installed.signatureInfo.appId, identifier, signer, runner, jdk,
+        installed.name, installed.signatureInfo.appId, identifier,
         (team: string, source: string): Promise<Uint8Array> => DeveloperSigningService.download(auth, team, source),
-        assertActive, vault.available());
+        assertActive, vault.available(), report);
       assertActive();
     }
     let team = draft !== undefined && auth.teamIds().includes(draft.teamId) ? draft.teamId : auth.preferredTeamId();
     if (!team) throw new SigningPreparationError(SigningPreparationIssue.Permission, '当前授权没有可用开发者团队，请重新登录后重试');
-    const originalKey = draft?.originalAppId === installed.signatureInfo.appId;
+    const originalKey = !!installed.signatureInfo.appId && draft?.originalAppId === installed.signatureInfo.appId;
+    // 缺钥时先争取同公钥续签。没有原公钥，也没有可供官方核实的安装标识时，不能申请替代材料。
+    if (recoveringKey && !originalKey && !identifier) {
+      throw new SigningPreparationError(SigningPreparationIssue.Identity, '无法核实原安装身份，已保留签名记录');
+    }
     let registeredIdentity = false;
     // 同公钥调试更新与HoKit一样直接申请Test Profile，不把AGC应用列表变成额外前置条件。
     // 无法续用公钥时，注册身份是可选的换钥路径；查询不可用仍可尝试官方调试Profile。
@@ -72,8 +86,14 @@ export class DeveloperSigningService {
         }
       }
     }
-    if (draft === undefined) draft = await DeveloperSigningService.generateDraft(context, team, identifier, signer, runner, jdk, assertActive);
+    if (draft === undefined) {
+      draft = await DeveloperSigningService.generateDraft(team, identifier, assertActive);
+      report('key', 'generated');
+    }
     if (draft.teamId !== team) {
+      if (draft.certificateRequestAt !== undefined) {
+        throw new SigningPreparationError(SigningPreparationIssue.Permission, '签名团队已变化，已暂停原证书申请');
+      }
       draft.teamId = team; draft.originalCertificateId = undefined; draft.originalCertificateObjectId = undefined;
       draft.profileObjectId = undefined; draft.profileCertificateId = undefined; draft.profileDeviceId = undefined;
     }
@@ -86,16 +106,33 @@ export class DeveloperSigningService {
       Number.isFinite(draft.originalCertificateValidUntil) && Date.now() >= (draft.originalCertificateValidFrom ?? Infinity) &&
       Date.now() < (draft.originalCertificateValidUntil ?? 0);
     let certificate = reusable ? DeveloperSigningService.find(certificates['certList'], 'id', draft.originalCertificateId ?? '') : undefined;
+    if (certificate === undefined && draft.certificateObservedId) {
+      certificate = DeveloperSigningService.find(certificates['certList'], 'id', draft.certificateObservedId);
+    }
     if (certificate === undefined) certificate = DeveloperSigningService.find(certificates['certList'], 'certName', certName);
     assertActive();
     if (certificate === undefined) {
-      const request: CertificateRequest = { csr: draft.csr, certName: certName, certType: '1' };
-      await auth.request('/api/cps/harmony-cert-manage/v1/cert/add', http.RequestMethod.POST, team, request); assertActive();
+      DeveloperSigningService.requireCompleteList(certificates);
+      report('certificate', 'missing');
+      await DeveloperSigningService.submitCertificate(auth, vault, draft, team, certName, assertActive, beforeCertificateRequest, retryKey);
       const created = await auth.request('/api/cps/harmony-cert-manage/v1/cert/list', http.RequestMethod.POST, team, certificateQuery);
+      assertActive();
       certificate = DeveloperSigningService.find(created['certList'], 'certName', certName);
+      if (certificate === undefined) throw new SigningPreparationError(SigningPreparationIssue.Response,
+        draft.certificateAccepted ? '调试证书申请已受理，列表尚未更新。请稍后重试，AMCL 会先核对原申请。' :
+          '本次调试证书申请结果尚未确认，已保留原申请。请稍后重试，AMCL 会先复查证书列表。');
     }
     if (certificate === undefined || !certificate['id'] || !certificate['certObjectId']) throw new SigningPreparationError(SigningPreparationIssue.Response, '签名服务尚未返回有效证书，请重试更新');
     const certificateId = String(certificate['id']);
+    if (draft.certificateRequestAt !== undefined && (draft.certificateObservedId !== certificateId ||
+      draft.certificateFirstMissingAt !== undefined)) {
+      // 证书已经出现才重置缺项观察。下载、设备或 Profile 随后失败也不再申请第二张。
+      draft.certificateObservedId = certificateId;
+      draft.certificateAccepted = true;
+      draft.certificateFirstMissingAt = undefined;
+      await vault.saveDraft(draft, assertActive); assertActive();
+    }
+    report('certificate', draft.certificateRequestAt === undefined ? 'reused' : 'requested');
     const certificateBytes = await DeveloperSigningService.download(auth, team, String(certificate['certObjectId'])); assertActive();
     let deviceId = '';
     for (let page = 1; page <= 20; page++) {
@@ -119,6 +156,7 @@ export class DeveloperSigningService {
     let source = '';
     if (draft.profileObjectId && draft.profileCertificateId === certificateId && draft.profileDeviceId === deviceId &&
       (draft.profileMode ?? 'debug') === mode) source = draft.profileObjectId;
+    report('profile', source ? 'reused' : 'requested');
     if (!source) {
       let profile: Record<string, Object>;
       if (registeredIdentity) {
@@ -140,7 +178,8 @@ export class DeveloperSigningService {
     await vault.saveDraft(draft, assertActive); assertActive();
     const profileBytes = await DeveloperSigningService.download(auth, team, source); assertActive();
     // 信任来自本轮官方授权请求；仅提取该响应的真实identifier，不把旧ID写进新Profile。
-    const profileIdentity = await DeveloperSigningService.profileIdentity(context, profileBytes, signer, runner, jdk, assertActive);
+    const profileIdentity = await DeveloperSigningService.profileIdentity(profileBytes, assertActive);
+    report('profile', 'verified');
     if (profileIdentity.bundleName !== installed.name || (!originalKey && (!identifier || profileIdentity.appIdentifier !== identifier))) {
       throw new SigningPreparationError(SigningPreparationIssue.Identity, '自动签名与当前安装身份不一致，覆盖安装尚未执行，请重试更新');
     }
@@ -148,46 +187,100 @@ export class DeveloperSigningService {
     const material: SigningMaterialBundle = { schema: 1, keyAlias: draft.keyAlias, keyPassword: draft.keyPassword,
       storePassword: draft.storePassword, signAlg: draft.signAlg, p12Base64: draft.p12Base64,
       certificateBase64: base64.encodeToStringSync(certificateBytes), profileBase64: base64.encodeToStringSync(profileBytes) };
-    if (originalKey) await vault.importBundle(JSON.stringify(material), assertActive);
+    if (originalKey) await vault.importBundle(JSON.stringify(material), assertActive, draft.renewalRevision);
     else await vault.storeVerifiedCloudMaterial(material, { teamId: team, appIdentifier: profileIdentity.appIdentifier,
-      bundleName: installed.name, verifiedAt: Date.now() }, assertActive);
+      bundleName: installed.name, verifiedAt: Date.now() }, assertActive, draft.renewalRevision);
     vault.finishDraft(assertActive);
   }
 
   /** 无可复用密钥时自动生成；草稿由调用者加密，重试继续用同一份，不要求用户选择文件。 */
-  private static async generateDraft(context: common.UIAbilityContext, team: string, identifier: string, signer: string,
-    runner: string, jdk: string, assertActive: () => void): Promise<SigningDraft> {
-    const id = util.generateRandomUUID().replace(new RegExp('-', 'g'), ''), root = context.filesDir + '/sideload-update/key-' + id;
-    SideloadFiles.ensureDirectory(root);
-    try {
-      const code = await testNapi.runJavaProcessor(context.filesDir, jdk, 512, runner + ':' + signer, 'AmclSigningRunner',
-        ['--generate-key', root, root + '/result.json'], root, root + '/runtime.log'); assertActive();
-      if (code !== 0 || !fs.accessSync(root + '/result.json')) throw new SigningPreparationError(SigningPreparationIssue.Preparation, '本机签名准备未完成，请重新打开 AMCL 后重试');
-      const draft = JSON.parse(fs.readTextSync(root + '/result.json')) as SigningDraft;
-      if (!draft.p12Base64 || !draft.csr || !draft.keyAlias || !draft.keyPassword || !draft.storePassword) throw new SigningPreparationError(SigningPreparationIssue.Preparation, '本机签名准备失败，请重试更新');
-      draft.schema = 1; draft.id = id; draft.teamId = team; draft.appIdentifier = identifier; return draft;
-    } finally {
-      for (const name of ['result.json', 'new.p12', 'new.csr']) if (fs.accessSync(root + '/' + name)) fs.unlinkSync(root + '/' + name);
+  private static async generateDraft(team: string, identifier: string, assertActive: () => void): Promise<SigningDraft> {
+    const draft = await NativeSigning.generate() as Object as SigningDraft;
+    assertActive();
+    if (!draft.p12Base64 || !draft.csr || !draft.keyAlias || !draft.keyPassword || !draft.storePassword) {
+      throw new SigningPreparationError(SigningPreparationIssue.Preparation, '本机签名准备失败，请重试更新');
     }
+    draft.schema = 1; draft.id = util.generateRandomUUID().replace(new RegExp('-', 'g'), '');
+    draft.teamId = team; draft.appIdentifier = identifier;
+    return draft;
   }
 
-  /** 这里只读本轮官方下载的Profile身份；CMS、证书、设备、ACL和有效期仍由实际签名/系统安装验证。 */
-  private static async profileIdentity(context: common.UIAbilityContext, bytes: Uint8Array, signer: string, runner: string,
-    jdk: string, assertActive: () => void): Promise<ProfileIdentity> {
-    const root = context.filesDir + '/sideload-update/key-' + util.generateRandomUUID().replace(new RegExp('-', 'g'), '');
-    SideloadFiles.ensureDirectory(root);
-    try {
-      SideloadFiles.write(root + '/profile-check.p7b', bytes);
-      const code = await testNapi.runJavaProcessor(context.filesDir, jdk, 512, runner + ':' + signer, 'AmclSigningRunner',
-        ['--inspect-profile-identity', root + '/profile-check.p7b', root + '/profile-check.json'], root, root + '/runtime.log'); assertActive();
-      if (code !== 0 || !fs.accessSync(root + '/profile-check.json')) throw new SigningPreparationError(SigningPreparationIssue.Preparation, '签名授权校验未完成，请重试更新');
-      const identity = JSON.parse(fs.readTextSync(root + '/profile-check.json')) as ProfileIdentity;
-      if (typeof identity.bundleName !== 'string' || typeof identity.appIdentifier !== 'string') throw new SigningPreparationError(SigningPreparationIssue.Response, '签名服务返回的授权文件无法读取，请重试更新');
-      return identity;
-    } finally {
-      for (const name of ['profile-check.p7b', 'profile-check.json', 'runtime.log']) if (fs.accessSync(root + '/' + name)) fs.unlinkSync(root + '/' + name);
-      if (fs.listFileSync(root).length === 0) fs.rmdirSync(root);
+  /** Profile 在进入保险库前先核 CMS，再取真实应用标识。实际签名还会核对叶证书、设备、ACL 与期限。 */
+  private static async profileIdentity(bytes: Uint8Array, assertActive: () => void): Promise<ProfileIdentity> {
+    const encoded = new util.Base64Helper().encodeToStringSync(bytes);
+    const identity = await NativeSigning.profile(encoded) as Object as ProfileIdentity;
+    assertActive();
+    if (typeof identity.bundleName !== 'string' || typeof identity.appIdentifier !== 'string') {
+      throw new SigningPreparationError(SigningPreparationIssue.Response, '签名服务返回的授权文件无法核验，请重试更新');
     }
+    return identity;
+  }
+
+  /** 服务未提供完整列表时，缺少同名项不代表可以新增。仅调试项与兼容的旧返回参加准入。 */
+  private static requireCompleteList(reply: Record<string, Object>): void {
+    const list = reply['certList'] as Record<string, Object>[];
+    if (!Array.isArray(list) || !completeCertificateCount(reply, list.length) || list.some((row: Record<string, Object>): boolean => {
+      if (row === null || typeof row !== 'object' || Array.isArray(row)) return true;
+      if (row['certType'] === '2' || row['certType'] === 2) return false;
+      return typeof row['id'] !== 'string' || !row['id'] || typeof row['certName'] !== 'string' || !row['certName'];
+    })) throw new SigningPreparationError(SigningPreparationIssue.Service,
+      '已有调试证书尚未核对完整，已暂停申请新证书。请稍后重试。');
+  }
+
+  /**
+   * 自动申请只在列表完整、找不到原证书且本次拥有写权限时进行。先保存申请意图再发送。
+   * 两次完整缺项观察至少间隔五分钟。明确受理过的申请还要在提示后由用户点重试并再次查清。
+   * 时间本身不触发请求，短重试不能靠计时获得第二次提交许可。
+   */
+  private static async submitCertificate(auth: DeveloperAuthSession, vault: SigningVault, draft: SigningDraft,
+    team: string, certName: string, assertActive: () => void, beforeRequest?: () => void,
+    retryKey: string = ''): Promise<void> {
+    assertActive();
+    const time = Date.now();
+    if (draft.certificateRequestAt !== undefined) {
+      if (draft.certificateRequestTeam !== team || draft.teamId !== team) {
+        throw new SigningPreparationError(SigningPreparationIssue.Permission, '签名团队已变化，已暂停原证书申请');
+      }
+      if (draft.certificateFirstMissingAt === undefined && time >= draft.certificateRequestAt) {
+        draft.certificateFirstMissingAt = time;
+        await vault.saveDraft(draft, assertActive); assertActive();
+      }
+      if (draft.certificateFirstMissingAt === undefined || time - draft.certificateFirstMissingAt < 5 * 60 * 1000) {
+        throw new SigningPreparationError(SigningPreparationIssue.Response, draft.certificateAccepted ?
+          '调试证书申请已受理，正在等待列表同步。请稍后重新核对。' :
+          '本次调试证书申请结果尚未确认，已保留原申请。请稍后重试，AMCL 会先复查证书列表。');
+      }
+      const expected = 'certificate-' + draft.id + '-' + draft.certificateRequestAt + '-' + draft.certificateFirstMissingAt;
+      if (draft.certificateAccepted && retryKey !== expected) {
+        throw new SigningPreparationError(SigningPreparationIssue.Response,
+          '华为已受理申请，但多次核对仍未找到证书。请先在开发者中心核实。确认已无此证书后再点“重试更新”，重新申请会占用一个调试名额。', expected);
+      }
+    }
+    if (beforeRequest !== undefined) beforeRequest();
+    draft.certificateRequestAt = time; draft.certificateRequestTeam = team;
+    draft.certificateFirstMissingAt = undefined; draft.certificateAccepted = false;
+    draft.certificateObservedId = undefined;
+    await vault.saveDraft(draft, assertActive); assertActive();
+    const request: CertificateRequest = { csr: draft.csr, certName: certName, certType: '1' };
+    try {
+      const response = await auth.request('/api/cps/harmony-cert-manage/v1/cert/add', http.RequestMethod.POST, team, request);
+      assertActive();
+      // 无明确成功码仍可立即按原名只读复核，但不能把 HTTP 200 或空对象记成已受理。
+      if (signingResultCode(response) !== 0) return;
+    } catch (error) {
+      assertActive();
+      // 只有明确拒绝才解除等待。超时、断连、回包损坏或签发结果未知都需保留原名和申请意图。
+      if (DeveloperAuthSession.isExpired(error as Error) || (error instanceof SigningPreparationError &&
+        (error.issue === SigningPreparationIssue.Quota || error.issue === SigningPreparationIssue.Permission))) {
+        draft.certificateRequestAt = undefined; draft.certificateRequestTeam = undefined;
+        draft.certificateFirstMissingAt = undefined; draft.certificateAccepted = undefined;
+        await vault.saveDraft(draft, assertActive);
+      }
+      throw error as Error;
+    }
+    assertActive();
+    draft.certificateAccepted = true;
+    await vault.saveDraft(draft, assertActive); assertActive();
   }
 
   /** 查询必须唯一匹配，云端同名冲突不能任意选择一份材料。 */
@@ -195,6 +288,9 @@ export class DeveloperSigningService {
     if (!Array.isArray(raw)) throw new SigningPreparationError(SigningPreparationIssue.Response,
       '签名服务返回的材料列表不完整，请重试获取签名');
     const values = (raw as Record<string, Object>[]).filter((row: Record<string, Object>): boolean => {
+      if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+        throw new SigningPreparationError(SigningPreparationIssue.Response, '签名材料列表异常，请稍后重试');
+      }
       const actual = String(row[field] ?? '');
       return ignoreCase ? actual.toUpperCase() === expected.toUpperCase() : actual === expected;
     });
