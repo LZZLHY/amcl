@@ -2,7 +2,7 @@ import { VersionParser, ParsedVersion } from 'feature_core';
 import { CapabilityEvidence, CapabilityResult, GraphicsGameApi, VulkanEvidence, GraphicsProfileInput,
   createDeviceGraphicsFacts, GraphicsGameFacts, graphicsGameFacts, graphicsInstallation, verifyGraphicsInstallation } from 'launch';
 import deviceInfo from '@ohos.deviceInfo';
-import { AppLogger, VULKAN_264_REFERENCE_VERSION, VULKAN_264_REQUIREMENT_ID } from 'commons';
+import { AppLogger, isMcVersionAtLeast, VULKAN_264_REFERENCE_VERSION, VULKAN_264_REQUIREMENT_ID } from 'commons';
 import { computeFileSha1 } from 'feature_core';
 import testNapi from 'libentry.so';
 import { NativeGlCapability } from 'libentry.so';
@@ -199,14 +199,14 @@ export async function prepareGraphicsProfileInput(context: common.UIAbilityConte
     AppLogger.warn('GraphicsCapability', 'system GL entry query failed', error);
   }
   if (manifest !== null && manifest.inheritsFrom.length === 0 && !game.providerConflict) {
-    for (const id of ['mobilegl', 'minecraft-vulkan']) {
+    for (const id of ['mobilegl', 'minecraft-vulkan', 'panvk']) {
       if (input.availableProfileIds === undefined || input.availableProfileIds.indexOf(id) < 0) continue;
       try {
         const evidence: GraphicsLaunchCapability = await prepareGraphicsLaunchCapability(mcDir, versionId, id, manifest, installed.gameId);
         if (evidence.capability !== undefined) {
           evidence.capability.gameVersion = game.realMcVersion;
           results.push(evidence.capability);
-          if (id === 'minecraft-vulkan') input.requirementId = evidence.requirementId;
+          if (id === 'minecraft-vulkan' || id === 'panvk') input.requirementId = evidence.requirementId;
         }
       } catch (error) {
         // 这里覆盖审计/文件准备等非 native 的意外失败。未得到审计身份就不制造证据，
@@ -263,7 +263,7 @@ const MC_264_CLIENT_SHA1: string = '99dea8ec5ae3c5adc7d246061a90960e7d8441c3';
 export async function prepareGraphicsLaunchCapability(mcDir: string, versionId: string,
   profileId: string, prepared?: ParsedVersion, installedId?: string): Promise<GraphicsLaunchCapability> {
   const result: GraphicsLaunchCapability = new GraphicsLaunchCapability();
-  if (profileId !== 'minecraft-vulkan' && profileId !== 'mobilegl') return result;
+  if (profileId !== 'minecraft-vulkan' && profileId !== 'panvk' && profileId !== 'mobilegl') return result;
   const manifestPath: string = mcDir + '/versions/' + versionId + '/' + versionId + '.json';
   // 同一轮候选共用初始清单，结束后再统一复核修订。独立探测仍能自行读取。
   const manifest: ParsedVersion | null = prepared ?? VersionParser.parse(manifestPath);
@@ -294,6 +294,17 @@ export async function prepareGraphicsLaunchCapability(mcDir: string, versionId: 
   // 绑定到精确客户端的 Vulkan 资格不能从另一个同名清单借用。整合包名称可异于基础版本。
   if (installedId !== undefined && installedId !== realVersion && realVersion === VULKAN_264_REFERENCE_VERSION)
     return result;
+  // panvk 是随包自带的 Mesa Vulkan 驱动，不依赖 Mojang 对具体客户端字节的逐版本审计。
+  // 26.4 及以后只要清单明确声明 SDL3 + Vulkan，就按 26.4 的 Vulkan 要求做设备/呈现探针
+  // （native 探针仍逐项核验驱动、扩展、特性与窗口呈现）；修改过的客户端和整合包也可使用。
+  if (profileId === 'panvk' && isMcVersionAtLeast(realVersion, '26.4')
+      && declaresVulkan && declaresSdl) {
+    result.gameApi = GraphicsGameApi.DUAL;
+    result.requirementId = VULKAN_264_REQUIREMENT_ID;
+    result.windowProvider = 'SDL3';
+    result.capability = consumeGraphicsCapability(profileId, result.requirementId, result.windowProvider);
+    return result;
+  }
   if (realVersion === VULKAN_264_REFERENCE_VERSION) {
     if (!declaresVulkan || !declaresSdl || declaresGlfw || manifest.clientSha1.toLowerCase() !== MC_264_CLIENT_SHA1) return result;
     let actualClientSha1: string = '';

@@ -74,6 +74,7 @@ function preferenceProfileId(value: string): string {
   if (normalized === 'mobilegl') return 'mobilegl';
   if (normalized === 'nativegl' || normalized === 'opengl' || normalized === 'open-gl') return 'nativegl';
   if (normalized === 'minecraft-vulkan' || normalized === 'vulkan' || normalized === 'minecraftvulkan') return 'minecraft-vulkan';
+  if (normalized === 'panvk') return 'panvk';
   if (normalized === 'gl4es') return 'gl4es';
   return value;
 }

@@ -34,7 +34,7 @@ export function applyGameCompatibility(args: string[], minecraft: string,
 export function usesVulkanSurfaceRecovery(gameId: string, generation: LoaderGeneration, profile: string,
   windowProvider: string, requirementId: string): boolean {
   return gameId === '26.4-snapshot-1' && generation === LoaderGeneration.FabricKnot &&
-    profile === 'minecraft-vulkan' && windowProvider === 'SDL3' &&
+    (profile === 'minecraft-vulkan' || profile === 'panvk') && windowProvider === 'SDL3' &&
     requirementId === 'minecraft-26.4-snapshot1-sdl-vulkan-v1';
 }
 
