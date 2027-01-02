@@ -37,6 +37,7 @@ git -C "$MESA_DIR" fetch origin "$MESA_COMMIT" --depth 1 2>/dev/null || true
 git -C "$MESA_DIR" checkout --detach "$MESA_COMMIT"
 git -C "$MESA_DIR" reset --hard
 git -C "$MESA_DIR" apply "$HERE/patches/0001-skip-display-wsi-when-platforms-empty.patch"
+git -C "$MESA_DIR" apply "$HERE/patches/0002-kbase-mem-import-32-byte-shape.patch"
 
 # ---------------------------------------------------------------------------
 # 2. 宿主工具（mesa_clc / vtn_bindgen2 / panfrost_compile）原生构建
@@ -105,7 +106,7 @@ if [ ! -f "$DEPS/lib/pkgconfig/libdrm.pc" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. 交叉构建 panvk（headless WSI，不走 Rust/kraid）
+# 4. 交叉构建 panvk（headless WSI，纯 C 构建，-Dpanfrost-rust=false）
 # ---------------------------------------------------------------------------
 echo "[*] 交叉配置 Mesa panvk ..."
 rm -rf "$WORK/mesa-build-ohos"
