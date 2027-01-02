@@ -1,0 +1,21 @@
+{
+  "name": "panvk",
+  "engine": "Mesa PanVK (kbase backend)",
+  "upstream": "https://github.com/Alhkxsj/mesa",
+  "commit": "cf5d55b6f4c7cb38a7ba1c179568f5728896c7fc",
+  "branch": "main (same as termux)",
+  "version": "Mesa 26.3.0-devel (git-cf5d55b6f4)",
+  "license": "MIT",
+  "patches": [
+    "patches/0001-skip-display-wsi-when-platforms-empty.patch",
+    "patches/0002-kbase-mem-import-32-byte-shape.patch"
+  ],
+  "build": "build-ohos.sh",
+  "meson_args": "-Dplatforms= -Dpanfrost-rust=false -Dpanfrost-kmds=kbase -Dvulkan-drivers=panfrost -Dgallium-drivers=",
+  "artifact": {
+    "path": "MyApplication/entry/libs/arm64-v8a/libvulkan_panfrost.so",
+    "size": 20328168,
+    "sha256": "0477035174b7211201dd235c4ae48d274e8759b7bd507936653d5eaae05184e2"
+  },
+  "runtime_deps": ["libdrm.so.2", "libexpat.so.1"]
+}

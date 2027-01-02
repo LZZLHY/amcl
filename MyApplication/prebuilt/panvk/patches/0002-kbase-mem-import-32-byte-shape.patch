@@ -1,0 +1,152 @@
+diff --git a/include/drm-uapi/mali_kbase_ioctl.h b/include/drm-uapi/mali_kbase_ioctl.h
+index 3bef795..b9087c2 100644
+--- a/include/drm-uapi/mali_kbase_ioctl.h
++++ b/include/drm-uapi/mali_kbase_ioctl.h
+@@ -354,6 +354,27 @@ union kbase_ioctl_mem_import_pbha {
+ #define KBASE_IOCTL_MEM_IMPORT_PBHA \
+    _IOWR(KBASE_IOCTL_TYPE, 22, union kbase_ioctl_mem_import_pbha)
+ 
++/* 部分厂商 kbase（HarmonyOS 7 / uAPI 1.38）把 MEM_IMPORT 的请求结构扩为 32 字节
++ * （在原有 in 字段后多一个保留 u64），ioctl 号仍为 22，但 _IOC size 必须是 32
++ * 才会被内核分发器识别（24/40 字节开头的 cmd 都返回 ENOIOCTLCMD）。 */
++union kbase_ioctl_mem_import_32 {
++   struct {
++      __u64 flags;
++      __u64 phandle;
++      __u32 type;
++      __u32 padding;
++      __u64 reserved;
++   } in;
++   struct {
++      __u64 flags;
++      __u64 gpu_va;
++      __u64 va_pages;
++      __u64 reserved;
++   } out;
++};
++#define KBASE_IOCTL_MEM_IMPORT_32 \
++   _IOWR(KBASE_IOCTL_TYPE, 22, union kbase_ioctl_mem_import_32)
++
+ /* base_mem_import_type */
+ #define BASE_MEM_IMPORT_TYPE_INVALID     0
+ #define BASE_MEM_IMPORT_TYPE_UMM         2 /* dma-buf */
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 6679332..5c0fca7 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -1099,12 +1099,17 @@ kbase_kmod_bo_free(struct pan_kmod_bo *base)
+    kbase_kmod_bo_destroy_now(bo);
+ }
+ 
++#ifndef ENOIOCTLCMD
++#define ENOIOCTLCMD 515
++#endif
++
++/* shape: 0 = 24 字节（原版）、1 = PBHA 40 字节（MTK）、2 = 32 字节（HarmonyOS 7 等） */
+ static int
+-kbase_mem_import_ioctl(int fd, bool pbha, uint64_t flags, int *handle_fd,
+-                       uint64_t *out_flags, uint64_t *out_gpu_va,
+-                       uint64_t *out_pages)
++kbase_mem_import_ioctl_shape(int fd, int shape, uint64_t flags, int *handle_fd,
++                             uint64_t *out_flags, uint64_t *out_gpu_va,
++                             uint64_t *out_pages)
+ {
+-   if (pbha) {
++   if (shape == 1) {
+       union kbase_ioctl_mem_import_pbha req = {
+          .in = {
+             .flags = flags,
+@@ -1119,6 +1124,21 @@ kbase_mem_import_ioctl(int fd, bool pbha, uint64_t flags, int *handle_fd,
+       *out_pages = req.out.va_pages;
+       return 0;
+    }
++   if (shape == 2) {
++      union kbase_ioctl_mem_import_32 req = {
++         .in = {
++            .flags = flags,
++            .phandle = (uintptr_t)handle_fd,
++            .type = BASE_MEM_IMPORT_TYPE_UMM,
++         },
++      };
++      if (ioctl(fd, KBASE_IOCTL_MEM_IMPORT_32, &req))
++         return -1;
++      *out_flags = req.out.flags;
++      *out_gpu_va = req.out.gpu_va;
++      *out_pages = req.out.va_pages;
++      return 0;
++   }
+    union kbase_ioctl_mem_import req = {
+       .in = {
+          .flags = flags,
+@@ -1180,31 +1200,52 @@ kbase_kmod_bo_import(struct pan_kmod_dev *base, int fd)
+    uint64_t cookie = 0;
+    uint64_t pages = 0;
+    int import_ret = -1;
+-   int import_variant =
++   const int cached_shape =
+       atomic_load_explicit(&dev->mem_import_variant, memory_order_relaxed);
+-   if (import_variant < 0)
+-      import_variant = pan_kmod_driver_version_at_least(&base->driver, 1, 36);
+-   for (unsigned i = 0; i < ARRAY_SIZE(import_flag_sets); i++) {
+-      import_ret = -1;
+-      for (unsigned pass = 0; pass < 2; pass++) {
+-         bool pbha = pass ? !import_variant : import_variant;
+-         import_ret = kbase_mem_import_ioctl(base->fd, pbha,
+-                                              import_flag_sets[i], &handle_fd,
+-                                              &import_out_flags, &cookie, &pages);
+-         if (import_ret == 0 || errno != ENOTTY) {
+-            import_variant = pbha;
+-            if (atomic_load_explicit(&dev->mem_import_variant,
+-                                     memory_order_relaxed) != pbha)
+-               atomic_store_explicit(&dev->mem_import_variant, pbha,
+-                                     memory_order_relaxed);
++   int shapes[3];
++   unsigned nshapes = 0;
++   if (cached_shape >= 0 && cached_shape <= 2) {
++      shapes[nshapes++] = cached_shape;
++   } else if (pan_kmod_driver_version_at_least(&base->driver, 1, 36)) {
++      shapes[nshapes++] = 1; /* PBHA 40B */
++      shapes[nshapes++] = 2; /* 32B */
++      shapes[nshapes++] = 0; /* plain 24B */
++   } else {
++      shapes[nshapes++] = 0;
++      shapes[nshapes++] = 2;
++      shapes[nshapes++] = 1;
++   }
++   int chosen_shape = -1;
++   int last_errno = EINVAL;
++   for (unsigned s = 0; s < nshapes && import_ret != 0; s++) {
++      for (unsigned i = 0; i < ARRAY_SIZE(import_flag_sets); i++) {
++         errno = 0;
++         import_ret = kbase_mem_import_ioctl_shape(base->fd, shapes[s],
++                                                   import_flag_sets[i],
++                                                   &handle_fd,
++                                                   &import_out_flags, &cookie,
++                                                   &pages);
++         if (import_ret == 0) {
++            chosen_shape = shapes[s];
+             break;
+          }
++         last_errno = errno;
++         /* EINVAL 既可能是 flag 组合不被接受，也可能是形状不对；ENOTTY /
++          * ENOIOCTLCMD 是命令（含 size）未被分发器识别。这些情况都值得换
++          * 下一个形状/下一组 flags 继续尝试。其它 errno 说明形状已被识别但
++          * 参数或权限被拒，换形状也有意义，但先记录后继续。 */
+       }
+-      if (import_ret == 0 || errno != EINVAL)
+-         break;
+    }
+-   if (import_ret)
++   if (import_ret == 0) {
++      if (chosen_shape >= 0 &&
++          atomic_load_explicit(&dev->mem_import_variant,
++                               memory_order_relaxed) != chosen_shape)
++         atomic_store_explicit(&dev->mem_import_variant, chosen_shape,
++                               memory_order_relaxed);
++   } else {
++      errno = last_errno ? last_errno : EINVAL;
+       goto error;
++   }
+ 
+    bool valid = cookie && cookie <= INT64_MAX &&
+                 !(cookie & (KBASE_PAGE_SIZE - 1)) &&
