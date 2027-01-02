@@ -2,14 +2,17 @@
 
 本目录记录 AMCL 可选图形后端 `panvk` 所用驱动库的来源、补丁与构建步骤。
 
-## 来源与许可
+## 来源与许可（使用的开源项目）
 
-| 项 | 值 |
-|---|---|
-| 上游 | `Alhkxsj/mesa`（Mesa 26.3.0-devel 的 `mali_kbase` 分支，<https://github.com/Alhkxsj/mesa>） |
-| 固定提交 | `cf5d55b6f4c7cb38a7ba1c179568f5728896c7fc`（`main` 与 `termux` 同提交，2026-12-29） |
-| 版本 | `Mesa 26.3.0-devel (git-cf5d55b6f4)` |
-| 许可 | Mesa：MIT；libdrm：MIT；libexpat：MIT；`libc++_shared`：Apache-2.0 with LLVM Exception（OHOS SDK） |
+| 项目 | 仓库 / 地址 | 版本 / 提交 | 许可 | 用途 |
+|---|---|---|---|---|
+| Mesa（PanVK / Panfrost / NIR / CLC） | <https://gitlab.freedesktop.org/mesa/mesa> | 上游主干（本配方不直接克隆） | MIT | 驱动本体 |
+| Alhkxsj/mesa | <https://github.com/Alhkxsj/mesa> | 固定提交 `cf5d55b6f4c7cb38a7ba1c179568f5728896c7fc`（`Mesa 26.3.0-devel`，`main` 与 `termux` 同提交，2026-12-29） | MIT | 实际构建的 Mesa fork（带 `mali_kbase` 后端） |
+| libdrm | <https://gitlab.freedesktop.org/mesa/drm> | 参考产物用 `92e145ce8f6aa0d22ed52e29e81845008d53c3d3`（2026-11-03）；`build-ohos.sh` 默认浅克隆默认分支 | MIT | 交叉编译为运行时依赖 `libdrm.so.2` |
+| libexpat | <https://github.com/libexpat/libexpat> | 2.5.0（经 Mesa `subprojects/expat.wrap` 下载 tarball） | MIT | 运行时依赖 `libexpat.so.1` |
+| OpenHarmony SDK | <https://gitee.com/openharmony>（发行版 SDK，API 20） | clang 15 / API 20 sysroot（musl + libc++） | Apache-2.0 等 | 交叉工具链与 sysroot；`libc++_shared.so`（仓库已有） |
+
+`build-ohos.sh` 只克隆两个仓库：Alhkxsj/mesa（固定提交）与 gitlab.freedesktop.org/mesa/drm（libdrm）；libexpat 2.5.0 由 Mesa 的 wrap 在 `meson setup` 阶段下载；宿主工具由同一份 Mesa 源码原生编译。
 
 ## 补丁（按顺序应用）
 
