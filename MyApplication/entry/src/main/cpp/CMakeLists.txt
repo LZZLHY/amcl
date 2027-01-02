@@ -722,6 +722,15 @@ target_compile_features(amcl_vulkan_wsi PRIVATE cxx_std_17)
 target_compile_options(amcl_vulkan_wsi PRIVATE -fvisibility=hidden)
 target_link_options(amcl_vulkan_wsi PRIVATE -Wl,--no-undefined -Wl,-Bsymbolic-functions)
 target_link_libraries(amcl_vulkan_wsi PRIVATE libhilog_ndk.z.so)
+# 实验性 panvk 后端的 OHOS WSI 仿真层。由 amcl_vulkan_wsi 通过 dlopen 按名装载，
+# 不成为任何映像的链接依赖；它自己 dlopen 随包的 libvulkan_panfrost.so。
+add_library(amcl_panvk_wsi SHARED platform/panvk_wsi_shim.cpp)
+target_compile_features(amcl_panvk_wsi PRIVATE cxx_std_17)
+target_compile_options(amcl_panvk_wsi PRIVATE -fvisibility=hidden -funwind-tables)
+target_link_options(amcl_panvk_wsi PRIVATE -Wl,--no-undefined -Wl,-Bsymbolic-functions)
+target_link_libraries(amcl_panvk_wsi PRIVATE libnative_window.so libnative_buffer.so dl)
+set_target_properties(amcl_panvk_wsi PROPERTIES
+    BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN" INSTALL_RPATH_USE_LINK_PATH FALSE)
 # 中立图形运行时不依赖任何窗口前端/翻译器DSO。所有实际GL/EGL实现仍由冻结计划按需装载，
 # 会话协调与只读观测可以被entry、GLFW、SDL消费，不能反向引用这些消费者的符号。
 add_library(amcl_graphics_runtime SHARED
@@ -746,7 +755,7 @@ set_property(TARGET amcl_lwjgl_egl APPEND PROPERTY LINK_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/lwjgl_egl_bridge.version)
 target_link_libraries(amcl_lwjgl_egl PRIVATE dl)
 target_link_libraries(glfw PRIVATE amcl_vulkan_wsi amcl_window_host amcl_graphics_runtime)
-add_custom_target(amcl_graphics_boundary_compile_gate DEPENDS glfw amcl_vulkan_wsi amcl_window_host amcl_graphics_runtime amcl_lwjgl_egl)
+add_custom_target(amcl_graphics_boundary_compile_gate DEPENDS glfw amcl_vulkan_wsi amcl_window_host amcl_graphics_runtime amcl_lwjgl_egl amcl_panvk_wsi)
 if(TARGET amcl_gl_host)
     add_dependencies(amcl_graphics_boundary_compile_gate amcl_gl_host)
     # 完整包仍构建/携带 MG，依赖只作用于构建顺序，不形成进程装载依赖。
@@ -1025,7 +1034,7 @@ add_library(entry SHARED
 # The JVM loads GLFW from a different linker namespace. HAP sibling DSOs must
 # resolve relative to their installed image, never the Windows CMake output
 # directory (which is otherwise embedded as an automatic build RUNPATH).
-set_target_properties(entry glfw amcl_input_runtime amcl_vulkan_wsi amcl_window_host amcl_graphics_runtime PROPERTIES
+set_target_properties(entry glfw amcl_input_runtime amcl_vulkan_wsi amcl_panvk_wsi amcl_window_host amcl_graphics_runtime PROPERTIES
     BUILD_WITH_INSTALL_RPATH TRUE
     INSTALL_RPATH "$ORIGIN"
     INSTALL_RPATH_USE_LINK_PATH FALSE)

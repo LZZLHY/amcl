@@ -33,6 +33,7 @@ bool NativeGlRequested() {
     if (api && strcmp(api, "VULKAN") == 0) return false;
     const char* profile = getenv("AMCL_GRAPHICS_PROFILE");
     if (profile && strcmp(profile, "minecraft-vulkan") == 0) return false;
+    if (profile && strcmp(profile, "panvk") == 0) return false;
     if (profile) return strcmp(profile, "nativegl") == 0;
     const char* value = getenv("AMCL_NATIVE_GL_ACTIVE");
     return value && strcmp(value, "1") == 0;

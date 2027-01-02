@@ -22,6 +22,7 @@
 #include <process.h>
 #else
 #include <dlfcn.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -251,6 +252,56 @@ PFN_vkGetInstanceProcAddr systemLoader() {
     const auto library = LoadLibraryA("vulkan-1.dll");
     if (library) r.system = reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(library, "vkGetInstanceProcAddr"));
 #else
+    // 实验性 panvk 后端：设备上存在可读写的 /dev/mali0、且未显式要求系统驱动时，
+    // 优先装载随包的 OHOS WSI 仿真层 libamcl_panvk_wsi.so（它内部再 dlopen
+    // libvulkan_panfrost.so 并提供 VK_KHR_surface / VK_OHOS_surface / swapchain 仿真）。
+    // AMCL_VULKAN_DRIVER=system|mali 可强制回到系统 libvulkan.so。
+    const char* driver = std::getenv("AMCL_VULKAN_DRIVER");
+    const char* profile = std::getenv("AMCL_GRAPHICS_PROFILE");
+    const bool panvkProfile = profile && std::strcmp(profile, "panvk") == 0;
+    const bool systemVulkanProfile = profile && std::strcmp(profile, "minecraft-vulkan") == 0;
+    const bool driverPanvk = driver && std::strcmp(driver, "panvk") == 0;
+    const bool driverSystem = driver && (std::strcmp(driver, "system") == 0 || std::strcmp(driver, "mali") == 0);
+    // 显式选择 panvk 时强制走随包驱动；显式选择 Minecraft Vulkan 时用系统 libvulkan.so；
+    // 没有 profile 的探针/诊断调用保留“有 /dev/mali0 就优先 panvk”的历史行为。
+    const bool forceSystem = driverSystem || (systemVulkanProfile && !driverPanvk);
+    const bool panvkDevice = access("/dev/mali0", R_OK | W_OK) == 0;
+    const bool wantPanvk = !forceSystem && (panvkProfile || driverPanvk || (!systemVulkanProfile && panvkDevice));
+    if (wantPanvk) {
+        setenv("PANVK_KBASE_DEVICE", "/dev/mali0", 1);
+        setenv("PAN_KMOD_RESTRICT_TO_BACKENDS", "kbase", 1);
+        // Iris 1.12.x 的 Vulkan 后端要求 vertexPipelineStoresAndAtomics；panvk kbase 默认关闭
+        // 该特性（Mesa 注释：G925 厂商 ICD 同样关闭，CTS write_after_read.vert 会失败）。
+        // 通过 panvk 实验开关向游戏暴露该特性，让 Sodium + Iris 的 Vulkan 路径能创建设备；
+        // 设 AMCL_PANVK_VERTEX_ATOMICS=0 可恢复默认行为。
+        const char* vertexAtomics = std::getenv("AMCL_PANVK_VERTEX_ATOMICS");
+        if (!vertexAtomics || std::strcmp(vertexAtomics, "0") != 0) {
+            const char* existingExp = std::getenv("PANVK_KBASE_EXPERIMENT");
+            std::string exp = existingExp ? existingExp : "";
+            if (exp.find("vertexPipelineStoresAndAtomics") == std::string::npos) {
+                if (!exp.empty()) exp += ",";
+                exp += "vertexPipelineStoresAndAtomics";
+                setenv("PANVK_KBASE_EXPERIMENT", exp.c_str(), 1);
+                emitWsiLog(false, "panvk experiments: vertexPipelineStoresAndAtomics=1 (PANVK_KBASE_EXPERIMENT=%s)", exp.c_str());
+            }
+        }
+        if (const char* filesDir = std::getenv("AMCL_FILES_DIR"); filesDir && *filesDir) {
+            const std::string cacheDir = std::string(filesDir) + "/panvk-cache";
+            mkdir(cacheDir.c_str(), 0700);
+            setenv("XDG_CACHE_HOME", cacheDir.c_str(), 1);
+        }
+        void* shim = dlopen("libamcl_panvk_wsi.so", RTLD_NOW | RTLD_LOCAL);
+        if (shim) {
+            auto proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(shim, "vkGetInstanceProcAddr"));
+            if (proc) {
+                r.system = proc;
+                emitWsiLog(false, "graphics_vulkan_driver provider=panvk shim=libamcl_panvk_wsi.so");
+                return r.system;
+            }
+            dlclose(shim);
+        }
+        emitWsiLog(true, "graphics_vulkan_driver provider=panvk shim_missing=libamcl_panvk_wsi.so fallback=system");
+    }
     void* library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     if (!library) library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (library) r.system = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(library, "vkGetInstanceProcAddr"));
@@ -1299,10 +1350,10 @@ extern "C" AMCL_VK_EXPORT int amclVulkanSetAdmission(int admitted, const char* p
     if (r.creating || !r.surfaces.empty() || !r.quarantined.empty()) return 0;
     // WSI 只消费 canonical 注册表生成的审计身份；设备和窗口准入由上游实际探针完成。
     // 同源白名单避免新增世代只接通计划却被另一份手写列表挡住，未知身份仍不授权。
-    const auto* metadata = amcl::graphics::FindGraphicsProfile("minecraft-vulkan");
+    const auto* metadata = profile ? amcl::graphics::FindGraphicsProfile(profile) : nullptr;
     const bool auditedRequirement = metadata && requirement &&
         amcl::graphics::GraphicsProfileSupportsRequirement(*metadata, requirement);
-    r.admitted = admitted && profile && std::strcmp(profile, "minecraft-vulkan") == 0 && auditedRequirement;
+    r.admitted = admitted && metadata && std::strcmp(metadata->api, "VULKAN") == 0 && auditedRequirement;
     const auto ownerAddress = std::to_string(reinterpret_cast<uintptr_t>(&localApi()));
     // owner 描述符是本 PID 的进程常量：mc_launcher 在 JVM 之前会调用本函数多次，只有第一次写环境
     // （I27-05）。fork 子进程 localApi() 换了新表、PID 也不同，会重新发布自己的描述符。

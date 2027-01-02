@@ -227,7 +227,8 @@ bool GrantNativeVulkan(const GraphicsPlan& plan, const GraphicsCapability& capab
     nativeVulkanGranted = false;
     writeEnvironment("AMCL_GRAPHICS_ALLOW_NATIVE_VULKAN", "0");
     if (!ValidateGraphicsCapability(plan, capability, error)) return false;
-    if (plan.version != "v2" || plan.profile != "minecraft-vulkan" || plan.api != "VULKAN" || plan.policy != "ALLOW") {
+    if (plan.version != "v2" || (plan.profile != "minecraft-vulkan" && plan.profile != "panvk") ||
+        plan.api != "VULKAN" || plan.policy != "ALLOW") {
         return fail(error, "native_grant_requires_admitted_vulkan_plan");
     }
     nativeVulkanGranted = true;

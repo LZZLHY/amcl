@@ -2362,7 +2362,8 @@ GLFWwindow* glfwCreateWindow(int width, int height, const char* title,
         if (g_errorCallback) g_errorCallback(GLFW_PLATFORM_ERROR, "Invalid window dimensions, unbound provider or unsupported shared context");
         return nullptr;
     }
-    const bool selectedVulkanPlan = selectedProfile && strcmp(selectedProfile, "minecraft-vulkan") == 0 &&
+    const bool selectedVulkanPlan = selectedProfile && (strcmp(selectedProfile, "minecraft-vulkan") == 0 ||
+        strcmp(selectedProfile, "panvk") == 0) &&
         graphicsApi && strcmp(graphicsApi, "VULKAN") == 0;
     const bool nativeVulkanAdmission = allowedVulkan && strcmp(allowedVulkan, "1") == 0 &&
         amclVulkanAdmissionGranted() == 1;
