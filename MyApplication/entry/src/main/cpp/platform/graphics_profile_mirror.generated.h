@@ -31,12 +31,14 @@ inline constexpr const char* const kGraphicsRequirements1[] = {"legacy-gl4es"};
 inline constexpr const char* const kGraphicsRequirements2[] = {"mobilegl-direct-vulkan-v1", "mobilegl-sdl3-validation-v1"};
 inline constexpr const char* const kGraphicsRequirements3[] = {"desktop-system-gl-validation-v1"};
 inline constexpr const char* const kGraphicsRequirements4[] = {"minecraft-26.2-conservative-v1", "minecraft-26.3-pre1-vulkan-conservative-v1", "minecraft-26.3-sdl-vulkan-conservative-v1", "minecraft-26.4-snapshot1-sdl-vulkan-v1"};
+inline constexpr const char* const kGraphicsRequirements5[] = {"minecraft-26.2-conservative-v1", "minecraft-26.3-pre1-vulkan-conservative-v1", "minecraft-26.3-sdl-vulkan-conservative-v1", "minecraft-26.4-snapshot1-sdl-vulkan-v1"};
 inline constexpr GraphicsProfileMetadata kGraphicsProfiles[] = {
     {"mobileglues", "OPENGL", "mobileglues", "UNKNOWN", "legacy-gl", kGraphicsRequirements0, sizeof(kGraphicsRequirements0) / sizeof(kGraphicsRequirements0[0]), "LEGACY", "libamcl_gl_host.so", "legacy", 3u, 3u, false, "desktop-gl", "probe-required", "probe-required", "supported", "supported"},
     {"gl4es", "OPENGL", "gl4es", "UNKNOWN", "legacy-gl4es", kGraphicsRequirements1, sizeof(kGraphicsRequirements1) / sizeof(kGraphicsRequirements1[0]), "LEGACY", "libgl4es.so", "legacy", 3u, 3u, false, "gles", "probe-required", "probe-required", "supported", "supported"},
     {"mobilegl", "OPENGL", "mobilegl", "YES", "mobilegl-direct-vulkan-v1", kGraphicsRequirements2, sizeof(kGraphicsRequirements2) / sizeof(kGraphicsRequirements2[0]), "VALIDATION", "libmobilegl.so", "vulkan", 3u, 3u, false, "desktop-gl", "probe-required", "probe-required", "supported", "supported"},
     {"nativegl", "OPENGL", "nativegl", "UNKNOWN", "desktop-system-gl-validation-v1", kGraphicsRequirements3, sizeof(kGraphicsRequirements3) / sizeof(kGraphicsRequirements3[0]), "VALIDATION", "libGLv4.so", "native-gl", 3u, 3u, true, "desktop-gl", "probe-required", "probe-required", "supported", "supported"},
     {"minecraft-vulkan", "VULKAN", "minecraft-vulkan", "YES", "minecraft-26.2-conservative-v1", kGraphicsRequirements4, sizeof(kGraphicsRequirements4) / sizeof(kGraphicsRequirements4[0]), "VALIDATION", "", "vulkan", 3u, 3u, false, "none", "unsupported", "unsupported", "unsupported", "unsupported"},
+    {"panvk", "VULKAN", "panvk", "YES", "minecraft-26.2-conservative-v1", kGraphicsRequirements5, sizeof(kGraphicsRequirements5) / sizeof(kGraphicsRequirements5[0]), "VALIDATION", "", "vulkan", 3u, 1u, false, "none", "unsupported", "unsupported", "unsupported", "unsupported"},
 };
 inline constexpr std::size_t kGraphicsProfileCount = sizeof(kGraphicsProfiles) / sizeof(kGraphicsProfiles[0]);
 constexpr bool GraphicsProfileStringEqual(const char* a, const char* b) {

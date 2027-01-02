@@ -407,21 +407,35 @@ void probeQueuePresentation(VkInstance instance, VkPhysicalDevice gpu,
 // Ordinary diagnostics only query an instance. Explicit admission also creates
 // a temporary surface and retires it before returning the evidence.
 VkScanResult scanVulkan(std::ostringstream* humanLog, bool probePresentation = false,
-    uint32_t minimumApi = kMcTargetApi, const std::string& providerRenderer = "") {
+    uint32_t minimumApi = kMcTargetApi, const std::string& providerRenderer = "",
+    const std::string& loaderPath = "") {
     VkScanResult r;
     auto log = [&](const std::string& s) { if (humanLog) (*humanLog) << s; };
 
-    // 1) 加载系统 libvulkan.so（OHOS 系统库名无 .1 后缀，与 LWJGL 默认的
+    // 1) 默认加载系统 libvulkan.so（OHOS 系统库名无 .1 后缀，与 LWJGL 默认的
     //    libvulkan.so.1 不同——这正是 mc_output.log 那条 WARN 的根因）。
-    void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) {
-        r.error = "dlopen(libvulkan.so) 失败：本机无 Vulkan loader";
-        log("❌ " + r.error + "\n");
-        return r;
+    //    当 loaderPath 非空时改为加载随包的 panvk WSI 仿真层（libamcl_panvk_wsi.so），
+    //    它对外同样导出 vkGetInstanceProcAddr，内部再装载 libvulkan_panfrost.so。
+    void* lib = nullptr;
+    const bool panvkLoader = !loaderPath.empty();
+    if (panvkLoader) {
+        lib = dlopen(loaderPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!lib) {
+            r.error = "dlopen(" + loaderPath + ") 失败：随包 panvk WSI 仿真层不可用";
+            log("❌ " + r.error + "\n");
+            return r;
+        }
+    } else {
+        lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) {
+            r.error = "dlopen(libvulkan.so) 失败：本机无 Vulkan loader";
+            log("❌ " + r.error + "\n");
+            return r;
+        }
     }
     r.libLoaded = true;
-    log("✅ libvulkan.so 已加载\n");
+    log(panvkLoader ? "✅ panvk WSI 仿真层已加载\n" : "✅ libvulkan.so 已加载\n");
 
     auto pfnGetInstanceProcAddr =
         reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"));
@@ -1165,12 +1179,16 @@ GraphicsCapability ProbeGraphicsCapability(const std::string& profileId,
         }
         return ProbeMobileGlCapability(nativeLibraryDir, queryMobileGlDevice, windowProvider, requirementId).capability;
     }
-    const bool isMinecraft262 = profileId == "minecraft-vulkan" &&
+    // panvk 是随包 Mesa Vulkan 驱动（经 libamcl_panvk_wsi.so 仿真 surface/swapchain），
+    // 与 Minecraft Vulkan 共用同一批已审计的游戏 Vulkan 要求，只把设备/驱动换成 panvk 探测。
+    const bool isVulkanProfile = profileId == "minecraft-vulkan" || profileId == "panvk";
+    const bool isPanvk = profileId == "panvk";
+    const bool isMinecraft262 = isVulkanProfile &&
         requirementId == "minecraft-26.2-conservative-v1" && windowProvider == "GLFW";
-    const bool isMinecraft263 = profileId == "minecraft-vulkan" && windowProvider == "SDL3" &&
+    const bool isMinecraft263 = isVulkanProfile && windowProvider == "SDL3" &&
         (requirementId == "minecraft-26.3-pre1-vulkan-conservative-v1" ||
          requirementId == "minecraft-26.3-sdl-vulkan-conservative-v1");
-    const bool isMinecraft264 = profileId == "minecraft-vulkan" && windowProvider == "SDL3" &&
+    const bool isMinecraft264 = isVulkanProfile && windowProvider == "SDL3" &&
         requirementId == "minecraft-26.4-snapshot1-sdl-vulkan-v1";
     const bool isMinecraftSdl = isMinecraft263 || isMinecraft264;
     if (!isMinecraft262 && !isMinecraftSdl) {
@@ -1178,7 +1196,14 @@ GraphicsCapability ProbeGraphicsCapability(const std::string& profileId,
         return result;
     }
 #ifdef AMCL_HAVE_VULKAN_HEADERS
-    const VkScanResult scan = scanVulkan(nullptr, !availabilityOnly);
+    std::string panvkLoader;
+    if (isPanvk) {
+        setenv("PANVK_KBASE_DEVICE", "/dev/mali0", 1);
+        setenv("PAN_KMOD_RESTRICT_TO_BACKENDS", "kbase", 1);
+        panvkLoader = nativeLibraryDir.empty() ? std::string("libamcl_panvk_wsi.so")
+                                               : nativeLibraryDir + "/libamcl_panvk_wsi.so";
+    }
+    const VkScanResult scan = scanVulkan(nullptr, !availabilityOnly, kMcTargetApi, "", panvkLoader);
     // 这是启动准入所选物理设备的探测事实，不冒充游戏已成功创建交换链。
     if (scan.hasDevice) {
         amclLogWriteFor(amclLedgerGetLaunchActivity(), AMCL_LOG_LEVEL_INFO, "SessionEnvironment",
@@ -1207,11 +1232,15 @@ GraphicsCapability ProbeGraphicsCapability(const std::string& profileId,
     if (scan.instanceCreated && (!scan.hasKhrSurface || !scan.hasOhosSurface)) {
         result.windowSurface = CapabilityEvidence::No;
     }
-    const bool artifacts = artifactExists(nativeLibraryDir, "liblwjgl.so") &&
+    const bool baseArtifacts = artifactExists(nativeLibraryDir, "liblwjgl.so") &&
         artifactExists(nativeLibraryDir, "libamcl_vulkan_wsi.so") &&
         artifactExists(nativeLibraryDir, "libshaderc.so") && artifactExists(nativeLibraryDir, "libspirv-cross.so") &&
         artifactExists(nativeLibraryDir, windowProvider == "SDL3" ? "libSDL3.so" : "libglfw.so") &&
         (!isMinecraftSdl || artifactExists(nativeLibraryDir, "liblwjgl_vma.so"));
+    const bool panvkArtifacts = !isPanvk || (artifactExists(nativeLibraryDir, "libamcl_panvk_wsi.so") &&
+        artifactExists(nativeLibraryDir, "libvulkan_panfrost.so") && artifactExists(nativeLibraryDir, "libdrm.so.2") &&
+        artifactExists(nativeLibraryDir, "libexpat.so.1"));
+    const bool artifacts = baseArtifacts && panvkArtifacts;
     result.nativeArtifacts = artifacts ? CapabilityEvidence::Yes : CapabilityEvidence::No;
     std::string shaderReason;
     if (!availabilityOnly && artifactExists(nativeLibraryDir, "libshaderc.so") && artifactExists(nativeLibraryDir, "libspirv-cross.so")) {

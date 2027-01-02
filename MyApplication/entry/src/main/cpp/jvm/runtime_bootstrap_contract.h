@@ -45,7 +45,7 @@ inline bool HasImplicitInvocationOptions(const char* toolOptions, const char* ja
 inline std::string RuntimeEglLibrary(const std::string& nativeDir, const std::string& profile) {
     using amcl::desktop::EglProvider;
     const auto provider = amcl::desktop::SelectEglProvider(profile == "nativegl", profile.c_str(),
-        profile == "minecraft-vulkan" ? "VULKAN" : "OPENGL");
+        (profile == "minecraft-vulkan" || profile == "panvk") ? "VULKAN" : "OPENGL");
     if (provider != EglProvider::kUnavailable) return nativeDir + "/libamcl_lwjgl_egl.so";
     return {};
 }
